@@ -1,0 +1,4 @@
+models/SiameseNN.keras filter=lfs diff=lfs merge=lfs -text
+data/**/*.h5 !text !filter !merge !diff
+models/keras-facenet.h5 !text !filter !merge !diff
+models/pretrained_model.h5 !text !filter !merge !diff
