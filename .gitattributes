@@ -32,7 +32,8 @@
 *.jpg   binary
 *.png   binary
 *.gif   binary
-*.npy binary
+*.npy   binary
+*.h5    binary
 # diff behavior for common document formats
 # 
 # Convert binary document formats to text before diffing them. This feature
