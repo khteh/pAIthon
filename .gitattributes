@@ -34,6 +34,7 @@
 *.gif   binary
 *.npy   binary
 *.h5    binary
+*.keras binary
 # diff behavior for common document formats
 # 
 # Convert binary document formats to text before diffing them. This feature
