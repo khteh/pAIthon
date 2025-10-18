@@ -1,5 +1,6 @@
 import argparse, os, re,numpy, pandas as pd, tensorflow as tf, matplotlib.pyplot as plt, time, textwrap
 from pathlib import Path
+from tqdm import tqdm
 from tensorflow.keras.utils import plot_model
 from tensorflow.keras.preprocessing.sequence import pad_sequences
 from tensorflow.keras.preprocessing.text import Tokenizer
@@ -14,11 +15,13 @@ from Transformer.SummarizerTransformer import SummarizerTransformer
 from Transformer.CustomSchedule import CustomSchedule
 from Transformer.masks import *
 from utils.GPU import InitializeGPU
+from numpy.random import Generator, PCG64DXSM
+rng = Generator(PCG64DXSM())
+
 #os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-os.environ['TF_GPU_ALLOCATOR'] = "cuda_malloc_async"
 wrapper = textwrap.TextWrapper(width=70)
 
-class Summarizer():
+class TextSummarizer():
     """
     Transformer Text Summarizer
     """
@@ -42,14 +45,28 @@ class Summarizer():
     _dataset = None
     _learning_rate: float = None
     _tokenizer: Tokenizer = None
+    # Define the model parameters
+    _num_layers = 2
+    _embedding_dim = 128
+    _fully_connected_dim = 128
+    _num_heads = 2
+    _positional_encoding_length = 256
+
     _model: SummarizerTransformer = None
+    _saved_model: bool = False
     _loss_object: SparseCategoricalCrossentropy = None
     _train_loss: Mean = None
     _optimizer = None
-    _losses = None # Here you will store the losses, so you can later plot them
-    def __init__(self, path, model_path:str, learning_rate: float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
+    _losses = None # Store the losses for plotting them against epochs
+    def __init__(self, path, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
         self._path = path
         self._model_path = model_path
+        # Define the model parameters
+        self._num_layers = num_layers
+        self._embedding_dim = embedding_dim
+        self._fully_connected_dim = fully_connected_dim
+        self._num_heads = num_heads
+        self._positional_encoding_length = positional_encoding_length
         self._learning_rate = learning_rate
         self._batch_size = batch_size
         self._buffer_size = buffer_size
@@ -59,73 +76,70 @@ class Summarizer():
         self._PrepareData()
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
+            self._saved_model = True
             self._model = tf.keras.models.load_model(self._model_path) # https://github.com/tensorflow/tensorflow/issues/102475
 
-    def BuildTrainModel(self, epochs:int, rebuild:bool = False):
-        if self._model and not rebuild:
-            return
-        # Define the model parameters
-        num_layers = 2
-        embedding_dim = 128
-        fully_connected_dim = 128
-        num_heads = 2
-        positional_encoding_length = 256
-
-        # Initialize the model
-        self._model = SummarizerTransformer(
-            num_layers, 
-            embedding_dim, 
-            num_heads, 
-            fully_connected_dim,
-            self._vocab_size, 
-            self._vocab_size, 
-            positional_encoding_length, 
-            positional_encoding_length,
-        )
-        #self._learning_rate = CustomSchedule(embedding_dim)
-        self._optimizer = Adam(self._learning_rate, beta_1=0.9, beta_2=0.98, epsilon=1e-9)
-        self._loss_object = SparseCategoricalCrossentropy(from_logits=True, reduction='none')
-        self._train_loss = Mean(name='train_loss')
-
-        self._losses = [] # Here you will store the losses, so you can later plot them
-        for epoch in range(epochs):
-            start = time.time()
-            self._train_loss.reset_state()
-            number_of_batches=len(list(enumerate(self._dataset)))
-
-            for (batch, (inp, tar)) in enumerate(self._dataset):
-                print(f'Epoch {epoch+1}/{epochs}, Batch {batch+1}/{number_of_batches}', end='\r')
-                self._train_step(inp, tar)
-            
-            print (f'Epoch {epoch+1}/{epochs}, Loss {self._train_loss.result():.4f}')
-            self._losses.append(self._train_loss.result())
-            # Take an example from the test set, to monitor it during training
-            index = 0
-            true_summary = self._summary_test[index]
-            
-            print (f'Time taken for one epoch: {time.time() - start} sec')
-            print('Example summarization on the test set:')
-            print('  True summarization:')
-            print(f'    {true_summary}')
-            print('  Predicted summarization:')
-            print(f'    {self.Summarize(index)}\n')
-        plt.plot(self._losses)
-        plt.ylabel('Loss')
-        plt.xlabel('Epoch')
-        plt.show()
-        plot_model(
-            self._model,
-            to_file="output/TransformerSummarizer.png",
-            show_shapes=True,
-            show_dtype=True,
-            show_layer_names=True,
-            rankdir="TB",
-            expand_nested=True)
-        if self._model_path:
-            self._model.save(self._model_path) #https://github.com/tensorflow/tensorflow/issues/102475
-            print(f"Model saved to {self._model_path}.")
+    def BuildModel(self):
+        print(f"\n=== {self.BuildModel.__name__} ===")
+        if not self._model:
+            # Initialize the model
+            self._model = SummarizerTransformer(
+                self._num_layers, 
+                self._embedding_dim, 
+                self._num_heads, 
+                self._fully_connected_dim,
+                self._vocab_size, 
+                self._vocab_size, 
+                self._positional_encoding_length, 
+                self._positional_encoding_length,
+            )
+    def TrainModel(self, epochs:int, retrain:bool = False):
+        print(f"\n=== {self.TrainModel.__name__} ===")
+        if not self._saved_model or retrain:
+            #self._learning_rate = CustomSchedule(embedding_dim)
+            self._optimizer = Adam(self._learning_rate, beta_1=0.9, beta_2=0.98, epsilon=1e-9)
+            self._loss_object = SparseCategoricalCrossentropy(from_logits=True, reduction='none')
+            self._train_loss = Mean(name='train_loss')
+            self._losses = [] # Here you will store the losses, so you can later plot them
+            index = self._document.str.len().idxmax()
+            document = self._document[index]
+            true_summary = self._summary[index]
+            for epoch in tqdm(range(epochs)):
+                start = time.time()
+                self._train_loss.reset_state()
+                number_of_batches=len(list(enumerate(self._dataset)))
+                for (batch, (inp, tar)) in enumerate(self._dataset):
+                    print(f'Epoch {epoch+1}/{epochs}, Batch {batch+1}/{number_of_batches}', end='\r')
+                    self._train_step(inp, tar)
+                print (f'Epoch {epoch+1}/{epochs}, Loss {self._train_loss.result():.4f}')
+                self._losses.append(self._train_loss.result())
+                # Take an example from the test set, to monitor it during training
+                print(f'Time taken for one epoch: {time.time() - start} sec')
+                print(f"Document: {document}")
+                print('Example summarization on the test set:')
+                print('  True summarization:')
+                print(f'    {true_summary}')
+                print('  Predicted summarization:')
+                print(f'    {self.Summarize(document)}\n')
+            plt.plot(self._losses)
+            plt.ylabel('Loss')
+            plt.xlabel('Epoch')
+            plt.show()
+            plot_model(
+                self._model,
+                to_file="output/TransformerSummarizer.png",
+                show_shapes=True,
+                show_dtype=True,
+                show_layer_names=True,
+                rankdir="TB",
+                expand_nested=True,
+                show_layer_activations=True)
+            if self._model_path:
+                self._model.save(self._model_path) #https://github.com/tensorflow/tensorflow/issues/102475
+                print(f"Model saved to {self._model_path}.")
 
     def Predict(self, text:str):
+        print(f"\n=== {self.Predict.__name__} ===")
         # Take a random sentence as an input
         input_document = self._tokenizer.texts_to_sequences([text])
         input_document = pad_sequences(input_document, maxlen=self._encoder_maxlen, padding='post', truncating='post')
@@ -139,10 +153,14 @@ class Summarizer():
         print(f"Predicted token: {predicted_token}")
         return self._tokenizer.sequences_to_texts(predicted_token.numpy())[0]
     
-    def GetDocument(self, index):
-        return self._document[index], self._summary[index]
-    
-    def Summarize(self, index):
+    def GetTestDocument(self, index):
+        return self._document_test[index], self._summary_test[index]
+
+    def GetRandomTestDocument(self):
+        choice = rng.choice(len(self._document_test), 1)[0]
+        return self._document_test[choice], self._summary_test[choice]
+
+    def Summarize(self, document:str):
         """
         A function for summarization using the transformer model
         Arguments:
@@ -150,7 +168,7 @@ class Summarizer():
         Returns:
             _ (str): The summary of the input_document
         """    
-        input_document = self._tokenizer.texts_to_sequences([self._document[index]])
+        input_document = self._tokenizer.texts_to_sequences([document])
         input_document = pad_sequences(input_document, maxlen=self._encoder_maxlen, padding='post', truncating='post')
         encoder_input = tf.expand_dims(input_document[0], 0)
         output = tf.expand_dims([self._tokenizer.word_index["[SOS]"]], 0)
@@ -232,6 +250,7 @@ class Summarizer():
         return tf.reduce_sum(loss_)/tf.reduce_sum(mask)
 
     def _PrepareData(self):
+        print(f"\n=== {self._PrepareData.__name__} ===")
         # Get the train data
         self._train_data = pd.read_json(f"{self._path}/train.json")
         self._train_data.drop(['id'], axis=1, inplace=True)
@@ -246,7 +265,7 @@ class Summarizer():
         print(f"\nSummary:\n{example_summary}")
         self._document, self._summary = self._Preprocess(self._train_data)
         self._document_test, self._summary_test = self._Preprocess(self._test_data)
-
+        print(f"{len(self._document)} train documents ({type(self._document)}), {len(self._document_test)} test document")
         # The [ and ] from default tokens cannot be removed, because they mark the SOS and EOS token.
         self._tokenizer = Tokenizer(filters=self._filters, oov_token=self._oov_token, lower=False)
         documents_and_summary = pd.concat([self._document, self._summary], ignore_index=True)
@@ -336,13 +355,21 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     InitializeGPU()
-    summarizer = Summarizer("data/corpus", "models/TextSummarizer.keras", 0.0002, 150, 50, 64, 10000)
-    summarizer.BuildTrainModel(2, args.retrain)
+    """
+    _num_layers = 2
+    _embedding_dim = 128
+    _fully_connected_dim = 128
+    _num_heads = 2
+    _positional_encoding_length = 256
+    """
+    summarizer = TextSummarizer("data/corpus", "models/TextSummarizer.keras", 3, 128,128,3,256,0.0002, 150, 50, 64, 10000)
+    summarizer.BuildModel()
+    summarizer.TrainModel(100, args.retrain)
 
     prediction = summarizer.Predict("A random sentence")
     print(f"Predicted word: {prediction}")
-    summary = summarizer.Summarize(0)
-    document, human_summary = summarizer.GetDocument(0)
+    document, human_summary = summarizer.GetRandomTestDocument()
+    summary = summarizer.Summarize(document)
     print(f"Document: {document}")
     print(f"Human summary: {human_summary}")
     print(f"Model's summary: {summary}")
