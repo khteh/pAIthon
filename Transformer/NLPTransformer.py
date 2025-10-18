@@ -17,7 +17,7 @@ from Transformer.masks import create_look_ahead_mask, create_padding_mask
 #os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 wrapper = textwrap.TextWrapper(width=70)
 @saving.register_keras_serializable()
-class SummarizerTransformer(Model):
+class NLPTransformer(Model):
     """
     Complete transformer with an Encoder and a Decoder
     """
@@ -35,7 +35,7 @@ class SummarizerTransformer(Model):
     _decoder: Decoder = None
     _final_layer: Dense = None
     def __init__(self, num_layers, embedding_dim, num_heads, fully_connected_dim, input_vocab_size, target_vocab_size, max_positional_encoding_input, max_positional_encoding_target, dropout_rate=0.1, layernorm_eps=1e-6, **kwargs):
-        super(SummarizerTransformer, self).__init__(**kwargs)
+        super(NLPTransformer, self).__init__(**kwargs)
         self._num_layers = num_layers
         self._embedding_dim = embedding_dim
         self._num_heads = num_heads
@@ -97,6 +97,76 @@ class SummarizerTransformer(Model):
         final_output = self._final_layer(dec_output)
         return final_output, attention_weights
     
+    @tf.function
+    def train_step(self, inp, tar, loss_object, optimizer, train_loss):
+        """
+        One training step for the transformer
+        Arguments:
+            inp (tf.Tensor): Input data to summarize
+            tar (tf.Tensor): Target (summary)
+        Returns:
+            None
+        """
+        tar_inp = tar[:, :-1]
+        tar_real = tar[:, 1:]
+
+        # Create masks
+        enc_padding_mask = create_padding_mask(inp)
+        look_ahead_mask = create_look_ahead_mask(tf.shape(tar_inp)[1])
+        dec_padding_mask = create_padding_mask(inp) # Notice that both encoder and decoder padding masks are equal
+
+        with tf.GradientTape() as tape:
+            # def call(self, input_sentence, output_sentence, training, enc_padding_mask, look_ahead_mask, dec_padding_mask):
+            predictions, _ = self.call(
+                input_sentence=inp,
+                output_sentence=tar_inp, 
+                training=True, 
+                enc_padding_mask=enc_padding_mask, 
+                look_ahead_mask=look_ahead_mask, 
+                dec_padding_mask=dec_padding_mask
+            )
+            loss = self._masked_loss(tar_real, predictions, loss_object)
+
+        gradients = tape.gradient(loss, self.trainable_variables)    
+        optimizer.apply_gradients(zip(gradients, self.trainable_variables))
+        train_loss(loss)
+
+    def NextWord(self, encoder_input, output):
+        """
+        Helper function for summarization that uses the model to predict just the next word.
+        Arguments:
+            encoder_input (tf.Tensor): Input data to summarize
+            output (tf.Tensor): (incomplete) target (summary)
+        Returns:
+            predicted_id (tf.Tensor): The id of the predicted word
+        """
+        # Create a padding mask for the input (encoder)
+        enc_padding_mask = create_padding_mask(encoder_input)
+        # Create a look-ahead mask for the output
+        look_ahead_mask = create_look_ahead_mask(tf.shape(output)[1])
+        # Create a padding mask for the input (decoder)
+        dec_padding_mask = create_padding_mask(encoder_input)# Notice that both encoder and decoder padding masks are equal
+
+        # Run the prediction of the next word with the transformer model
+        predictions, attention_weights = self.call(
+                input_sentence=encoder_input,
+                output_sentence=output, 
+                training=False, 
+                enc_padding_mask=enc_padding_mask, 
+                look_ahead_mask=look_ahead_mask, 
+                dec_padding_mask=dec_padding_mask
+        )
+        predictions = predictions[: ,-1:, :]
+        predicted_id = tf.cast(tf.argmax(predictions, axis=-1), tf.int32)
+        return predicted_id
+
+    def _masked_loss(self, real, pred, loss_object):
+        mask = tf.math.logical_not(tf.math.equal(real, 0))
+        loss_ = loss_object(real, pred)
+        mask = tf.cast(mask, dtype=loss_.dtype)
+        loss_ *= mask
+        return tf.reduce_sum(loss_)/tf.reduce_sum(mask)
+
     def get_config(self):
         """
         get_config(): This method should return a dictionary containing all the arguments needed to reconstruct an instance of your class.
@@ -164,7 +234,7 @@ class SummarizerTransformer(Model):
             expand_nested=True,
             show_layer_activations=True)
 
-def SummarizerTransformerTests():
+def NLPTransformerTests():
     # Test your function!
     n_layers = 3
     emb_d = 13
@@ -175,7 +245,7 @@ def SummarizerTransformerTests():
     max_positional_encoding_input = 12
     max_positional_encoding_target = 12
 
-    transformer = SummarizerTransformer(n_layers, 
+    transformer = NLPTransformer(n_layers, 
         emb_d, 
         n_heads, 
         fully_connected_dim, 
@@ -212,4 +282,4 @@ def SummarizerTransformerTests():
         print(f"{name} has shape:{tensor.shape}")
 
 if __name__ == "__main__":
-    SummarizerTransformerTests()
+    NLPTransformerTests()
