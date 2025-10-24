@@ -6,6 +6,7 @@ import tensorflow.keras.layers as layers
 from tensorflow.keras import layers, losses, optimizers, regularizers
 from utils.Image import ShowImage, CreateGIF
 from utils.GPU import InitializeGPU
+from utils.TrainingMetricsPlot import PlotGANLossHistory
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 # https://www.tensorflow.org/tutorials/generative/dcgan
@@ -248,26 +249,27 @@ class MNISTGAN():
         The training loop begins with generator receiving a random seed as input. That seed is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
         The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
         """
-        noise = rng.random([self._batch_size, self._noise_dim])
+        noise = rng.random([images.shape[0], self._noise_dim])
         #print(f"noise: {noise.shape}")
         # TensorFlow has the marvelous capability of calculating the derivatives for you. This is shown below. Within the tf.GradientTape() section, operations on Tensorflow Variables are tracked. When tape.gradient() is later called, it will return the gradient of the loss relative to the tracked variables. The gradients can then be applied to the parameters using an optimizer.
         # Tensorflow GradientTape records the steps used to compute cost J to enable auto differentiation.
         with tf.GradientTape() as gen_tape, tf.GradientTape() as disc_tape:
             generated_images = self._generator.run(noise, training=True)
-
             real_output = self._discriminator.run(images, training=True)
             fake_output = self._discriminator.run(generated_images, training=True)
-
             gen_loss = self._generator.loss(real_output, fake_output)
             disc_loss = self._discriminator.loss(real_output, fake_output)
 
         self._generator.UpdateParameters(gen_tape, gen_loss)
         # Use the GradientTape to calculate the gradients of the cost with respect to the parameter w: dJ/dw.
         self._discriminator.UpdateParameters(disc_tape, disc_loss)
-
+        return gen_loss, disc_loss
+    
     def Train(self, num_examples_to_generate: int, image_rows: int, image_cols: int):
         #num_examples_to_generate = 16
         # Reuse this seed overtime so that it's easier to visualize progress in the animated GIF
+        gen_losses = []
+        disc_losses = []
         seed = rng.random([num_examples_to_generate, self._noise_dim])
         #print(f"seed: {seed.shape}")
         """
@@ -276,9 +278,14 @@ class MNISTGAN():
         """
         for epoch in range(self._epochs):
             start = time.time()
-
+            ave_gen_loss = 0
+            ave_disc_loss = 0
+            count = 0
             for image_batch in self._batch_dataset:
-                self._TrainStep(image_batch)
+                gen_loss, disc_loss = self._TrainStep(image_batch)
+                count += 1
+                ave_gen_loss += gen_loss
+                ave_disc_loss += disc_loss
 
             # Produce images for the GIF as you go
             self._save_images(self._generator.run(seed, training=False), f"Generated Image at Epoch {epoch}", f'mnist_gan_epoch_{epoch+1:04d}.png', (image_rows, image_cols))
@@ -287,9 +294,14 @@ class MNISTGAN():
             if (epoch + 1) % 15 == 0:
                 self._checkpoint.save(file_prefix = self._checkpoint_path)
 
-            print(f"Epoch {epoch + 1} : {time.time()-start}s")
+            ave_gen_loss /= count
+            ave_disc_loss /= count
+            gen_losses.append(ave_gen_loss)
+            disc_losses.append(ave_disc_loss)
+            print(f"Epoch {epoch + 1} : {time.time()-start}s Generator Loss: {ave_gen_loss} Discriminator Loss: {ave_disc_loss}")
 
         # Generate after the final epoch
+        PlotGANLossHistory("MNIST GAN", gen_losses, disc_losses)
         self._save_images(self._generator.run(seed, training=False), f"Generated Image at Epoch {self._epochs}", f'mnist_gan_epoch_{self._epochs:04d}.png', (image_rows, image_cols))
 
     def _save_images(self, data, title:str, filename: str, dimension):
@@ -318,10 +330,11 @@ if __name__ == "__main__":
     EPOCHS = 100
     checkpoint_dir = './checkpoints'
     checkpoint_prefix = os.path.join(checkpoint_dir, "mnist_gan")
+    Path("output/MNISTGAN").mkdir(parents=True, exist_ok=True)
+    Path("output/MNISTGAN").is_dir()
+    InitializeGPU()
     mnistGAN = MNISTGAN(BUFFER_SIZE, BATCH_SIZE, EPOCHS, checkpoint_prefix)
     mnistGAN.PrepareMNISTData()
     mnistGAN.Train(16, 4, 4)
-    Path("output/MNISTGAN").mkdir(parents=True, exist_ok=True)
-    Path("output/MNISTGAN").is_dir()
     ShowImage(f'output/MNISTGAN/mnist_gan_epoch_{EPOCHS:04d}.png')
     CreateGIF("output/MNISTGAN/mnist_gan.gif", 'output/MNISTGAN/mnist_gan_epoch_*.png')
