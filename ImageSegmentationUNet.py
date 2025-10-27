@@ -14,7 +14,7 @@ data too large to keep in git:
 19M	CameraMask
 507M	CameraRGB
 """
-class UNet():
+class ImageSegmentationUNet():
     _path:str = None
     _input_size = None
     _n_filters: int = None
@@ -22,14 +22,16 @@ class UNet():
     _buffer_size: int = None
     _batch_size: int = None
     _train_dataset = None
+    _learning_rate: float = None
     _model: Model = None
-    def __init__(self, path:str, input_size, n_filters:int, n_classes: int, buffer_size:int, batch_size:int):
+    def __init__(self, path:str, input_size, n_filters:int, n_classes: int, buffer_size:int, batch_size:int, learning_rate:float):
         self._path = path
         self._input_size = input_size
         self._n_filters = n_filters
         self._n_classes = n_classes
         self._buffer_size = buffer_size
         self._batch_size = batch_size
+        self._learning_rate = learning_rate
         self._PrepareData()
         if self._path and len(self._path) and Path(self._path).exists() and Path(self._path).is_file():
             print(f"Using saved model {self._path}...")
@@ -163,13 +165,13 @@ class UNet():
             self._model = tf.keras.Model(inputs=inputs, outputs=conv10)
             # In semantic segmentation, you need as many masks as you have object classes. In the dataset you're using, each pixel in every mask has been assigned a single integer probability that it belongs to a certain class, from 0 to num_classes-1. The correct class is the layer with the higher probability.
             # This is different from categorical crossentropy, where the labels should be one-hot encoded (just 0s and 1s). Here, you'll use sparse categorical crossentropy as your loss function, to perform pixel-wise multiclass prediction. Sparse categorical crossentropy is more efficient than other loss functions when you're dealing with lots of classes.
-            self._model.compile(optimizer=Adam(0.01),
+            self._model.compile(optimizer=Adam(self._learning_rate),
                         loss=SparseCategoricalCrossentropy(from_logits=True),
                         metrics=['accuracy'])
             self._model.summary()
             plot_model(
                 self._model,
-                to_file="output/UNet.png",
+                to_file="output/ImageSegmentationUNet.png",
                 show_shapes=True,
                 show_dtype=True,
                 show_layer_names=True,
@@ -178,7 +180,7 @@ class UNet():
                 show_layer_activations=True)
         if new_model or retrain:            
             history = self._model.fit(self._train_dataset, epochs=epochs) # Use kwargs. Otherwise, the epochs will be treated as the labels and will hit error since this is using tf.data.Dataset which includes BOTH X and Y.
-            PlotModelHistory("UNet", history)
+            PlotModelHistory("ImageSegmentation UNet", history)
             if self._path:
                 self._model.save(self._path)
                 print(f"Model saved to {self._path}.")
@@ -246,7 +248,7 @@ if __name__ == "__main__":
     img_height = 96
     img_width = 128
     num_channels = 3
-    EPOCHS = 30
+    EPOCHS = 50
     BUFFER_SIZE = 500
     BATCH_SIZE = 32
     CLASSES = 23
@@ -256,11 +258,10 @@ if __name__ == "__main__":
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
     """
-    parser = argparse.ArgumentParser(description='UNet')
+    parser = argparse.ArgumentParser(description='ImageSegmentation UNet')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     args = parser.parse_args()
 
-    # def __init__(self, input_size, n_filters:int, n_classes: int, buffer_size:int, batch_size:int):
-    unet = UNet("models/UNet.keras", (img_height, img_width, num_channels), FILTERS, CLASSES, BUFFER_SIZE, BATCH_SIZE)
+    unet = ImageSegmentationUNet("models/ImageSegmentationUNet.keras", (img_height, img_width, num_channels), FILTERS, CLASSES, BUFFER_SIZE, BATCH_SIZE, 0.01)
     unet.BuildTrainModel(EPOCHS, args.retrain)
     unet. show_predictions(None, None, 10)
