@@ -56,6 +56,8 @@ models/ImageSegmentationUNet.keras filter=lfs diff=lfs merge=lfs -text
 models/LSTM_Emojifier.keras filter=lfs diff=lfs merge=lfs -text
 models/ResidualNetwork50.keras filter=lfs diff=lfs merge=lfs -text
 models/RNN_SignsLanguageDigits.keras filter=lfs diff=lfs merge=lfs -text
+models/RNN_SignsLanguageDigits_RGB.keras filter=lfs diff=lfs merge=lfs -text
+models/RNN_SignsLanguageDigits_grayscale.keras filter=lfs diff=lfs merge=lfs -text
 models/SiameseNN.keras filter=lfs diff=lfs merge=lfs -text
 data/**/*.h5 !text !filter !merge !diff
 models/keras-facenet.h5 !text !filter !merge !diff
