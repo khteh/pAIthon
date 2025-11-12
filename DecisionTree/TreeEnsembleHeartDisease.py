@@ -1,18 +1,15 @@
-import pandas as pd, pydotplus, io
-import matplotlib.image as mpimg
-from sklearn.tree import export_graphviz
-from six import StringIO
+import pandas as pd, matplotlib.pyplot as plt
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
 from xgboost import XGBClassifier
-import matplotlib.pyplot as plt
+from utils.DecisionTree import PlotDecisionTree
 
 RANDOM_STATE = 55 ## We will pass it to every sklearn call so we ensure reproducibility
 
 # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
-class HeartFailurePrediction():
+class HeartDisease():
     _features = None
     _X_train = None
     _X_val = None
@@ -53,7 +50,8 @@ class HeartFailurePrediction():
         print(f'train samples: {len(self._X_train)}')
         print(f'validation samples: {len(self._X_val)}')
         print(f'target proportion: {sum(self._Y_train)/len(self._Y_train):.4f}')
-    
+        print(f"Y: shape: {self._Y_train.shape}, {self._Y_train[:10]}")
+
     def BuildDecisionTreeModel(self):
         """
         There are several hyperparameters in the Decision Tree object from Scikit-learn. Only use some of them.
@@ -117,30 +115,10 @@ class HeartFailurePrediction():
         self._dt = DecisionTreeClassifier(min_samples_split = 50,
                                              max_depth = 3,
                                              random_state = RANDOM_STATE).fit(self._X_train, self._Y_train)
+        print(f"classes: {self._dt.classes_}") # classes: [False  True]
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_train), self._Y_train):.4f}")
         print(f"Metrics validation:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_val), self._Y_val):.4f}")
-        dot_data = StringIO()
-        export_graphviz(self._dt, feature_names=self._features, out_file=dot_data,  
-                        filled=True, rounded=True, proportion=True, special_characters=True,
-                        impurity=False, class_names=['neg', 'pos'], precision=2)
-        graph = pydotplus.graph_from_dot_data(dot_data.getvalue())  
-        # Render the graph to a PNG byte string
-        if isinstance(graph, list):
-            png_str = graph[0].create_png()
-        else:
-            png_str = graph.create_png()
-        # Treat the DOT output as an image file in memory
-        sio = io.BytesIO(png_str)
-        img = mpimg.imread(sio)
-        # Clear the current axes and plot new data
-        plt.cla()
-        plt.clf()
-        # Plot the image using Matplotlib
-        plt.figure(figsize=(20, 10), constrained_layout=True)
-        plt.imshow(img, aspect='equal')
-        plt.axis('off') # Hide axis
-        plt.savefig(f"output/HeartDiseasePredictionDecisionTree.png")
-        plt.show()        
+        PlotDecisionTree(self._dt, self._features, ['neg', 'pos'], "HeartDiseasePredictionDecisionTree") # Matches with self._dt.classes_
 
     def BuildRandomForestModel(self):
         """
@@ -187,7 +165,9 @@ class HeartFailurePrediction():
         self._rf = RandomForestClassifier(n_estimators = 100,
                                              max_depth = 16, 
                                              min_samples_split = 10).fit(self._X_train, self._Y_train)
+        print(f"classes: {self._rf.classes_}") # classes: [False  True]
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._rf.predict(self._X_train), self._Y_train):.4f}\nMetrics test:\n\tAccuracy score: {accuracy_score(self._rf.predict(self._X_val), self._Y_val):.4f}")
+        #PlotDecisionTree(self._rf, self._features, ['neg', 'pos'], "RandomForestHeartDiseasePrediction") AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
 
     def BuildXGBoost(self):
         """
@@ -223,9 +203,10 @@ class HeartFailurePrediction():
         self._xgb.fit(X_train_fit,y_train_fit, eval_set = [(X_train_eval,y_train_eval)])
         print(f"Best iteration with lowest evaluation metric: {self._xgb.best_iteration}")
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._xgb.predict(self._X_train), self._Y_train):.4f}\nMetrics test:\n\tAccuracy score: {accuracy_score(self._xgb.predict(self._X_val), self._Y_val):.4f}")
+        #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "XGBoostHeartDiseasePrediction") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
 
 if __name__ == "__main__":
-    heart = HeartFailurePrediction("data/heart.csv") # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
+    heart = HeartDisease("data/heart.csv") # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
     heart.BuildDecisionTreeModel()
     heart.BuildRandomForestModel()
     heart.BuildXGBoost()
