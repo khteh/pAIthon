@@ -12,7 +12,7 @@ from sklearn.impute import IterativeImputer, SimpleImputer
 from xgboost import XGBClassifier
 from utils.DecisionTree import PlotDecisionTree
 from .DecisionTree import DecisionTree
-class RandomForestMedicalTreatment(DecisionTree):
+class MedicalTreatmentTLearner(DecisionTree):
     """
     Examine data from an RCT (Randomized Control Trial), measuring the effect of a particular drug combination on colon cancer. 
     Specifically, we'll be looking the effect of [Levamisole](https://en.wikipedia.org/wiki/Levamisole) and [Fluorouracil](https://en.wikipedia.org/wiki/Fluorouracil) on patients who have had surgery to remove their colon cancer. 
@@ -49,6 +49,11 @@ class RandomForestMedicalTreatment(DecisionTree):
 
     def BuildRandomForestModel(self, retrain:bool = False):
         """
+        Two-Tree method (T-learner)
+        - miu1(x): Prognostic model for Yi(1)
+        - miu0(x): Prognostic model for Yi(0)
+        - miu1 - miu0
+
         All of the hyperparameters found in the decision tree model will also exist in this algorithm, since a random forest is an ensemble of many Decision Trees.
         One additional hyperparameter for Random Forest is called n_estimators (default=100) which is the number of Decision Trees that make up the Random Forest.
         Remember that for a Random Forest, we randomly choose a subset of the features AND randomly choose a subset of the training examples to train each individual tree.
@@ -153,10 +158,10 @@ class RandomForestMedicalTreatment(DecisionTree):
         print(f"\n=== {self.Predict.__name__} ===")
         print(f"data: {data.shape}")
         # predict the risk of death using the control estimator
-        risk_control = self._control_model.predict_proba(data)
+        risk_control = self._control_model.predict_proba(data)[:, 1]
         print(f"risk_control: {risk_control.shape}")
         # predict the risk of death using the treatment estimator
-        risk_treatment = self._treatment_model.predict_proba(data)
+        risk_treatment = self._treatment_model.predict_proba(data)[:, 1]
         print(f"risk_treatment: {risk_treatment.shape}")
         # the predicted risk reduction is control risk minus the treatment risk
         pred_risk_reduction =  risk_control - risk_treatment
@@ -456,7 +461,6 @@ class RandomForestMedicalTreatment(DecisionTree):
                     # if concordant, increment count
                     # Higher ITE estimate has higher outcome.
                     if (pred_benefit[i] > pred_benefit[j] and obs_benefit[i] > obs_benefit[j]) or (pred_benefit[i] < pred_benefit[j] and obs_benefit[i] < obs_benefit[j]): # change to check for concordance
-                        
                         concordant_count += 1
 
                     # if risk tie, increment count
@@ -472,12 +476,12 @@ if __name__ == "__main__":
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
     """
-    parser = argparse.ArgumentParser(description='Random Forest Medical Treatment')
+    parser = argparse.ArgumentParser(description='Medical Treatment T-Learner')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
 
-    treatment = RandomForestMedicalTreatment("models/RandomForestMedicalTreatment.pkl", "models/RandomForestMedicalControl.pkl", 10, 10)
+    treatment = MedicalTreatmentTLearner("models/MedicalTreatmentTLearner_treatment.pkl", "models/MedicalTreatmentTLearner_control.pkl", 10, 10)
     treatment.BuildRandomForestModel(args.retrain)
     treatment.EvaluateValidationDataset()
     treatment.EvaluateTestDataset()
