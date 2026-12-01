@@ -5,8 +5,8 @@ from collections import Counter
 
 TEST_SIZE = 0.4
 """
-$ pipenv run python -m shopping shopping.csv
-$ pipenv run check50 --local ai50/projects/2024/x/shopping
+$ uv run python -m shopping shopping.csv
+$ uv run check50 --local ai50/projects/2024/x/shopping
 """
 
 def main():

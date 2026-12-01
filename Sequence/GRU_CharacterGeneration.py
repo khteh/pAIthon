@@ -79,6 +79,7 @@ class GRU_CharacterGeneration():
     _model: GRULanguageModel = None
     _circuit_breaker = None
     def __init__(self, path:str, model_path:str, rnn_units:int, embedding_dim: int, seq_length: int, batch_size: int, buffer_size:int, learning_rate:float, temperature: float):
+        # chargen = GRU_CharacterGeneration("data/shakespeare_data.txt", "models/GRU_CharacterGeneration.keras", 512, 256, 100, 64, 10000, 0.00125, 0.5)
         self._path = path
         self._model_path = model_path
         self._rnn_units = rnn_units

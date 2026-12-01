@@ -215,7 +215,7 @@ while True:
             turn = Turn.AI
 
     # Make move and update AI knowledge
-    if move:
+    if move is not None:
         if game.is_mine(move):
             lost = True
         else:
