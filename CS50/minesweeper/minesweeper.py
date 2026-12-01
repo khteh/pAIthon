@@ -3,8 +3,8 @@ from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
 """
-$ pipenv run python -m runner
-$ pipenv run check50 --local ai50/projects/2024/x/minesweeper
+$ uv run python -m runner
+$ uv run check50 --local ai50/projects/2024/x/minesweeper
 """
 class Minesweeper():
     """
@@ -192,7 +192,7 @@ class MinesweeperAI():
         Marks a cell as safe, and updates all knowledge
         to mark that cell as safe as well.
         """
-        print(f"MinesweeperAI mark_safe {cell}")
+        #print(f"MinesweeperAI mark_safe {cell}")
         self.safes.add(cell)
         if cell in self.mines:
             self.mines.remove(cell)
@@ -309,5 +309,5 @@ class MinesweeperAI():
         all_cells = set(itertools.product(range(self.height), range(self.width)))
         available_moves = list(all_cells - self.moves_made - self.mines)
         if available_moves:
-            return rng.choice(available_moves)
+            return tuple(rng.choice(available_moves))
         return None

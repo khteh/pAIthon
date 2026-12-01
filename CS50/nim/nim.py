@@ -4,8 +4,8 @@ from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
 """
-$ pipenv run python -m play
-$ pipenv run check50 --local ai50/projects/2024/x/nim
+$ uv run python -m play
+$ uv run check50 --local ai50/projects/2024/x/nim
 """
 class Nim():
 

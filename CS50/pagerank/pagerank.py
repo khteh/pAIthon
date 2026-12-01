@@ -7,8 +7,8 @@ rng = Generator(PCG64DXSM())
 DAMPING = 0.85
 SAMPLES = 10000
 """
-$ pipenv run python -m pagerank <corpus?>
-$ pipenv run check50 --local ai50/projects/2024/x/pagerank
+$ uv run python -m pagerank <corpus?>
+$ uv run check50 --local ai50/projects/2024/x/pagerank
 """
 def main():
     if len(sys.argv) != 2:
