@@ -4,14 +4,14 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 ## Run
 
-- `pipenv run python -m <module>`
+- `uv run python -m <module>`
 - Some keras models are saved and loaded from `models/` folder.
 
 ## Model Diagnostics
 
 ### Tensorboard
 
-- `pipenv run tensorboard --logdir <path>`
+- `uv run tensorboard --logdir <path>`
 
 ## Signs Language Digits Multiclass Classification
 

@@ -4,8 +4,8 @@ from utils.GPU import InitializeGPU
 from PIL import Image, ImageDraw, ImageFont
 from transformers import AutoTokenizer, TFBertForMaskedLM
 """
-$ pipenv run python -m CS50.attentio.mask
-$ pipenv run check50 --local ai50/projects/2024/x/attention
+$ uv run python -m CS50.attentio.mask
+$ uv run check50 --local ai50/projects/2024/x/attention
 """
 """
 https://www.cloudskillsboost.google/course_templates/538

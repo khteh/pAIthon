@@ -18,8 +18,8 @@ Arc consistency: All the values in a variable's domain satisfy the variable's bi
 Python has a library called "python-constraint" for this problem
 
 $ pipenv install Pillow
-$ pipenv run python -m generate data/structure3.txt data/words2.txt output.png
-$ pipenv run check50 --local ai50/projects/2024/x/crossword
+$ uv run python -m generate data/structure3.txt data/words2.txt output.png
+$ uv run check50 --local ai50/projects/2024/x/crossword
 """
 class CrosswordCreator():
 

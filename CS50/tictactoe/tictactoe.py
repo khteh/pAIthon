@@ -1,7 +1,7 @@
 """
 Tic Tac Toe Player
-$ pipenv run python -m runner
-$ pipenv run check50 --local ai50/projects/2024/x/tictactoe
+$ uv run python -m runner
+$ uv run check50 --local ai50/projects/2024/x/tictactoe
 """
 import math
 from math import inf

@@ -5,7 +5,7 @@ description = "Python AI, ML, DL, NLP and GAN exploration playground"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "pygame",
+    "pygame-ce",
     "scikit-learn",
     "opencv-python",
     "nltk",
@@ -17,10 +17,9 @@ dependencies = [
     "requests",
     "pillow",
     "keras-preprocessing",
-    "tensorflow[and-cuda]",
     "spacy",
     "python-magic",
-    "tf-keras>=2.20.0",
+    "tf-keras",
     "tabulate",
     "networkx",
     "pydot",
@@ -41,10 +40,13 @@ dependencies = [
     "music21",
     "nibabel",
     "pydotplus",
-    "shap>=0.49.1",
-    "numba==0.63.1",
-    "lifelines>=0.30.3",
-    "mlflow>=3.12.0",
+    "shap",
+    "numba",
+    "lifelines",
+    "mlflow",
+    "tensorflow[and-cuda]>=2.22.0",
+    "tensorflow-cuda13>=2.22.0",
+    "nvidia-cuda-runtime>=13.5.37",
 ]
 
 [dependency-groups]
