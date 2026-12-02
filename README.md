@@ -53,6 +53,11 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - Attention Map:
   ![Attention Map](images/MachineTranslationAttentionMap.png?raw=true "Attention Map")
 
+## GRU Character Generation
+
+- Architecture:
+  ![GRU Character Generation](images/GRU_CharacterGeneration.png?raw=true "GRU Character Generation")
+
 ## LSTM Name Entity Recognition
 
 - Unidirection LSTM

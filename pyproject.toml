@@ -45,6 +45,7 @@ dependencies = [
     "lifelines",
     "mlflow",
     "tensorflow-cuda13[and-cuda]>=2.22.0",
+    "tensorboard>=2.21.0",
 ]
 
 [dependency-groups]

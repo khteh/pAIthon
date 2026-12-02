@@ -223,7 +223,7 @@ class TextSummarizer():
         self._targets = tf.cast(self._targets, dtype=tf.int32)
 
         # Create the final training dataset.
-        self._dataset = tf.data.Dataset.from_tensor_slices((self._inputs, self._targets)).shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._dataset = tf.data.Dataset.from_tensor_slices((self._inputs, self._targets)).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
 
         # Pad the sequences.
         self._test_inputs = pad_sequences(self._test_inputs, maxlen=self._encoder_maxlen, padding='post', truncating='post')
@@ -233,7 +233,7 @@ class TextSummarizer():
         self._test_targets = tf.cast(self._test_targets, dtype=tf.int32)
 
         # Create the final training dataset.
-        self._test_dataset = tf.data.Dataset.from_tensor_slices((self._test_inputs, self._test_targets)).shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._test_dataset = tf.data.Dataset.from_tensor_slices((self._test_inputs, self._test_targets)).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
 
     def _Preprocess(self, input_data):
         # Define the custom preprocessing function
