@@ -190,7 +190,7 @@ class SignsLanguageDigits():
             ax.imshow(rgb[0, :, :, :])
             
             # Predict using the Neural Network
-            prediction = numpy.argmax(self._model.predict(rgb))
+            prediction = numpy.argmax(self._model.predict(image, verbose=0)) # Predict on the preprocessed image the model was trained on, not the display copy
             truth = numpy.argmax(self._Y_test[index])
             # Display the label above the image
             ax.set_title(f"{truth}, {prediction}", fontsize=20, pad=0, color = "green" if truth == prediction else "red")
@@ -219,9 +219,9 @@ class SignsLanguageDigits():
         # This dataset only has 10 classes: [0:9] and is grayscale.  The Y is a one-hot vector - CategoricalCrossEntropy.
         X = numpy.load("data/SignsLanguage/X.npy") # (2062, 64, 64)
         Y = numpy.load("data/SignsLanguage/Y.npy") # (2062, 10)
-        X = X[..., numpy.newaxis] # Add a single grayacale channel
+        X = X[..., numpy.newaxis] * 255 # Add a single grayacale channel. X.npy (Kaggle images) pixels are in [0, 1]; scale them to [0, 255] to match the h5 dataset in both grayscale and RGB modes
         if not self._grayscale and X.shape[-1] == 1:
-            X = numpy.asarray([self._convert_grayscale_to_rgb(tf.convert_to_tensor(i)) for i in X]) * 255 # fit it again in the RGB scale , once it is done you can then directly apply the linear function
+            X = numpy.asarray([self._convert_grayscale_to_rgb(tf.convert_to_tensor(i)) for i in X])
 
         # Add the 2 sources of dataset before splitting them up to 3 datases - train/validation/test
         X_dataset = self._PreprocessData(numpy.concatenate((numpy.concatenate((_X_train, X), axis=0), _X_test), axis=0))
@@ -255,10 +255,23 @@ class SignsLanguageDigits():
         print(f"Class#: {self._classes}")
 
     def _PreprocessData(self, data):
-        pass
+        """
+        Scales pixel values from [0, 255] to [0, 1]. Subclasses override this with their own preprocessing, e.g. ResNet's preprocess_input.
+        """
+        return numpy.asarray(data, dtype=numpy.float32) / 255.0
 
     def _UnProcessData(self, data):
-        pass
+        """
+        Reverses _PreprocessData for display. Returns (gray, rgb), both with pixel values in [0, 1].
+        """
+        data = numpy.asarray(data, dtype=numpy.float32)
+        if data.shape[-1] == 1:
+            gray = data
+            rgb = numpy.repeat(data, 3, axis=-1)
+        else:
+            rgb = data
+            gray = numpy.asarray(self._convert_rgb_to_grayscale(data))
+        return gray, rgb
 
     def _convert_grayscale_to_rgb(self, image):
         # image is a 2D or 3D tensor (height, width, 1)
@@ -331,7 +344,7 @@ def ShowGrayscaleDataset():
     fig.tight_layout(h_pad=2.0, rect=[0, 0.03, 1, 0.92]) #[left, bottom, right, top]
     for i, ax in enumerate(axes.flat):
         # Select random indices
-        index = rng.integers(m, size=1)
+        index = rng.integers(X.shape[0]) # A single random image index in [0, 2062)
         input = X[index]
 
         #print(f"X: {numpy.mean(input)} [{numpy.min(input)}, {numpy.max(input)}]")
