@@ -89,9 +89,9 @@ class SiameseNN():
             tensorboard = CreateTensorBoardCallback("SiameseNN") # Create a new folder with current timestamp
             history = self._model.fit(self._train_dataset, epochs = epochs, shuffle=True, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
             PlotModelHistory("Siamese NN", history)
-            #if self._model_path:
-            #    self._model.save(self._model_path) https://github.com/tensorflow/tensorflow/issues/102475
-            #    print(f"Model saved to {self._model_path}.")
+            if self._model_path:
+                self._model.save(self._model_path)
+                print(f"Model saved to {self._model_path}.")
         
     def Evaluate(self, threshold, verbose=True):
         """Function to test the accuracy of the model.
@@ -316,7 +316,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     siamese = SiameseNN("data/questions.csv", "models/SiameseNN.keras", 128, 512, 0.001)
-    siamese.BuildTrainModel(30, args.retrain)
+    siamese.BuildTrainModel(100, args.retrain)
     siamese.Evaluate(0.7)
     question1 = "When will I see you?"
     question2 = "When can I see you again?"

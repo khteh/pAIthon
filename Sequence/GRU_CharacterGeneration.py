@@ -144,7 +144,7 @@ class GRU_CharacterGeneration():
             expand_nested=True,
             show_layer_activations=True)
         if self._model_path:
-            self._model.save(self._model_path) # https://github.com/tensorflow/tensorflow/issues/102475
+            self._model.save(self._model_path)
             print(f"Model saved to {self._model_path}.")
     def Evaluate(self):
         print(f"\n=== {self.Evaluate.__name__} ===")
