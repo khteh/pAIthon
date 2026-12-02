@@ -859,7 +859,7 @@ class Pix2PixHD():
         ])
         ds = ds.map(lambda x, y: (self._img_transforms(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
         ds = ds.map(lambda x, y: (self._map_transforms(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
-        return ds.shuffle(len(self._labels), reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
+        return ds.cache().shuffle(len(self._labels), reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
 
     def _scale_width(self, img, target_width, method):
         '''

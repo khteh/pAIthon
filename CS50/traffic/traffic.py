@@ -135,8 +135,8 @@ def prepare_data(data_dir):
     print(f"X_train: {X_train.shape}, Y_train: {Y_train.shape}, X_cv: {X_cv.shape}, Y_cv: {Y_cv.shape}, X_test: {X_test.shape}, Y_test: {Y_test.shape}")
     # X_train: (2283, 64, 64, 3), Y_train: (2283, 10), X_cv: (489, 64, 64, 3), Y_cv: (489, 10), X_test: (490, 64, 64, 3), Y_test: (490, 10)
     # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
-    train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((X_train, Y_train)).shuffle(Y_train.shape[0], reshuffle_each_iteration=True).batch(BATCH_SIZE).cache().prefetch(buffer_size=tf.data.AUTOTUNE))
-    validation_dataset = tf.data.Dataset.from_tensor_slices((X_cv, Y_cv)).shuffle(Y_cv.shape[0], reshuffle_each_iteration=True).batch(BATCH_SIZE).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
+    train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((X_train, Y_train)).cache().shuffle(Y_train.shape[0], reshuffle_each_iteration=True).batch(BATCH_SIZE).cache().prefetch(buffer_size=tf.data.AUTOTUNE))
+    validation_dataset = tf.data.Dataset.from_tensor_slices((X_cv, Y_cv)).cache().shuffle(Y_cv.shape[0], reshuffle_each_iteration=True).batch(BATCH_SIZE).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
     test_dataset = tf.data.Dataset.from_tensor_slices((X_test, Y_test)).batch(BATCH_SIZE).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
     print (f"number of training examples = {X_train.shape[0]}")
     print (f"number of test examples = {X_test.shape[0]}")

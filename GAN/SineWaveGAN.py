@@ -267,7 +267,7 @@ class SineWaveGAN():
         self._ShowSineWaves(dataset)
         assert dataset.shape == (self._num_sine_waves, self._samples, 2)
         print(f"dataset type: {type(dataset)}, shape: {dataset.shape}") # <class 'numpy.ndarray'>, shape: (10000, 1024, 2)
-        self._batch_dataset = tf.data.Dataset.from_tensor_slices(tf.constant(dataset)).shuffle(self._num_sine_waves, reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE) # train_dataset: TensorSpec(shape=(None, 2), dtype=tf.float64, name=None)
+        self._batch_dataset = tf.data.Dataset.from_tensor_slices(tf.constant(dataset)).cache().shuffle(self._num_sine_waves, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE) # train_dataset: TensorSpec(shape=(None, 2), dtype=tf.float64, name=None)
 
 if __name__ == "__main__":
     NUM_SINE_WAVES = 25000

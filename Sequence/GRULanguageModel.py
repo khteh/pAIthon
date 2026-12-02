@@ -59,22 +59,29 @@ class GRULanguageModel(Model):
         # Define a GRU (Gated Recurrent Unit) layer for sequence modeling
         self.gru = GRU(rnn_units, return_sequences=True, return_state=True)
         # Apply a dense layer with log-softmax activation to predict next tokens
-        #self.dense = Dense(vocab_size, activation=tf.nn.log_softmax, kernel_regularizer=l2(0.1)),  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected)
-        self.dense = Dense(vocab_size, kernel_regularizer=l2(0.1)),  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected)
+        #self.dense = Dense(vocab_size, activation=tf.nn.log_softmax, kernel_regularizer=l2(0.001)),  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected)
+        self.dense = Dense(vocab_size, activation=tf.nn.log_softmax, kernel_regularizer=l2(0.001))  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
     
     def call(self, inputs, states=None, return_state=False, training=False):
-        print(f"inputs: {inputs.shape}")
         x = inputs
         # Map input tokens to embedding vectors
         x = self.embedding(x, training=training)
-        if states is None:
-            # Get initial state from the GRU layer
-            print(f"x: {x.shape}")
-            states = self.gru.get_initial_state(x)
+        # With states=None the GRU starts from a zero state
         x, states = self.gru(x, initial_state=states, training=training)
         # Predict the next tokens and apply log-softmax activation
         x = self.dense(x, training=training)
-        return x, states if return_state else x
+        return (x, states) if return_state else x
+
+    def build_graph(self, seq_length: int):
+        """
+        Returns a functional model that shares this model's layers, for plot_model() and summary().
+        Keras cannot trace the inside of a subclassed model, so plot_model(self) only shows a single box with unknown shapes.
+        """
+        inputs = Input(shape=(seq_length,), dtype="int64", name="char_ids")
+        x = self.embedding(inputs)
+        x, states = self.gru(x)
+        outputs = self.dense(x)
+        return Model(inputs=inputs, outputs=[outputs, states], name=self.name)
 
     def get_config(self):
         """
@@ -100,4 +107,4 @@ class GRULanguageModel(Model):
         embedding_dim = tf.keras.saving.deserialize_keras_object(embedding_dim_config)
         rnn_units_config = config.pop("rnn_units")
         rnn_units = tf.keras.saving.deserialize_keras_object(rnn_units_config)
-        return cls(vocab_size, embedding_dim, embedding_dim, rnn_units, **config)
+        return cls(vocab_size, embedding_dim, rnn_units, **config)

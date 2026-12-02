@@ -241,9 +241,9 @@ class SignsLanguageDigits():
         print(f"X_train: {self._X_train.shape}, Y_train: {self._Y_train.shape}, X_cv: {self._X_cv.shape}, Y_cv: {self._Y_cv.shape}, X_test: {self._X_test.shape}, Y_test: {self._Y_test.shape}")
         # X_train: (2283, 64, 64, 3), Y_train: (2283, 10), X_cv: (489, 64, 64, 3), Y_cv: (489, 10), X_test: (490, 64, 64, 3), Y_test: (490, 10)
         # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
-        self._train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((self._X_train, self._Y_train)).shuffle(self._Y_train.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE))
-        self._validation_dataset = tf.data.Dataset.from_tensor_slices((self._X_cv, self._Y_cv)).shuffle(self._Y_cv.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
-        self._test_dataset = tf.data.Dataset.from_tensor_slices((self._X_test, self._Y_test)).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((self._X_train, self._Y_train)).cache().shuffle(self._Y_train.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE))
+        self._validation_dataset = tf.data.Dataset.from_tensor_slices((self._X_cv, self._Y_cv)).cache().shuffle(self._Y_cv.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._test_dataset = tf.data.Dataset.from_tensor_slices((self._X_test, self._Y_test)).cache().batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
         print (f"number of training examples = {self._X_train.shape[0]}")
         print (f"number of test examples = {self._X_test.shape[0]}")
         print (f"X_train shape: {self._X_train.shape}")

@@ -260,8 +260,8 @@ class ImageSegmentationUNet():
         processed_validation_image_ds = validation_image_ds.map(self._preprocess)
         
         print(f"processed_training_image_ds: {processed_training_image_ds.element_spec}, processed_validation_image_ds: {processed_validation_image_ds.element_spec}")
-        self._train_dataset = processed_training_image_ds.shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
-        self._val_dataset = processed_validation_image_ds.shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._train_dataset = processed_training_image_ds.cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._val_dataset = processed_validation_image_ds.cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
         self._normalization.adapt(self._train_dataset.map(lambda x, y: x)) # https://sebastianraschka.com/faq/docs/scale-training-test.html
 
         print(f"Training dataset: {self._train_dataset.element_spec}, validation dataset: {self._val_dataset.element_spec}")
