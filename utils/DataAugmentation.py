@@ -10,9 +10,12 @@ def ResizeRescale(ds, size: int):
     ])
     return ds.map(lambda x, y: (resize_rescale(x, training = True), y), num_parallel_calls = tf.data.AUTOTUNE)
 
-def data_augmenter():
+def data_augmenter(flip: bool = True, rotation: float = 0.2):
     '''
     Create a Sequential model composed of 2 layers
+    Arguments:
+        flip -- randomly flip images horizontally. Turn this off when a mirrored image would belong to a different class, e.g. "turn left" vs "turn right" road signs.
+        rotation -- maximum random rotation as a fraction of a full circle: 0.2 = up to ±72 degrees, 0.05 = up to ±18 degrees.
     Returns:
         tf.keras.Sequential
     datagen = ImageDataGenerator(
@@ -24,16 +27,16 @@ def data_augmenter():
         horizontal_flip=True, #
         fill_mode='nearest' #)
     '''
-    return Sequential([RandomFlip('horizontal'),
-                       RandomRotation(0.2),
-                       RandomTranslation(0.2, 0.2),
-                       RandomZoom(0.2, 0.2)
-                    ], name = "data_augmentation")
+    layers = [RandomFlip('horizontal')] if flip else []
+    layers += [RandomRotation(rotation),
+               RandomTranslation(0.2, 0.2),
+               RandomZoom(0.2, 0.2)]
+    return Sequential(layers, name = "data_augmentation")
 
-def AugmentData(ds, augment=False):
+def AugmentData(ds, augment=False, flip: bool = True, rotation: float = 0.2):
     # Use data augmentation only on the training set.
     if augment:
-        augmenter = data_augmenter()
+        augmenter = data_augmenter(flip, rotation)
         ds = ds.map(lambda x, y: (augmenter(x, training = True), y), num_parallel_calls = tf.data.AUTOTUNE)
     # Use buffered prefetching on all datasets.
     return ds.prefetch(buffer_size=tf.data.AUTOTUNE)
