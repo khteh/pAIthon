@@ -2302,3 +2302,18 @@ Feature Importance Evaluation of a prediction on individual:
     - Empty set: Use the expected value of the outcome in the dataset. Example, if 10% of the population actually have the event, set f of the empty set to be 0.1
     - Shapley values sum up to the risk prediction with the full model minus the base risk in the population.
     - Use SHAP library.
+======================================================================================================================================================================================================
+cache → shuffle → batch → prefetch. Any deterministic preprocessing (map) goes before cache.
+
+Why each step goes where it does:
+
+1. cache first, after any deterministic work. It saves whatever comes out of the steps before it, and later epochs replay that saved output. Anything placed before cache is effectively done only once. 
+   That's ideal for expensive deterministic steps such as splitting each sequence into input and target. It's wrong for anything random, which should be different every epoch. 
+   If it caches after the shuffle, the first epoch's order is replayed every epoch.
+2. shuffle after cache and before batch.
+   - After cache, so it runs fresh each epoch and gives a new order every time.
+   - Before batch, so individual sequences get mixed into different batches each epoch. If you shuffled after batching, you'd only change the order of fixed batches: the same 64 sequences would always train together.
+3. batch after shuffle. It groups the shuffled sequences into batches of 64. drop_remainder=True keeps every batch the same shape.
+4. prefetch always last. It tells TensorFlow to prepare the next batch on the CPU while the GPU is training on the current one. It only helps when it wraps the whole pipeline.
+
+A note on cache: a plain .cache() keeps the data in RAM. That's fine here, since the cached data is just the Shakespeare text as integer IDs, a few tens of MB. For a dataset too big for memory, you'd use .cache("some/file/path") to cache to disk instead, or leave it out.
