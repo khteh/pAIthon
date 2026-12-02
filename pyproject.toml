@@ -44,9 +44,7 @@ dependencies = [
     "numba",
     "lifelines",
     "mlflow",
-    "tensorflow[and-cuda]>=2.22.0",
-    "tensorflow-cuda13>=2.22.0",
-    "nvidia-cuda-runtime>=13.5.37",
+    "tensorflow-cuda13[and-cuda]>=2.22.0",
 ]
 
 [dependency-groups]
