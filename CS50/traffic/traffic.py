@@ -15,6 +15,7 @@ from utils.TrainingMetricsPlot import PlotModelHistory
 https://cs50.harvard.edu/ai/projects/5/traffic/
 https://www.tensorflow.org/install/pip
 $ uv run python -m CS50.traffic.traffic data/gtsrb/
+$ uv run python -m CS50.traffic.traffic data/gtsrb/ -r   # retrain even if a saved model exists
 $ uv run check50 --local ai50/projects/2024/x/traffic
 """
 EPOCHS = 100
@@ -25,13 +26,10 @@ VALIDATION_SIZE = 0.15 # Fraction of each class's tracks used for validation
 TEST_SIZE = 0.15 # Fraction of each class's tracks used for testing. The rest (70%) is for training.
 SPLIT_SEED = 1 # Makes the split reproducible
 BATCH_SIZE = 32
-def main(model_path, retrain:bool = False):
-    # Check command-line arguments
-    if len(sys.argv) not in [2, 3]:
-        sys.exit("Usage: python traffic.py data_directory [model.keras]")
+def main(data_dir, model_path, retrain:bool = False):
     print(f"TF v{tf.version.VERSION}")
     # Get image arrays and labels for all image files
-    X_train, Y_train, X_test, Y_test, train_dataset, validation_dataset, test_dataset = prepare_data(sys.argv[1])
+    X_train, Y_train, X_test, Y_test, train_dataset, validation_dataset, test_dataset = prepare_data(data_dir)
 
     new_model: bool = True
     if model_path and len(model_path) and Path(model_path).exists() and Path(model_path).is_file():
@@ -289,8 +287,10 @@ Does NOT execute when this file is imported as a module
 __name__ stores the name of a module when it is loaded. It is set to either the string of "__main__" if it's in the top-level or the module's name if it is being imported.
 """
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='GRU Character Generation')
-    parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
+    parser = argparse.ArgumentParser(description='Traffic sign classification')
+    parser.add_argument('data_dir', help='Directory with one sub-directory of images per category, e.g. data/gtsrb/')
+    parser.add_argument('model', nargs='?', default="models/traffic_lights.keras", help='Path to load the trained model from and save it to (default: %(default)s)')
+    parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model even if a saved model exists')
     args = parser.parse_args()
     InitializeGPU()
-    main("models/traffic_lights.keras", args.retrain)
+    main(args.data_dir, args.model, args.retrain)
