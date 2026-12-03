@@ -1,4 +1,4 @@
-import argparse, shap, sklearn, itertools, lifelines, pydotplus, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, pickle, random
+import argparse, textwrap, shap, sklearn, itertools, lifelines, pydotplus, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, pickle, random
 from pathlib import Path
 from pandas import DataFrame
 from sklearn.tree import export_graphviz
@@ -12,11 +12,33 @@ from xgboost import XGBClassifier
 from utils.DecisionTreeViz import PlotDecisionTree
 from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
+from utils.Plots import PlotHistogram
 class MedicalTreatmentTLearner(DecisionTree):
     """
     Examine data from an RCT (Randomized Control Trial), measuring the effect of a particular drug combination on colon cancer. 
     Specifically, we'll be looking the effect of [Levamisole](https://en.wikipedia.org/wiki/Levamisole) and [Fluorouracil](https://en.wikipedia.org/wiki/Fluorouracil) on patients who have had surgery to remove their colon cancer. 
-    After surgery, the curability of the patient depends on the remaining residual cancer. In this study, it was found that this particular drug combination had a clear beneficial effect, when compared with [Chemotherapy](https://en.wikipedia.org/wiki/Chemotherapy). 
+    After surgery, the curability of the patient depends on the remaining residual cancer. In this study, it was found that this particular drug combination had a clear beneficial effect, when compared with [Chemotherapy](https://en.wikipedia.org/wiki/Chemotherapy).
+
+    ARR stands for Absolute Risk Reduction: how much a treatment lowers a patient's chance of a bad outcome, in percentage points.
+
+    ARR = risk without treatment − risk with treatment
+
+    For example, if a patient has a 30% chance of the bad outcome untreated and 20% treated, ARR = 0.30 − 0.20 = 0.10, a 10-percentage-point reduction.
+
+    In your T-Learner, the "T" stands for two models:
+
+    the control model is trained on untreated patients and predicts each patient's risk without treatment;
+    the treatment model is trained on treated patients and predicts their risk with treatment.
+
+    For each patient, the predicted ARR is the control model's risk minus the treatment model's risk. That's the rr_t_val / rr_t_test array your histograms plot ("predicted risk reduction"). Reading the histogram:
+
+    ARR > 0: the treatment is predicted to help this patient;
+    ARR ≈ 0: little expected effect;
+    ARR < 0: the treatment is predicted to make things slightly worse for this patient.
+
+    Each patient gets their own estimate, rather than one average effect for everyone. Looking at how ARR is spread across patients is how a T-Learner suggests who benefits most from treatment.
+
+    ARR is easy to confuse with RRR (Relative Risk Reduction), which divides by the untreated risk. In the example, RRR = 0.10 / 0.30 ≈ 33%. RRR sounds more impressive, but ARR tells you the real change in a patient's chance of the outcome.    
     """
     _treatment_path: str = None
     _control_path:str = None
@@ -89,13 +111,16 @@ class MedicalTreatmentTLearner(DecisionTree):
             }
             print(f"X_treat_train: {self._X_treat_train.shape}, Y_treat_train: {self._Y_treat_train.shape}")
             # perform grid search with the treatment data to find the best model 
-            self._treatment_model, self._best_hyperparam_treat  = self._random_forest_grid_search(RandomForestClassifier,
+            # _random_forest_grid_search() returns only the best model; it stores the best hyperparameters in self._best_hyperparams
+            self._treatment_model = self._random_forest_grid_search(RandomForestClassifier,
                                                 self._X_treat_train, self._Y_treat_train,
                                                 self._X_treat_val, self._Y_treat_val, hyperparams, fixed_hyperparams, self._treatment_path)
+            self._best_hyperparam_treat = self._best_hyperparams
             # perform grid search with the control data to find the best model 
-            self._control_model, self._best_hyperparam_ctrl = self._random_forest_grid_search(RandomForestClassifier,
+            self._control_model = self._random_forest_grid_search(RandomForestClassifier,
                                                 self._X_control_train, self._Y_control_train,
                                                 self._X_control_val, self._Y_control_val, hyperparams, fixed_hyperparams, self._control_path)
+            self._best_hyperparam_ctrl = self._best_hyperparams
             #self._shap = shap.TreeExplainer(self._rf)
         # Best treatment hyperparameters:
         # {'n_estimators': 789, 'max_depth': None, 'min_samples_leaf': 3, 'random_state': 12}
@@ -113,11 +138,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         print(f"rr_t_val num of patient predictions {rr_t_val.shape[0]}")
         print("rrt_val:")
         print(rr_t_val[:10])
-        plt.hist(rr_t_val, bins='auto')
-        plt.title("Histogram of Predicted ARR, T-Learner, validation set", fontsize=22, fontweight="bold")
-        plt.xlabel('predicted risk reduction', fontsize="xx-large")
-        plt.ylabel('count of patients', fontsize="xx-large")
-        plt.show()
+        PlotHistogram(rr_t_val, f"Histogram of Predicted ARR, T-Learner ({type(self._treatment_model).__name__}), validation set", "predicted risk reduction", "count of patients")
         print(f"X_val: {self._X_val.shape}, Y_val: {self._Y_val.shape}, rr_t_val: {rr_t_val.shape}")
         empirical_benefit, avg_benefit = self._quantile_benefit(self._X_val, self._Y_val, rr_t_val)
         self._plot_empirical_risk_reduction(empirical_benefit, avg_benefit, 'T Learner [val set]')
@@ -130,11 +151,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         rr_t_test = self.Predict(self._X_test.drop(['TRTMT'], axis=1))
         print(f"X_test num of patients {self._X_test.shape[0]}")
         print(f"rr_t_test num of patient predictions {rr_t_test.shape[0]}")
-        plt.hist(rr_t_test, bins='auto')
-        plt.title("Histogram of Predicted ARR, T-Learner, test set", fontsize=22, fontweight="bold")
-        plt.xlabel('predicted risk reduction', fontsize="xx-large")
-        plt.ylabel('count of patients', fontsize="xx-large")
-        plt.show()
+        PlotHistogram(rr_t_test, f"Histogram of Predicted ARR, T-Learner ({type(self._treatment_model).__name__}), test set", "predicted risk reduction", "count of patients")
         print(f"_X_test: {self._X_test.shape}, _Y_test: {self._Y_test.shape}")
         empirical_benefit, avg_benefit = self._quantile_benefit(self._X_test, self._Y_test, rr_t_test)
         self._plot_empirical_risk_reduction(empirical_benefit, avg_benefit, 'T Learner [test set]')
@@ -156,13 +173,13 @@ class MedicalTreatmentTLearner(DecisionTree):
         print(f"\n=== {self.Predict.__name__} ===")
         print(f"data: {data.shape}")
         # predict the risk of death using the control estimator
-        risk_control = self._control_model.predict_proba(data)[:, 1]
+        risk_control = self._control_model.predict_proba(data)[:, 1] # predicted risk of death without treatment
         print(f"risk_control: {risk_control.shape}")
         # predict the risk of death using the treatment estimator
-        risk_treatment = self._treatment_model.predict_proba(data)[:, 1]
+        risk_treatment = self._treatment_model.predict_proba(data)[:, 1] # predicted risk of death with treatment
         print(f"risk_treatment: {risk_treatment.shape}")
         # the predicted risk reduction is control risk minus the treatment risk
-        pred_risk_reduction =  risk_control - risk_treatment
+        pred_risk_reduction =  risk_control - risk_treatment # predicted ARR
         return pred_risk_reduction
             
     def ExplainModelPrediction(self):
@@ -278,7 +295,11 @@ class MedicalTreatmentTLearner(DecisionTree):
         self._X_treat_train = self._X_train[self._X_train.TRTMT == True]
         
         # drop the 'TRTMT' column
-        self._X_treat_train.drop("TRTMT", axis=1, inplace=True)
+        # NOTE: Don't use drop("TRTMT", axis=1, inplace=True) on these row selections. It triggers pandas' SettingWithCopyWarning:
+        #       a boolean-mask selection like self._X_train[self._X_train.TRTMT == True] may be a view of self._X_train rather than a copy,
+        #       so modifying it in place might (or might not) also change self._X_train. Assigning the result of drop() always creates a new
+        #       DataFrame and leaves self._X_train / self._X_val untouched. The same applies to the other three drops below.
+        self._X_treat_train = self._X_treat_train.drop(columns="TRTMT") # Assign the result instead of inplace=True: the row selection above may be a view of the original DataFrame
         
         # From the training set, get the labels of patients who received treatment
         self._Y_treat_train = self._Y_train[self._X_train.TRTMT == True].to_numpy().ravel()
@@ -287,7 +308,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         self._X_treat_val = self._X_val[self._X_val.TRTMT == True]
                             
         # Drop the 'TRTMT' column
-        self._X_treat_val.drop("TRTMT", axis=1, inplace=True)
+        self._X_treat_val = self._X_treat_val.drop(columns="TRTMT") # Assign the result instead of inplace=True: the row selection above may be a view of the original DataFrame
                             
         # From the validation set, get the labels of patients who received treatment
         self._Y_treat_val = self._Y_val[self._X_val.TRTMT == True].to_numpy().ravel()
@@ -298,7 +319,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         self._X_control_train = self._X_train[self._X_train.TRTMT == False]
                             
         # Drop the TRTMT column
-        self._X_control_train.drop("TRTMT", axis=1, inplace=True)
+        self._X_control_train = self._X_control_train.drop(columns="TRTMT") # Assign the result instead of inplace=True: the row selection above may be a view of the original DataFrame
                             
         # From the training set, get the labels of patients who did not receive treatment
         self._Y_control_train = self._Y_train[self._X_train.TRTMT == False].to_numpy().ravel()
@@ -307,7 +328,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         self._X_control_val = self._X_val[self._X_val.TRTMT == False]
         
         # drop the 'TRTMT' column
-        self._X_control_val.drop("TRTMT", axis=1, inplace=True)
+        self._X_control_val = self._X_control_val.drop(columns="TRTMT") # Assign the result instead of inplace=True: the row selection above may be a view of the original DataFrame
 
         # From the validation set, get teh labels of patients who did not receive treatment
         self._Y_control_val = self._Y_val[self._X_val.TRTMT == False].to_numpy().ravel()
@@ -359,13 +380,16 @@ class MedicalTreatmentTLearner(DecisionTree):
         A good model would predict a lower risk reduction for patients with actual lower risk reduction.  Similarly, a good model would predict a higher risk reduction for patients with actual higher risk reduction (imagine a diagonal line going from the bottom left to the top right of the plot).
         The T-learner seems to be doing a bit better (compared to the logistic regression model) at differentiating between the people who would benefit most treatment and the people who would benefit least from treatment.
         """
-        plt.scatter(range(len(emp_benefit)), emp_benefit)
-        plt.xticks(range(len(emp_benefit)), range(1, len(emp_benefit) + 1))
-        plt.title("Empirical Risk Reduction vs. Predicted ({})".format(model), fontsize=22, fontweight="bold")
-        plt.ylabel("Empirical Risk Reduction", fontsize="xx-large")
-        plt.xlabel("Predicted Risk Reduction Quantile", fontsize="xx-large")
-        plt.plot(range(10), [av_benefit]*10, linestyle='--', label='average RR')
-        plt.legend(loc='lower right', fontsize="xx-large")
+        n = len(emp_benefit)
+        fig, ax = plt.subplots(figsize=(10, 7), layout="constrained") # constrained layout keeps the title and the axis labels inside the figure
+        ax.scatter(range(n), emp_benefit, s=60)
+        ax.set_xticks(range(n), range(1, n + 1))
+        ax.set_title("Empirical Risk Reduction vs. Predicted\n" + textwrap.fill(f"({model})", width=45), fontsize=18, fontweight="bold") # Model name on its own line so the title fits the figure width
+        ax.set_ylabel("Empirical Risk Reduction", fontsize=15)
+        ax.set_xlabel("Predicted Risk Reduction Quantile", fontsize=15)
+        ax.tick_params(labelsize=12)
+        ax.plot(range(n), [av_benefit] * n, linestyle='--', label='average RR') # One point per quantile, rather than a fixed 10
+        ax.legend(loc='lower right', fontsize=13)
         plt.show()
 
     def _c_statistic(self, pred_rr, y, w):

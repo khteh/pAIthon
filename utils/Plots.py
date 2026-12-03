@@ -1,3 +1,4 @@
+import textwrap
 import matplotlib.pyplot as plt
 import matplotlib.lines as mlines
 #plt.style.use('./deeplearning.mplstyle')
@@ -59,3 +60,23 @@ def plot_bc_dataset(x, y, title):
     y_1 = mlines.Line2D([], [], color='b', marker='o', markersize=12, linestyle='None', label='y=0')
     plt.legend(handles=[y_0, y_1], fontsize='x-large')
     plt.show()
+
+def PlotHistogram(data, title: str, xlabel: str, ylabel: str = "Count", bins="auto", figsize=(10, 7)):
+    """
+    Plot a histogram with a title that always fits inside the figure.
+
+    data: the values to plot (a 1-D array, list or pandas Series).
+    title: shown above the plot. Long titles wrap onto several lines instead of running past both edges.
+    xlabel, ylabel: axis labels.
+    bins: number of bins, bin edges, or a strategy name such as "auto" (see matplotlib.pyplot.hist).
+    figsize: (width, height) in inches.
+    Returns the figure.
+    """
+    fig, ax = plt.subplots(figsize=figsize, layout="constrained") # constrained layout keeps the title and the axis labels inside the figure
+    ax.hist(data, bins=bins, edgecolor="white")
+    ax.set_title(textwrap.fill(title, width=45), fontsize=18, fontweight="bold")
+    ax.set_xlabel(xlabel, fontsize=15)
+    ax.set_ylabel(ylabel, fontsize=15)
+    ax.tick_params(labelsize=12)
+    plt.show()
+    return fig
