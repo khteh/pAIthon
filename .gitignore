@@ -10,3 +10,32 @@
 **/logs/
 **/output/
 **/checkpoints/
+
+# Trained models written by the training scripts. Retrain them locally (-r) instead of committing them:
+# every committed version is kept in Git LFS and counts against the storage quota.
+models/SignsLanguageDigits_RGB.keras
+models/SignsLanguageDigits_grayscale.keras
+models/ResnetSignsLanguageDigits_RGB.keras
+models/ResnetSignsLanguageDigits_grayscale.keras
+models/RNN_SignsLanguageDigits_RGB.keras
+models/RNN_SignsLanguageDigits_grayscale.keras
+models/LSTM_Emojifier.keras
+models/GRU_CharacterGeneration.keras
+models/LSTM_Jazz_Solo.keras
+models/LSTM_Jazz_Solo_Inference.keras
+models/MachineTranslation.keras
+models/ImageSegmentation3DUNet.keras
+models/ImageSegmentationUNet.keras
+models/TextSummarizer.keras
+models/QuestionAnswering.keras
+models/SiameseNN.keras
+models/HandwrittenDigits.keras
+models/SmilingFaceClassifier.keras
+models/ContentBasedFiltering.keras
+models/traffic_lights.keras
+models/RandomForestHeartDisease.pkl
+models/XGBoostHeartDisease.pkl
+models/RandomForestEpidemiologyRiskModel.pkl
+models/XGBoostEpidemiologyRiskModel.pkl
+models/MedicalTreatmentTLearner_treatment.pkl
+models/MedicalTreatmentTLearner_control.pkl
