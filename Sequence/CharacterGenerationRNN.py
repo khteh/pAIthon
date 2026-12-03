@@ -2,7 +2,9 @@ from __future__ import print_function
 import argparse, numpy, random, pprint, copy, sys, io
 from utils.RNN_utils import *
 from Softmax import softmax
+from pathlib import Path
 from tensorflow.keras.callbacks import LambdaCallback
+from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.models import Model, load_model, Sequential
 from tensorflow.keras.layers import Dense, Activation, Dropout, Input, Masking
 from tensorflow.keras.layers import LSTM
@@ -51,6 +53,10 @@ class CharacterGenerationRNN():
     _stride:int = None # how much the window shifts itself while scanning
     _X = []
     _Y = []
+    _x = None # one-hot encoded training inputs, shape (m, Tx, vocab_size). Used by FineTuneShakespeareModel()
+    _y = None # one-hot encoded training targets, shape (m, vocab_size)
+    _pretrained_model_path: str = 'models/model_shakespeare_kiank_350_epoch.h5' # Keras 2 h5, committed to the repo
+    _finetuned_model_path: str = 'models/model_shakespeare_finetuned.keras' # Keras 3, produced by FineTuneShakespeareModel(); ignored by .gitignore (models/*)
 
     def __init__(self, path:str, learning_rate:float, dinasaur:bool = False, shakespeare:bool = False, user_input:str = None, tx:int = None, stride:int = None):
         self._path = path
@@ -88,7 +94,8 @@ class CharacterGenerationRNN():
                     self._Y.append(text[i + self._Tx])
                 print('number of training examples:', len(self._X))
             print("Vectorizing training set...")
-            x, y = self._vectorization()
+            # Keep the vectorized data on the instance so FineTuneShakespeareModel() can train on it (previously stored in locals and lost).
+            self._x, self._y = self._vectorization()
 
     def VocabSize(self) -> int:
         return self._vocab_size
@@ -277,7 +284,12 @@ class CharacterGenerationRNN():
                 print(f"Cannot continue without your input")
                 return
         print("Loading model...")
-        model = load_model('models/model_shakespeare_kiank_350_epoch.h5')
+        # Prefer the model fine-tuned by FineTuneShakespeareModel() (-t option) if it exists; otherwise use the pretrained one.
+        # compile=False: the pretrained model was saved by Keras 2, whose optimizer settings (lr=..., decay=...) Keras 3 can no longer read
+        # ("ValueError: Argument(s) not recognized: {'lr': ...}"). The optimizer is only needed for training; here the model only predicts.
+        path = self._finetuned_model_path if Path(self._finetuned_model_path).is_file() else self._pretrained_model_path
+        print(f"Using {path}")
+        model = load_model(path, compile=False)
         #model = load_model('models/model_shakespeare_kiank.h5')
         generated = ''
         #sentence = text[start_index: start_index + Tx]
@@ -291,7 +303,8 @@ class CharacterGenerationRNN():
         sys.stdout.write(self._user_input )
         for i in range(400):
 
-            x_pred = numpy.zeros((1, self._Tx, len(self._vocab_size)))
+            # _vocab_size is already the number of unique characters (an int), so no len() here. (Was: len(self._vocab_size) -> TypeError)
+            x_pred = numpy.zeros((1, self._Tx, self._vocab_size))
 
             for t, char in enumerate(sentence):
                 if char != '0':
@@ -390,9 +403,37 @@ class CharacterGenerationRNN():
                     seed += 1  # To get the same result (for grading purposes), increment the seed by one. 
         return parameters, last_dino_name
     
-    def GenerateShakespearePoem(self):
+    def FineTuneShakespeareModel(self, epochs:int = 1, freeze_lstm:bool = False):
+        """
+        Continue training ("fine-tune") the pretrained Shakespeare model on data/shakespeare.txt and save it to _finetuned_model_path.
+        BuildTrainShakespeareModel() picks up the fine-tuned model automatically once it exists.
+        (Was GenerateShakespearePoem(), which called model.fit(x, y) on undefined model, x and y.)
+
+        epochs -- number of passes over the training set. Each epoch takes a while on CPU; ~31k examples.
+        freeze_lstm -- True: transfer learning. Keep the pretrained LSTM layers fixed and train only the Dense output layer.
+                       False: fine-tune every layer.
+        """
+        if not self._shakespeare or self._x is None:
+            print(f"Please select shakepeare poen generation functionality with -s option on the command line")
+            return
+        # Resume from the fine-tuned model if there is one, so repeated runs keep improving it; otherwise start from the pretrained model.
+        path = self._finetuned_model_path if Path(self._finetuned_model_path).is_file() else self._pretrained_model_path
+        print(f"Fine-tuning {path} for {epochs} epoch(s)...")
+        # The Keras 2 h5 cannot be loaded with its optimizer under Keras 3 (see BuildTrainShakespeareModel()), so load it without one
+        # and compile it here with the same settings it was originally trained with (read from the h5's training_config):
+        # Adam, learning rate 0.001, epsilon 1e-8, categorical cross-entropy loss. Optimizer state (Adam moments) starts fresh.
+        model = load_model(path, compile=False)
+        if freeze_lstm:
+            for layer in model.layers:
+                if isinstance(layer, LSTM):
+                    layer.trainable = False # trainable must be set before compile() to take effect
+        model.compile(optimizer=Adam(learning_rate=0.001, epsilon=1e-8), loss="categorical_crossentropy", metrics=["accuracy"])
+        model.summary()
         print_callback = LambdaCallback(on_epoch_end=on_epoch_end)
-        model.fit(x, y, batch_size=128, epochs=1, callbacks=[print_callback])
+        model.fit(self._x, self._y, batch_size=128, epochs=epochs, callbacks=[print_callback])
+        Path(self._finetuned_model_path).parent.mkdir(parents=True, exist_ok=True)
+        model.save(self._finetuned_model_path)
+        print(f"Saved fine-tuned model to {self._finetuned_model_path}")
 
 # Test with a max value of 10
 def clip_test(mValue):
@@ -479,6 +520,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Character-level text generation using RNN')
     parser.add_argument('-d', '--dinasaur', action='store_true', help='Generates a cool dinasaur name')
     parser.add_argument('-s', '--shakespeare', action='store_true', help='Generates a shakespeare poem based on your initial input text')
+    parser.add_argument('-t', '--train', type=int, metavar='EPOCHS', help='With -s: fine-tune the Shakespeare model for EPOCHS epochs before generating the poem')
+    parser.add_argument('-f', '--freeze', action='store_true', help='With -t: freeze the pretrained LSTM layers and train only the output layer (transfer learning)')
     args = parser.parse_args()
     if args.dinasaur:
         chargen = CharacterGenerationRNN("data/dinos.txt", 0.01, args.dinasaur, False)
@@ -490,6 +533,8 @@ if __name__ == "__main__":
     elif args.shakespeare:
         user_input = input("Write the beginning of your poem, the Shakespeare machine will complete it. Your input is: ")
         chargen = CharacterGenerationRNN("data/shakespeare.txt", 0.01, False, args.shakespeare, user_input, 40, 3)
+        if args.train:
+            chargen.FineTuneShakespeareModel(args.train, args.freeze)
         chargen.BuildTrainShakespeareModel()
     else:
         print(f"Please select what do you want to generate: -d for dinasaur name, -s for shakespeare's poem")
