@@ -200,7 +200,7 @@ class ImageSegmentationUNet():
         if new_model or retrain:
             tensorboard = CreateTensorBoardCallback("ImageSegmentationUNet") # Create a new folder with current timestamp
             # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
-            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=True, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # Use kwargs. Otherwise, the epochs will be treated as the labels and will hit error since this is using tf.data.Dataset which includes BOTH X and Y.
+            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=False, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # Use kwargs. Otherwise, the epochs will be treated as the labels and will hit error since this is using tf.data.Dataset which includes BOTH X and Y.
             PlotModelHistory("ImageSegmentation UNet", history)
             if self._path:
                 self._model.save(self._path)
@@ -261,7 +261,7 @@ class ImageSegmentationUNet():
         
         print(f"processed_training_image_ds: {processed_training_image_ds.element_spec}, processed_validation_image_ds: {processed_validation_image_ds.element_spec}")
         self._train_dataset = processed_training_image_ds.cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
-        self._val_dataset = processed_validation_image_ds.cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._val_dataset = processed_validation_image_ds.cache().batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE) # No shuffle: the loss and accuracy are per pixel, so the order doesn't affect them
         self._normalization.adapt(self._train_dataset.map(lambda x, y: x)) # https://sebastianraschka.com/faq/docs/scale-training-test.html
 
         print(f"Training dataset: {self._train_dataset.element_spec}, validation dataset: {self._val_dataset.element_spec}")

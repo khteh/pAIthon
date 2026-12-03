@@ -176,8 +176,9 @@ class LSTM_NameEntityRecognition():
         if new_model or retrain:
             tensorboard = CreateTensorBoardCallback("LSTM_NameEntityRecognition") # Create a new folder with current timestamp
             # https://github.com/tensorflow/tensorflow/issues/103397
-            history = self.model.fit(self._train_dataset.batch(self._batch_size),
-                                        validation_data = self._val_dataset.batch(self._batch_size), shuffle=True, epochs = epochs, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
+            # The training sentences were never shuffled: fit(shuffle=True) is ignored for a tf.data.Dataset. Shuffle them here, with a new order every epoch.
+            history = self.model.fit(self._train_dataset.shuffle(len(self._train_sentences), reshuffle_each_iteration=True).batch(self._batch_size),
+                                        validation_data = self._val_dataset.batch(self._batch_size), shuffle=False, epochs = epochs, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
             PlotModelHistory("LSTM Name Entity Recognition", history)
             #if self._model_path:
             #    self.model.save(self._model_path) https://github.com/tensorflow/tensorflow/issues/102475

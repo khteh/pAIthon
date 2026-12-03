@@ -233,7 +233,8 @@ class TextSummarizer():
         self._test_targets = tf.cast(self._test_targets, dtype=tf.int32)
 
         # Create the final training dataset.
-        self._test_dataset = tf.data.Dataset.from_tensor_slices((self._test_inputs, self._test_targets)).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        # For a Transformer's loss, the order wouldn't change the result. So, there is no need to shuffle the test dataset.
+        self._test_dataset = tf.data.Dataset.from_tensor_slices((self._test_inputs, self._test_targets)).cache().batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
 
     def _Preprocess(self, input_data):
         # Define the custom preprocessing function
