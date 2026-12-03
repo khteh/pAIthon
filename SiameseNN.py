@@ -240,6 +240,7 @@ class SiameseNN():
         self._val_dataset = self._val_dataset.cache().shuffle(len(self._val_Q1), 
                                         seed=7,
                                         reshuffle_each_iteration=False).batch(batch_size=self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        # test set only goes through predict(), which produces one embedding per question no matter how the questions are batched, so its order doesn't matter.
         self._test_dataset = tf.data.Dataset.from_tensor_slices(((self._Q1_test, self._Q2_test),None)).batch(batch_size=self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
 
     def _TripletLoss(self, labels, out, margin=0.25):
