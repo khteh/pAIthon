@@ -230,9 +230,16 @@ class SiameseNN():
         self._train_dataset = self._train_dataset.cache().shuffle(len(self._train_Q1),
                                                 seed=7, 
                                                 reshuffle_each_iteration=True).batch(batch_size=self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        # shuffling the validation set changes the reported validation loss. But reshuffling it every epoch is still the wrong choice. It should be shuffled once, into a fixed order.
+        # Why order matters in SiameseNN.py: _TripletLossFn doesn't score each question pair on its own. It compares every Q1 in a batch with every Q2 in the same batch (scores = matmul(v2, v1ᵀ)). The matching pairs on the diagonal are the positives, and all the other questions in the batch are the negatives, from which it takes the mean negative and the closest negative. 
+        #                                   So a pair's loss depends on which other questions happen to share its batch. The same model can score differently depending on how the validation set is grouped into batches.
+        # What reshuffling every epoch does (reshuffle_each_iteration=True): each epoch the validation batches are made up differently, so val_loss moves up and down partly because of the new grouping, not because the model changed. 
+        #                                   That noise feeds straight into your early stopping, which compares val_loss across epochs and could stop early, or keep the wrong epoch as "best", because of a lucky or unlucky set of batches.
+        # What not shuffling at all would do: the batches would follow the file order of the Quora data. If similar questions sit next to each other in that file, the in-batch negatives become unusually hard, and the validation loss consistently looks worse than it really is.
+        # The fix: one fixed random order. Every epoch then sees the same well-mixed batches, so changes in val_loss reflect only changes in the model.
         self._val_dataset = self._val_dataset.cache().shuffle(len(self._val_Q1), 
                                         seed=7,
-                                        reshuffle_each_iteration=True).batch(batch_size=self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+                                        reshuffle_each_iteration=False).batch(batch_size=self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
         self._test_dataset = tf.data.Dataset.from_tensor_slices(((self._Q1_test, self._Q2_test),None)).batch(batch_size=self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE)
 
     def _TripletLoss(self, labels, out, margin=0.25):
