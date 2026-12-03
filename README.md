@@ -139,14 +139,20 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 ### Random Forest
 
-    ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactorsRandomForest_force_plot.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
-    ![NHANES / epidemiology Random Forest age-sex dependence plot](images/NHANESEpidemiologyDeathFactorsRandomForest_age_sex.png?raw=true "NHANES / epidemiology Random Forest risk age-sex dependence plot")
-    ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactorsRandomForest_summary_plot.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+- Force Plot:
+  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactorsRandomForest_force_plot.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
+- Dependence Plot:
+  ![NHANES / epidemiology Random Forest age-sex dependence plot](images/NHANESEpidemiologyDeathFactorsRandomForest_age_sex.png?raw=true "NHANES / epidemiology Random Forest risk age-sex dependence plot")
+- Summary Plot:
+  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactorsRandomForest_summary_plot.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
 
 ### XG Boost
 
-    ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
-    ![NHANES / epidemiology risk age-sex dependence plot](images/NHANESEpidemiologyDeathFactors_age_sex.png?raw=true "NHANES / epidemiology risk age-sex dependence plot")
+- Dependence Plot:
+  ![NHANES / epidemiology risk age-sex dependence plot](images/NHANESEpidemiologyDeathFactors_age_sex.png?raw=true "NHANES / epidemiology risk age-sex dependence plot")
+
+- Summary Plot:
+  ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
 
 ## GradCAM (Gradient-weighted Class Activation Mapping)
 
