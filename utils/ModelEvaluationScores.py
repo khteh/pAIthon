@@ -1,9 +1,9 @@
 # Model evaluation using scoring parameter
-import numpy, pandas as pd
+import textwrap, numpy, pandas as pd, matplotlib.pyplot as plt
 from sklearn.model_selection import cross_val_score, StratifiedKFold
 
 def KFoldCrossValidation(model, X, Y, k, title="Model Evaluation Scores"):
-    """
+    r"""
     K-fold cross-validation is a statistical technique used to evaluate how well a machine learning model generalizes to unseen data. 
     It is particularly valuable for getting a robust estimate of model performance when you have a limited amount of data.
     
@@ -49,4 +49,11 @@ def KFoldCrossValidation(model, X, Y, k, title="Model Evaluation Scores"):
         "Recall": cv_recall,
         "F1": cv_f1
     }, index=[0])
-    metrics.T.plot.bar(title=title, legend=False);
+    # rot=0: the metric names are short, so keep them horizontal; pandas rotates bar labels 90 degrees by default, which cut them off at the bottom of the figure.
+    ax = metrics.T.plot.bar(legend=False, rot=0, figsize=(9, 6))
+    ax.set_title(textwrap.fill(title, width=50), fontsize=18, fontweight="bold")
+    ax.set_ylim(0, 1.05) # A little headroom for the value labels above bars close to 1
+    ax.set_ylabel("Score", fontsize=15)
+    ax.tick_params(axis="both", labelsize=14)
+    ax.bar_label(ax.containers[0], fmt="%.3f", fontsize=13) # Show each score on top of its bar
+    ax.figure.tight_layout() # Make room for the title and the axis labels

@@ -117,7 +117,6 @@ class MedicalTreatmentTLearner(DecisionTree):
         plt.title("Histogram of Predicted ARR, T-Learner, validation set", fontsize=22, fontweight="bold")
         plt.xlabel('predicted risk reduction', fontsize="xx-large")
         plt.ylabel('count of patients', fontsize="xx-large")
-        plt.legend(loc='upper right')
         plt.show()
         print(f"X_val: {self._X_val.shape}, Y_val: {self._Y_val.shape}, rr_t_val: {rr_t_val.shape}")
         empirical_benefit, avg_benefit = self._quantile_benefit(self._X_val, self._Y_val, rr_t_val)
@@ -135,7 +134,6 @@ class MedicalTreatmentTLearner(DecisionTree):
         plt.title("Histogram of Predicted ARR, T-Learner, test set", fontsize=22, fontweight="bold")
         plt.xlabel('predicted risk reduction', fontsize="xx-large")
         plt.ylabel('count of patients', fontsize="xx-large")
-        plt.legend(loc='upper right')
         plt.show()
         print(f"_X_test: {self._X_test.shape}, _Y_test: {self._Y_test.shape}")
         empirical_benefit, avg_benefit = self._quantile_benefit(self._X_test, self._Y_test, rr_t_test)
@@ -351,7 +349,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         df.loc[:, 'benefit'] = arr_hat
         benefit_groups = pd.qcut(arr_hat, 10)
         df.loc[:, 'benefit_groups'] = benefit_groups
-        empirical_benefit = df.loc[df.TRTMT == 0, :].groupby('benefit_groups').y.mean() - df.loc[df.TRTMT == 1].groupby('benefit_groups').y.mean()
+        empirical_benefit = df.loc[df.TRTMT == 0, :].groupby('benefit_groups', observed=False).y.mean() - df.loc[df.TRTMT == 1].groupby('benefit_groups', observed=False).y.mean()
         avg_benefit = df.loc[df.TRTMT == 0, :].y.mean() - df.loc[df.TRTMT==1, :].y.mean()
         return empirical_benefit, avg_benefit
 
@@ -385,6 +383,11 @@ class MedicalTreatmentTLearner(DecisionTree):
             cstat (float): calculated c-stat-for-benefit
         """
         assert len(pred_rr) == len(w) == len(y)
+        # Flatten all three to 1-D arrays. Y_val is a one-column DataFrame, and iterating over a DataFrame yields its column names, not its rows,
+        # so zip() produced a single tuple, no patients were paired, and _c_for_benefit_score() divided by zero.
+        pred_rr = numpy.asarray(pred_rr).ravel()
+        y = numpy.asarray(y).ravel()
+        w = numpy.asarray(w).ravel()
         
         ### START CODE HERE (REPLACE INSTANCES OF 'None' with your code) ###
         # Collect pred_rr, y, and w into tuples for each patient
@@ -475,6 +478,9 @@ class MedicalTreatmentTLearner(DecisionTree):
                         risk_tie_count += 1
         # compute c-statistic-for-benefit
         # The behaviour when permissible_count is zero is undefined or N/A.
+        if permissible_count == 0:
+            print(f"C-for-benefit is undefined: none of the {len(pairs)} matched pairs have different observed benefits.")
+            return float("nan")
         cstat = (concordant_count + 0.5 * risk_tie_count) / permissible_count
         return cstat    
 
