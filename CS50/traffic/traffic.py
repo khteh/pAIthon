@@ -11,12 +11,13 @@ from tensorflow.keras.utils import plot_model
 from utils.DataAugmentation import AugmentData
 from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
 from utils.TrainingMetricsPlot import PlotModelHistory
-from numpy.random import Generator, PCG64DXSM
-# https://cs50.harvard.edu/ai/projects/5/traffic/
-# https://www.tensorflow.org/install/pip
-# $ uv run python -m CS50.traffic.traffic data/gtsrb/
-# $ uv run python -m CS50.traffic.traffic data/gtsrb/ -r   # retrain even if a saved model exists
-# $ uv run check50 --local ai50/projects/2024/x/traffic
+"""
+https://cs50.harvard.edu/ai/projects/5/traffic/
+https://www.tensorflow.org/install/pip
+$ uv run python -m CS50.traffic.traffic data/gtsrb/
+$ uv run python -m CS50.traffic.traffic data/gtsrb/ -r   # retrain even if a saved model exists
+$ uv run check50 --local ai50/projects/2024/x/traffic
+"""
 EPOCHS = 100
 IMG_WIDTH = 30
 IMG_HEIGHT = 30
@@ -25,7 +26,6 @@ VALIDATION_SIZE = 0.15 # Fraction of each class's tracks used for validation
 TEST_SIZE = 0.15 # Fraction of each class's tracks used for testing. The rest (70%) is for training.
 SPLIT_SEED = 1 # Makes the split reproducible
 BATCH_SIZE = 32
-
 def main(data_dir, model_path, retrain:bool = False):
     print(f"TF v{tf.version.VERSION}")
     # Get image arrays and labels for all image files
@@ -64,7 +64,7 @@ def main(data_dir, model_path, retrain:bool = False):
     if new_model or retrain:
         circuit_breaker = CreateCircuitBreakerCallback("val_accuracy", "max", 10) # If 10 doesn't make sense, don't use it.
         tensorboard = CreateTensorBoardCallback("TrafficLightClassification") # Create a new folder with current timestamp
-        history = model.fit(train_dataset, epochs=EPOCHS, shuffle=True, validation_data=validation_dataset, validation_freq=1, callbacks=[tensorboard, circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
+        history = model.fit(train_dataset, epochs=EPOCHS, shuffle=False, validation_data=validation_dataset, validation_freq=1, callbacks=[tensorboard, circuit_breaker]) # shuffle=False: the training dataset is already shuffled. fit() defaults to shuffle=True, which Keras ignores for a tf.data.Dataset but warns about
         PlotModelHistory("Traffic Lights Classification", history)
         # Save model to file
         #filename = sys.argv[2]
@@ -85,9 +85,12 @@ def main(data_dir, model_path, retrain:bool = False):
 def prepare_data(data_dir):
     """
     Load image data from directory `data_dir`.
-    Records each image's track, the physical sign it shows, taken from the filename: 00012_00029.ppm is frame 29 of track 12 in that class's folder.
 
-    Assume `data_dir` has one directory named after each category, numbered 0 through NUM_CATEGORIES - 1. Inside each category directory will be some number of image files.
+    Assume `data_dir` has one directory named after each category, numbered
+    0 through NUM_CATEGORIES - 1. Inside each category directory will be some
+    number of image files.
+    
+    Records each image's track, the physical sign it shows, taken from the filename: 00012_00029.ppm is frame 29 of track 12 in that class's folder.
 
     Return tuple `(images, labels)`. `images` should be a list of all
     of the images in the data directory, where each image is formatted as a
@@ -136,8 +139,6 @@ def prepare_data(data_dir):
         print(f"{name}: {len(set(np.array(tracks)[idx]))} tracks, {len(np.unique(labels[idx]))}/{NUM_CATEGORIES} classes")
     # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
     # cache → shuffle → batch → augment → prefetch.
-    # Each training batch is randomly rotated by up to ±18°, shifted by up to 20% and zoomed by up to 20%, with no mirroring.
-    # Validation and test images are never augmented, so they're scored on unchanged images.
     train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((X_train, Y_train)).cache().shuffle(Y_train.shape[0], reshuffle_each_iteration=True).batch(BATCH_SIZE), augment=True, flip=False, rotation=0.05) # AugmentData adds the prefetch after augmenting. No flips: a mirrored "turn left" sign is a "turn right" sign. Rotation up to ±18 degrees.
     validation_dataset = tf.data.Dataset.from_tensor_slices((X_cv, Y_cv)).cache().batch(BATCH_SIZE).prefetch(buffer_size=tf.data.AUTOTUNE) # No shuffle: the order doesn't affect validation loss or accuracy
     test_dataset = tf.data.Dataset.from_tensor_slices((X_test, Y_test)).cache().batch(BATCH_SIZE).prefetch(buffer_size=tf.data.AUTOTUNE)
@@ -176,12 +177,6 @@ def split_by_track(labels, tracks, validation_size: float, test_size: float, see
     so the model is tested on signs it has effectively already seen and the test accuracy is too optimistic.
     Keeping every track whole within one set means validation and test accuracy measure performance on signs the model has never seen.
 
-    shuffles each class's tracks and puts whole tracks into training (70%), validation (15%) or test (15%). Frames of the same sign never end up in two sets.
-    It splits within each class, so every class appears in every set. A class with 3 or more tracks always gets at least one track in validation and one in test.
-    The split is reproducible: SPLIT_SEED = 1 gives the same split on every run.
-    The fractions are now constants at the top of the file: VALIDATION_SIZE = 0.15 and TEST_SIZE = 0.15. The old TEST_SIZE = 0.4 was never used, and I removed it.
-    It prints how many tracks and classes ended up in each set, so you can check the split on your real data.
-
     The split is done per class (stratified) so that every class has tracks in every set. Rare classes have only a handful of tracks,
     so each set gets at least one track of a class whenever the class has 3 or more tracks.
 
@@ -195,7 +190,7 @@ def split_by_track(labels, tracks, validation_size: float, test_size: float, see
 
     Returns (train_indices, validation_indices, test_indices).
     """
-    rng = Generator(PCG64DXSM(seed))
+    rng = np.random.default_rng(seed)
     train_idx, cv_idx, test_idx = [], [], []
     for c in np.unique(labels):
         class_idx = np.where(labels == c)[0]

@@ -131,7 +131,7 @@ class GRU_CharacterGeneration():
             self._model.summary()
         if new_model or retrain:
             tensorboard = CreateTensorBoardCallback("GRU_CharacterGeneration") # Create a new folder with current timestamp
-            history = self._model.fit(self._train_dataset, epochs=epochs, validation_data=self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker, TerminateOnNaN()]) # https://github.com/tensorflow/tensorflow/issues/102598
+            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=False, validation_data=self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker, TerminateOnNaN()]) # https://github.com/tensorflow/tensorflow/issues/102598
             PlotModelHistory("GRU Character Generation", history)
         self._model.summary()
         plot_model(
@@ -283,12 +283,12 @@ class GRU_CharacterGeneration():
         self._ids = self._line_to_tensor("\n".join(["Hello world!", "Generative AI"]))
         self._ids_dataset = tf.data.Dataset.from_tensor_slices(self._ids)
         self._train_dataset = self._create_batch_dataset(self._train_data)
-        self._val_dataset = self._create_batch_dataset(self._val_data)
+        self._val_dataset = self._create_batch_dataset(self._val_data, shuffle=False) # A fixed order: batch(drop_remainder=True) then always drops the same sequences, so val_loss only changes when the model does
         self._eval_text = "\n".join(self._val_data)
         self._eval_ids = self._line_to_tensor([self._eval_text])
         self._X_val, self._Y_val = self._split_input_target(tf.squeeze(self._eval_ids, axis=0))
 
-    def _create_batch_dataset(self, data):
+    def _create_batch_dataset(self, data, shuffle: bool = True):
         """
         Creates a batch dataset from a list of text lines.
         - Join all the input lines into a single string. When you have a big dataset, you would better use a flow from directory or any other kind of generator.
@@ -327,7 +327,11 @@ class GRU_CharacterGeneration():
             .batch(self._seq_length + 1, drop_remainder=True)  # cut the text into 101-char sequences
             .map(self._split_input_target)                     # deterministic preprocessing
             .cache()                                           # 1. store the processed examples
-            .shuffle(self._buffer_size, reshuffle_each_iteration=True)  # 2. new order every epoch
+        )
+        if shuffle:
+            dataset = dataset.shuffle(self._buffer_size, reshuffle_each_iteration=True)  # 2. new order every epoch
+        dataset = (
+            dataset
             .batch(self._batch_size, drop_remainder=True)      # 3. group into training batches
             .prefetch(tf.data.AUTOTUNE)                        # 4. overlap data loading with training
         )        
