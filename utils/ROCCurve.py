@@ -15,7 +15,7 @@ def plot_roc_curve(tpr, fpr, title):
     plt.xlabel("False-Positive Rate (fpr)", fontsize=22)
     plt.ylabel("True-Positive Rate (tpr)", fontsize=22)
     # Wrap long titles onto several lines so they fit the figure width instead of being cut off at both ends
-    plt.title(textwrap.fill(f"Receiver Operating Characteristics (ROC) curve of {title}", width=50), fontsize=22, fontweight="bold")
+    plt.title(textwrap.fill(f"ROC curve of {title}", width=50), fontsize=22, fontweight="bold")
     plt.legend(fontsize='x-large')
     plt.tight_layout() # Keep the title and axis labels inside the figure
     plt.show()

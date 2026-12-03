@@ -1,5 +1,6 @@
 import pickle, itertools, shap, numpy, pandas as pd
 from utils.TermColour import bcolors
+from utils.SHAPPlots import SHAPForcePlot, SHAPDependencePlot
 from abc import ABC
 from tqdm import tqdm
 from pathlib import Path
@@ -186,7 +187,7 @@ class DecisionTree(ABC):
         # https://github.com/shap/shap/issues/4414
         assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         # shap.plots.force(base_value, shap_values=None, features=None, feature_names=None, out_names=None, link='identity', plot_cmap='RdBu', matplotlib=False, show=True, figsize=(20, 3), ordering_keys=None, ordering_keys_time_format=None, text_rotation=0, contribution_threshold=0.05)
-        shap.force_plot(self._shap.expected_value, shap_value, feature_names=self._X_test.columns, matplotlib=True, figsize=(20, 10))
+        SHAPForcePlot(self._shap.expected_value, shap_value, self._X_test.columns, f"{type(self).__name__} XGBoost SHAP Force Plot: Highest-Risk Test Sample")
         test_data_dm = DMatrix(data = self._X_test, label = self._Y_test, enable_categorical=True)
         shap_values = self._shap.shap_values(test_data_dm) # shap_values: (92, 20)
         raw_margin = self._xgb.get_booster().predict(test_data_dm, output_margin=True) # shape (92,) — one log-odds scalar per sample
@@ -198,7 +199,7 @@ class DecisionTree(ABC):
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
-                shap.dependence_plot(dep[0], shap_values, self._X_test, interaction_index=dep[1])
+                SHAPDependencePlot(dep[0], shap_values, self._X_test, f"{type(self).__name__} XGBoost SHAP Dependence: {dep[0]} vs {dep[1]}", interaction_index=dep[1])
 
     def _ExplainRandomForestPrediction(self, dependencies):
         """
@@ -252,7 +253,7 @@ class DecisionTree(ABC):
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :, 0].sum() + self._shap.expected_value[0], prediction[i, 0]), f"{bcolors.FAIL}{shap_values[i, :, 0].sum()} + {self._shap.expected_value[0]} = {shap_values[i, :, 0].sum() + self._shap.expected_value[0]} != {prediction[i, 0]}{bcolors.DEFAULT}"
         assert numpy.isclose(shap_values[i, :, 1].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :, 1].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :, 1].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
-        shap.force_plot(self._shap.expected_value[1], shap_value, feature_names=self._X_test.columns, matplotlib=True, figsize=(20, 10))
+        SHAPForcePlot(self._shap.expected_value[1], shap_value, self._X_test.columns, f"{type(self).__name__} Random Forest SHAP Force Plot: Highest-Risk Test Sample")
         # class 0 SHAP values
         # explainer.expected_value[0] = class 0 base rate
         # prediction[i, 0]  # class 0 probability for sample i
@@ -273,4 +274,4 @@ class DecisionTree(ABC):
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
-                shap.dependence_plot(dep[0], shap_values, self._X_test, interaction_index=dep[1])
+                SHAPDependencePlot(dep[0], shap_values, self._X_test, f"{type(self).__name__} Random Forest SHAP Dependence (class 1): {dep[0]} vs {dep[1]}", interaction_index=dep[1])
