@@ -136,7 +136,8 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - Model explaination of contributing factors to 10-year risk of death:
   - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
   - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-    ![NHANES / epidemiology risk force plot](images/NHANESEpidemiologyDeathFactors_force_plot.png?raw=true "NHANES / epidemiology risk force plot")
+    ![NHANES / epidemiology TreeEnsemble risk force plot](images/NHANESEpidemiologyTreeEnsembleDeathFactors_force_plot.png?raw=true "NHANES / epidemiology TreeEnsemble risk force plot")
+    ![NHANES / epidemiology TreeEnsemble age-sex dependence plot](images/NHANESEpidemiologyDeathFactorsTreeEnsemble_age_sex.png?raw=true "NHANES / epidemiology TreeEnsemble risk age-sex dependence plot")
     ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
     ![NHANES / epidemiology risk age-sex dependence plot](images/NHANESEpidemiologyDeathFactors_age_sex.png?raw=true "NHANES / epidemiology risk age-sex dependence plot")
 
