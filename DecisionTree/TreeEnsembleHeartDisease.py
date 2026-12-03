@@ -306,7 +306,7 @@ class HeartDisease(DecisionTree):
         Most commonly this is accuracy for classifiers and the coefficient of determination (R^2) for regressors. Details for each estimator can be found in its documentation.
         """
         print(f"\n=== {self._EvaluateTest.__name__} {type(model).__name__} ===")
-        title = f"{type(model).__name__} Heart Disease Classifier"
+        title = f"Heart Disease {type(model).__name__}"
         predictions = model.predict(self._X_test)
 
         # 1. Accuracy
