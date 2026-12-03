@@ -5,7 +5,8 @@ from tensorflow.keras.utils import plot_model
 from tensorflow.keras.preprocessing import image
 from tensorflow.keras.losses import CategoricalCrossentropy
 from tensorflow.keras.models import Sequential, load_model
-from tensorflow.keras.layers import Input, Conv2D, ReLU, MaxPool2D, Dropout, Flatten, Dense, BatchNormalization, Normalization
+from tensorflow.keras.layers import Input, Conv2D, ReLU, MaxPool2D, Dropout, Flatten, Dense, BatchNormalization, Normalization, GlobalAveragePooling2D
+from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.regularizers import l2
 from utils.DataAugmentation import AugmentData
@@ -47,77 +48,62 @@ class SignsLanguageDigits():
         self._batch_size = batch_size
         self._model_path = path
         self._PrepareData()
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_accuracy", "max", 10) # If 10 doesn't make sense, don't use it.
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_accuracy", "max", 15) # Was 10. With data augmentation, validation accuracy is noisier from epoch to epoch; 15 avoids stopping on a temporary dip. (Best epoch was ~53 in testing)
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._model = load_model(self._model_path)
             self._trained = True
 
+    def _ConvBlock(self, filters:int, name:str):
+        """
+        CONV2D 3x3 -> BN -> RELU -> CONV2D 3x3 -> BN -> RELU -> MAXPOOL 2x2 (halves height and width).
+        use_bias=False: BatchNormalization right after the convolution has its own shift (beta), so a convolution bias would be redundant.
+        """
+        return [Conv2D(filters, (3,3), strides=(1,1), padding="same", use_bias=False, name=f"{name}_conv1"),
+                BatchNormalization(axis=-1, name=f"{name}_bn1"),
+                ReLU(name=f"{name}_relu1"),
+                Conv2D(filters, (3,3), strides=(1,1), padding="same", use_bias=False, name=f"{name}_conv2"),
+                BatchNormalization(axis=-1, name=f"{name}_bn2"),
+                ReLU(name=f"{name}_relu2"),
+                MaxPool2D((2,2), strides=(2,2), name=f"{name}_pool")]
+
     def BuildModel(self):
         """
-        Implements the forward propagation for the model:
-        CONV2D -> RELU -> MAXPOOL -> CONV2D -> RELU -> MAXPOOL -> FLATTEN -> DENSE
-        
-        Note that for simplicity and grading purposes, you'll hard-code some values such as the stride and kernel (filter) sizes. 
-        Normally, functions should take these values as function parameters.
-        
-        Arguments:
-        input_img -- input dataset, of shape (input_shape)
+        NOTE (Dec 2026): replaced the original course architecture, which only reached ~70% (RGB) / ~60% (grayscale):
+            CONV2D(8, 4x4) -> BN -> RELU -> Dropout(0.3) -> MAXPOOL(8x8) -> CONV2D(16, 2x2) -> BN -> RELU -> Dropout(0.3) -> MAXPOOL(4x4) -> FLATTEN -> DENSE(l2=0.01)
+        That model had only ~1,700 parameters and was UNDERFITTING (high bias): training accuracy was barely above validation accuracy (~73% vs ~70%).
+        - The 8x8 max pool threw away most of the image right after the first layer (64x64 -> 8x8), so the network could not see finger shapes.
+        - The two Dropout(0.3) and l2(0.01) are cures for overfitting (high variance). On an underfitting model they only made it worse:
+          removing the two Dropouts alone raised test accuracy from ~70% to ~80%.
+        - learning_rate=0.0001 was so slow that validation accuracy was still rising after 200 epochs.
+
+        Current model: 3 blocks of CONV2D 3x3 x2 -> BN -> RELU -> MAXPOOL 2x2, with 16, 32, 64 filters (64x64 -> 32x32 -> 16x16 -> 8x8),
+        -> GlobalAveragePooling2D -> Dropout(0.4) -> DENSE softmax. ~73k parameters. Measured: ~98% on validation and test (RGB) in ~50 epochs.
+        - Small 3x3 kernels stacked in pairs see the same area as larger kernels with fewer parameters, and gentle 2x2 pooling keeps spatial detail.
+        - GlobalAveragePooling2D averages each of the 64 feature maps to a single number, instead of Flatten's 8x8x64 = 4096 inputs to the Dense layer: far fewer weights to overfit.
+        - Only ONE Dropout, at the end, where there are enough parameters to overfit. Add regularization only when training accuracy is well above validation accuracy.
+        - Random rotation / translation / zoom: data augmentation, active only during fit(). It hardly changes the test score here, because the test images
+          come from the same two datasets, but it helps with your own photos (PredictSign), which are framed differently. These layers do nothing at predict() time.
 
         Returns:
         model -- TF Keras model (object containing the information for the entire training process)
-
-        L1 Conv output dimension:
-        Input: 64x64x3
-        Filter: 8 4x4x3 s:1
-        p = (f-1)/2 = 3/2 = 1
-        Nc[l] = 8
-        Nh[l] = floor((Nh[l-1] + 2p[l] - f[l]) / s[l]) + 1 = floor(64 + 2 - 4)/1 + 1 = 63
-        Nw[l] = floor((Nw[l-1] + 2p[l] - f[l]) / s[l]) + 1 = floor(64 + 2 - 4)/1 + 1 = 63
-        Output volume = Nh[l] x Nw[l] x Nc[l] = 63 x 63 x Nc[l]
-
-        L3 MaxPoool2D output dimension:
-        Input: 64x64x8
-        Max Pooling: filter size:8, stride: 8
-        p = (f-1)/2 = 7/2 = 3
-        Nh[l] = floor((n+2p-f) / s) + 1 = floor((64+6-8) / 8) + 1 = floor(62/8) + 1 =  7+1 = 8
-        Nw[l] = floor((n+2p-f) / s) + 1 = floor((64+6-8) / 8) + 1 = floor(62/8) + 1 =  7+1 = 8
-        Output volume = Nh[l] x Nw[l] x Nc[l] = 8 x 8 x 8
-
-        L4 Conv output dimension:
-        Input: 8x8x8
-        Filter: 16 2x2x8 s:1
-        p = (f-1)/2 = 1/2 = 0
-        Nc[l] = 16
-        Nh[l] = floor((Nh[l-1] + 2p[l] - f[l]) / s[l]) + 1 = floor(8 + 0 - 2)/1 + 1 = 7
-        Nw[l] = floor((Nw[l-1] + 2p[l] - f[l]) / s[l]) + 1 = floor(8 + 0 - 2)/1 + 1 = 7
-        Output volume = Nh[l] x Nw[l] x Nc[l] = 7 x 7 x Nc[l]
         """
         if not self._model:
             self._model = Sequential([
                     Input(shape=self._input_shape),
-                    Normalization(axis=-1),
-                    ## CONV2D: 8 filters 4x4, stride of 1, padding 'SAME'
-                    Conv2D(8, (4,4), strides=(1,1), padding="same", name="L1"),
-                    BatchNormalization(axis=-1), # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
-                    ## ReLU
-                    ReLU(name="L2"),
-                    Dropout(0.3),
-                    ## MAXPOOL: window 8x8, stride 8, padding 'SAME'
-                    MaxPool2D((8,8), strides=(8,8), padding="same", name="L3"),
-                    ## CONV2D: 16 filters 2x2, stride 1, padding 'SAME'
-                    Conv2D(16, (2,2), strides=(1,1), padding="same", name="L4"),
-                    BatchNormalization(axis=-1), # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
-                    ## ReLU
-                    ReLU(name="L5"),
-                    Dropout(0.3),
-                    ## MAXPOOL: window 4x4, stride 4, padding 'SAME'
-                    MaxPool2D((4,4), strides=(4,4), padding="same", name="L6"),
-                    ## Flatten layer
-                    Flatten(),
-                    ## Dense layer with 1 unit for output & 'sigmoid' activation
-                    Dense(self._classes, name="FinalOutput", activation="softmax", kernel_regularizer=l2(0.01)) # Linear activation ("pass-through") if not specified. Decrease to fix high bias; Increase to fix high variance.
+                    Normalization(axis=-1), # Learns per-channel mean and variance from the training set: adapt() below
+                    RandomRotation(0.08), # up to +/- 0.08 * 360 = ~29 degrees
+                    RandomTranslation(0.1, 0.1), # up to 10% of height / width
+                    RandomZoom(0.1)]
+                    + self._ConvBlock(16, "B1") # 64x64 -> 32x32
+                    + self._ConvBlock(32, "B2") # 32x32 -> 16x16
+                    + self._ConvBlock(64, "B3") # 16x16 -> 8x8
+                    + [GlobalAveragePooling2D(), # (8, 8, 64) -> (64,)
+                    Dropout(0.4),
+                    Dense(self._classes, name="FinalOutput", activation="softmax")
                 ])
+            # Without adapt(), Normalization keeps mean 0 and variance 1, i.e. does nothing. adapt() computes the training set's per-channel mean and variance.
+            self._model.layers[0].adapt(self._X_train)
             self._model.compile(
                     loss=CategoricalCrossentropy(from_logits=False), # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
                     optimizer=Adam(learning_rate=self._learning_rate), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
@@ -134,12 +120,10 @@ class SignsLanguageDigits():
                 expand_nested=True,
                 show_layer_activations=True)
             
-    def TrainModel(self, epochs:int, isGrayscale: bool, use_circuit_breaker:bool = False, retrain: bool = False):
+    def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         if not self._trained or retrain:
             tensorboard = CreateTensorBoardCallback(self._name) # Create a new folder with current timestamp
-            callbacks=[tensorboard]
-            if use_circuit_breaker:
-                callbacks.append(self._circuit_breaker)
+            callbacks=[tensorboard, self._circuit_breaker]
             # setting shuffle=True:
             # Only when you pass the training data to fit() as in-memory arrays: NumPy arrays or tensors, as in model.fit(X_train, Y_train, ...). That's the only case where it does anything.
             # What it does: before each epoch, Keras shuffles the order of the training examples. It's already True by default, so you never need to write shuffle=True. You only write shuffle=False to turn it off. It never shuffles validation_data.
@@ -382,10 +366,10 @@ if __name__ == "__main__":
     ShowGrayscaleDataset()
     model = f"models/SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
     print(f"model: {model}")
-    signs = SignsLanguageDigits("SignsLanguageDigits", args.grayscale, model , (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
+    signs = SignsLanguageDigits("SignsLanguageDigits", args.grayscale, model , (64, 64, 1 if args.grayscale else 3), 32, 0.001) # learning rate was 0.0001: too slow, still improving after 200 epochs
     signs.BuildModel()
     #InitializeGPU()
-    signs.TrainModel(500, args.grayscale, True, args.retrain)
+    signs.TrainModel(100, args.grayscale, args.retrain) # Converges in ~30-60 epochs; the circuit breaker stops earlier if validation accuracy stops improving
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
     signs.PredictSign("images/my_handsign2.jpg", 3, args.grayscale)
