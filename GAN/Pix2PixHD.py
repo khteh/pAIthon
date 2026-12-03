@@ -557,8 +557,8 @@ class Loss(Layer):
         return g_loss, d_loss, x_fake.detach() # Original code has .detach() on the x_fake Pytorch tensor
 
 class Pix2PixHD():
-    # https://www.tensorflow.org/self._datasets/catalog/cityscapes
-    # https://www.cityscapes-self._dataset.com/
+    # https://www.tensorflow.org/datasets/catalog/cityscapes
+    # https://www.cityscapes-dataset.com/
     _path:str = None
     _classes:int = 35                  # total number of object classes
     _rgb_channels:int = 3
