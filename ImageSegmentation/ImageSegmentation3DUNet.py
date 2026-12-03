@@ -398,7 +398,8 @@ class ImageSegmentation3DUNet():
             config = json.load(json_file)
         # Get generators for training and validation sets
         self._train_generator = VolumeDataGenerator(config["train"], f"{self._path}/processed/train/", batch_size=self._batch_size, dim=(self._input_shape[1], self._input_shape[2], self._input_shape[3]), verbose=0)
-        self._valid_generator = VolumeDataGenerator(config["valid"], f"{self._path}/processed/valid/", batch_size=self._batch_size, dim=(self._input_shape[1], self._input_shape[2], self._input_shape[3]), verbose=0)
+        # shuffle=False: __len__ rounds down, so 20 validation volumes in batches of 3 use only 18. With shuffling, a different 2 were left out every epoch, which made val_loss noisy.
+        self._valid_generator = VolumeDataGenerator(config["valid"], f"{self._path}/processed/valid/", shuffle=False, batch_size=self._batch_size, dim=(self._input_shape[1], self._input_shape[2], self._input_shape[3]), verbose=0)
 
     def _get_sub_volume(self, image, label, 
                     orig_x = 240, orig_y = 240, orig_z = 155, 

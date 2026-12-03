@@ -87,7 +87,11 @@ class SiameseNN():
         if new_model or retrain:
             # Train the model 
             tensorboard = CreateTensorBoardCallback("SiameseNN") # Create a new folder with current timestamp
-            history = self._model.fit(self._train_dataset, epochs = epochs, shuffle=True, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
+            # setting shuffle=True:
+            # Only when you pass the training data to fit() as in-memory arrays: NumPy arrays or tensors, as in model.fit(X_train, Y_train, ...). That's the only case where it does anything.
+            # What it does: before each epoch, Keras shuffles the order of the training examples. It's already True by default, so you never need to write shuffle=True. You only write shuffle=False to turn it off. It never shuffles validation_data.
+            # When it's ignored: if the training data is a tf.data.Dataset, a generator or a keras.utils.PyDataset, Keras ignores shuffle and warns about it. You saw that warning earlier in the GRU run:
+            history = self._model.fit(self._train_dataset, epochs = epochs, shuffle=False, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # shuffle=False: _train_dataset is already shuffled in _PrepareData(). fit() defaults to shuffle=True, which Keras ignores for a tf.data.Dataset but warns about
             PlotModelHistory("Siamese NN", history)
             if self._model_path:
                 self._model.save(self._model_path)

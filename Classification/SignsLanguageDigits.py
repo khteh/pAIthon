@@ -134,15 +134,19 @@ class SignsLanguageDigits():
                 expand_nested=True,
                 show_layer_activations=True)
             
-    def TrainModel(self, epochs:int, use_circuit_breaker:bool = False, retrain: bool = False):
+    def TrainModel(self, epochs:int, isGrayscale: bool, use_circuit_breaker:bool = False, retrain: bool = False):
         if not self._trained or retrain:
             tensorboard = CreateTensorBoardCallback(self._name) # Create a new folder with current timestamp
             callbacks=[tensorboard]
             if use_circuit_breaker:
                 callbacks.append(self._circuit_breaker)
-            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=True, validation_data=self._validation_dataset, validation_freq=1, callbacks=callbacks) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
+            # setting shuffle=True:
+            # Only when you pass the training data to fit() as in-memory arrays: NumPy arrays or tensors, as in model.fit(X_train, Y_train, ...). That's the only case where it does anything.
+            # What it does: before each epoch, Keras shuffles the order of the training examples. It's already True by default, so you never need to write shuffle=True. You only write shuffle=False to turn it off. It never shuffles validation_data.
+            # When it's ignored: if the training data is a tf.data.Dataset, a generator or a keras.utils.PyDataset, Keras ignores shuffle and warns about it. You saw that warning earlier in the GRU run:
+            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=False, validation_data=self._validation_dataset, validation_freq=1, callbacks=callbacks) # shuffle=False: the training dataset is already shuffled. fit() defaults to shuffle=True, which Keras ignores for a tf.data.Dataset but warns about
             self._trained = True
-            PlotModelHistory(f"{self._name} Multi-class Classifier", history)
+            PlotModelHistory(f"{self._name} {'Grayscale' if isGrayscale else 'RGB'} Multi-class Classifier", history)
             if self._model_path:
                 self._model.save(self._model_path)
                 print(f"Model saved to {self._model_path}.")
@@ -242,7 +246,15 @@ class SignsLanguageDigits():
         # X_train: (2283, 64, 64, 3), Y_train: (2283, 10), X_cv: (489, 64, 64, 3), Y_cv: (489, 10), X_test: (490, 64, 64, 3), Y_test: (490, 10)
         # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
         self._train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((self._X_train, self._Y_train)).cache().shuffle(self._Y_train.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE))
-        self._validation_dataset = tf.data.Dataset.from_tensor_slices((self._X_cv, self._Y_cv)).cache().shuffle(self._Y_cv.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        # the validation shuffle does nothing useful:
+        #Condition	        This file	                                                                                        Effect of order
+        #Loss	            CategoricalCrossentropy: each image is scored only against its own label	                        None
+        #Metric	            accuracy: correct or not, per image	                                                                None
+        #Use in fit()	    validation_data=self._validation_dataset with no validation_steps, so all 489 images every epoch	None: always averaged over the whole set
+        #Subset taken	    no .take()	                                                                                        None
+        #Last batch	        no drop_remainder, so the last partial batch is kept	                                            None: no image left out
+        #BatchNormalization	uses its stored moving averages during validation	                                                None: batch grouping doesn't matter
+        self._validation_dataset = tf.data.Dataset.from_tensor_slices((self._X_cv, self._Y_cv)).cache().batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
         self._test_dataset = tf.data.Dataset.from_tensor_slices((self._X_test, self._Y_test)).cache().batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
         print (f"number of training examples = {self._X_train.shape[0]}")
         print (f"number of test examples = {self._X_test.shape[0]}")
@@ -373,7 +385,7 @@ if __name__ == "__main__":
     signs = SignsLanguageDigits("SignsLanguageDigits", args.grayscale, model , (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
     signs.BuildModel()
     #InitializeGPU()
-    signs.TrainModel(500, False, args.retrain)
+    signs.TrainModel(500, args.grayscale, True, args.retrain)
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
     signs.PredictSign("images/my_handsign2.jpg", 3, args.grayscale)
