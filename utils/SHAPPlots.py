@@ -45,3 +45,21 @@ def SHAPDependencePlot(feature, shap_values, features, title: str, interaction_i
     ax.tick_params(labelsize=12)
     plt.show()
     return fig
+
+def SHAPSummaryPlot(shap_values, features, title: str, max_display: int = 20):
+    """
+    Draw a SHAP summary (beeswarm) plot (shap.summary_plot) with a title.
+
+    shap.summary_plot() accepts a title argument but ignores it for this plot, so the title is added to the figure after it is drawn.
+
+    shap_values: SHAP values of all the samples, shape (n_samples, n_features).
+    features: the samples, as a DataFrame (or an array, with feature names) matching shap_values.
+    title: shown above the plot. Long titles wrap onto several lines.
+    max_display: how many of the most important features to show.
+    """
+    shap.summary_plot(shap_values, features, max_display=max_display, show=False) # SHAP sizes the figure to the number of features shown
+    fig = plt.gcf()
+    fig.axes[0].set_title(textwrap.fill(title, width=50), fontsize=16, fontweight="bold")
+    fig.tight_layout() # Make room for the title
+    plt.show()
+    return fig
