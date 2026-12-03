@@ -1009,7 +1009,7 @@ Types of layers in a Convolutional NN:
 (1) Convolution
     - Relatively few parameters.
 (2) Pooling
-    - Reduce the size of the representatio
+    - Reduce the size of the representation
     - Speed up computation.
     - Makes some of the features that it detects more robust.
 (3) Fully Connected (Dense)
