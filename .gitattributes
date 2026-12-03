@@ -66,6 +66,7 @@ models/ImageSegmentation3DUNet.keras filter=lfs diff=lfs merge=lfs -text
 models/pretrained_mri_3d_unet.hdf5 filter=lfs diff=lfs merge=lfs -text
 models/SiameseNN.keras filter=lfs diff=lfs merge=lfs -text
 models/traffic_lights.keras filter=lfs diff=lfs merge=lfs -text
+models/*.pkl filter=lfs diff=lfs merge=lfs -text
 data/**/*.h5 !text !filter !merge !diff
 models/keras-facenet.h5 !text !filter !merge !diff
 models/pretrained_model.h5 !text !filter !merge !diff
