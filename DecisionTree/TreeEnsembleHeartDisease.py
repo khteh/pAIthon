@@ -2,11 +2,12 @@ import argparse, pandas as pd, matplotlib.pyplot as plt, shap, numpy
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split, cross_val_score
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score, ConfusionMatrixDisplay, RocCurveDisplay, auc
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
-from utils.Plots import plot_roc_curve, CorrelationMatrixHeatMap
-from utils.ConfusionMatrix import ConfusionMatrix
+from utils.CorrelationMatrix import CorrelationMatrixHeatMap
+from utils.ROCCurve import plot_roc_curve, PlotROCCurve
+from utils.ConfusionMatrix import ConfusionMatrix, PlotConfusionMatrix
 from utils.ModelEvaluationScores import KFoldCrossValidation
 from .DecisionTree import DecisionTree
 
@@ -222,7 +223,6 @@ class HeartDisease(DecisionTree):
         # Load the dataset using pandas
         df = pd.read_csv(self._path)
         self._PlotData(df)
-        CorrelationMatrixHeatMap(df.corr())
         cat_variables = ['Sex',
             'ChestPainType',
             'RestingECG',
@@ -231,6 +231,9 @@ class HeartDisease(DecisionTree):
         ]
         # This will replace the columns with the one-hot encoded ones and keep the columns outside 'columns' argument as it is.
         df = pd.get_dummies(data = df, prefix = cat_variables, columns = cat_variables)
+        # Plot the correlations after one-hot encoding: before it, columns such as Sex ('M'/'F') are text, which df.corr() can't handle.
+        # Pass the DataFrame itself: CorrelationMatrixHeatMap() calls .corr() on it.
+        CorrelationMatrixHeatMap(df, "Heart Disease Feature Correlations")
         self._features = [x for x in df.columns if x not in 'HeartDisease'] ## Removing our target variable
         # features: ['Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up']
         print(f"features: {self._features}")
@@ -321,19 +324,15 @@ class HeartDisease(DecisionTree):
         fpr, tpr, thresholds = roc_curve(self._Y_test, y_probs_positives)
         auc_score = roc_auc_score(self._Y_test, y_probs_positives)
         print(f"AUC Score: {auc_score}") # 
+        print(f"Calling plot_roc_curve({tpr}, {fpr}, {title})...")
         plot_roc_curve(tpr, fpr, title)
-        roc_auc = auc(fpr, tpr)
-        rocCurveDisplay = RocCurveDisplay(fpr=fpr, tpr=tpr, roc_auc=roc_auc, name=f"{title} ROC Curve")
-        rocCurveDisplay.plot()
-        plt.show()
+        PlotROCCurve(fpr, tpr, title, auc_score)
 
         # 3. Confusion Matrix
-        confusion = ConfusionMatrix(self._Y_test, predictions)
+        confusion = ConfusionMatrix(self._Y_test, predictions, f"{title} Confusion Matrix")
         print("Confusion matrix:")
         print(confusion)
-        ConfusionMatrixDisplay.from_predictions(self._Y_test.values.reshape([1, -1]), predictions.reshape([1,-1]), display_labels=["No Disease", "Disease"])
-        plt.title(f"{title} Confusion Matrix")
-        plt.show()
+        PlotConfusionMatrix(self._Y_test, predictions, f"{title} Confusion Matrix", ["No Disease", "Disease"])
 
         # 4. Classification Report
         report = classification_report(self._Y_test, predictions)

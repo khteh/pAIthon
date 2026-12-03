@@ -59,20 +59,3 @@ def plot_bc_dataset(x, y, title):
     y_1 = mlines.Line2D([], [], color='b', marker='o', markersize=12, linestyle='None', label='y=0')
     plt.legend(handles=[y_0, y_1], fontsize='x-large')
     plt.show()
-
-def plot_roc_curve(tpr, fpr, title):
-    """
-    Plot an ROC curve given the true-positive and false-positive rates of a model.
-    sklearn.metrics.RocCurveDisplay provides this functionality
-    """
-    plt.figure(figsize=(12, 10)) # (width, height)
-    # Plot ROC curve
-    plt.plot(fpr, tpr, color="red", label="ROC")
-    # Plot a line with no predictive power (baseline)
-    plt.plot([0, 1], [0, 1], color="blue", linestyle="--", label="Guessing")
-    # Customize the plot
-    plt.xlabel("False-Positive Rate (fpr)", fontsize=22)
-    plt.ylabel("True-Positive Rate (tpr)", fontsize=22)
-    plt.title(f"Receiver Operating Characteristics (ROC)) curve of {title}", fontsize=22, fontweight="bold", y=1.05)
-    plt.legend(fontsize='x-large')
-    plt.show()

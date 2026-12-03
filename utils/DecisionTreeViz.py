@@ -1,4 +1,4 @@
-import pydotplus, io, matplotlib.pyplot as plt, matplotlib.image as mpimg, networkx as nx
+import pydot, io, matplotlib.pyplot as plt, matplotlib.image as mpimg, networkx as nx
 from PIL import Image
 from sklearn.tree import export_graphviz
 from six import StringIO
@@ -114,9 +114,11 @@ def PlotDecisionTree(tree, features, classes, title:str):
     export_graphviz(tree, feature_names=features, out_file=dot_data,  
                     filled=True, rounded=True, proportion=True, special_characters=True,
                     impurity=False, class_names=classes, precision=2)
-    graph = pydotplus.graph_from_dot_data(dot_data.getvalue())
+    # pydot instead of pydotplus: pydotplus is no longer maintained, and its parser breaks on the HTML-style labels from export_graphviz(special_characters=True)
+    # with current pyparsing ("TypeError: sequence item 1: expected str instance, ParseResults found").
+    graphs = pydot.graph_from_dot_data(dot_data.getvalue()) # Returns a list of graphs
     # Render the graph to a PNG byte string
-    image = graph[0].create_png() if isinstance(graph, list) else graph.create_png()
+    image = graphs[0].create_png()
     # Treat the DOT output as an image file in memory
     sio = io.BytesIO(image)
     img = mpimg.imread(sio)
