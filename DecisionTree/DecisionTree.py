@@ -10,8 +10,12 @@ class DecisionTree(ABC):
     _model_path:str = None
     _X_train = None
     _X_val = None
+    # NOTE: Treat _X_test / _Y_test as read-only after _PrepareData. Never re-sort or reindex them in place (e.g. to rank patients by risk):
+    #       every metric on the test set (accuracy, ROC/AUC, confusion matrix) relies on their rows lining up. Re-sorting _X_test without _Y_test
+    #       in _ExplainRandomForestPrediction once dropped the random forest's test AUC from ~0.95 to ~0.5. The _Explain*Prediction methods now
+    #       sort local copies instead (X_test_risk, X_test_sorted, Y_test_sorted).
     _X_test = None
-    _X_test_risk = None
+    _X_test_risk = None # Not used by the _Explain*Prediction methods any more; MedicalTreatmentTLearner and RandomForestMedicalTreatment still use it
     _Y_train = None
     _Y_val = None
     _Y_test = None
@@ -139,19 +143,19 @@ class DecisionTree(ABC):
         if self._xgb is None:
             raise Exception(f"Invalid XGBClassifier!")
         i = 0       
-        if self._X_test_risk is None:
-            self._X_test_risk = self._X_test.copy(deep=True)
-            self._Y_test_risk = self._Y_test.copy(deep=True)
-            self._X_test_risk.loc[:, 'risk'] = self._xgb.predict_proba(self._X_test_risk)[:, 1]
-            self._X_test_risk = self._X_test_risk.sort_values(by='risk', ascending=False) # Sort by risk descending
-            self._Y_test_risk = self._Y_test_risk.reindex(self._X_test_risk.index)
-        print(f"X_test: {type(self._X_test)} {self._X_test.shape}") # X_test: <class 'pandas.core.frame.DataFrame'> (92, 20)
-        print(f"self._X_test_risk.index[{i}]: {self._X_test_risk.index[i]}")
-        print(f"self._Y_test_risk.index[{i}]: {self._Y_test_risk.index[i]}")
-        print(f"_X_test_risk:\n{self._X_test_risk.head()}")
-        self._X_test = self._X_test.reindex(self._X_test_risk.index)
-        self._Y_test = self._Y_test.reindex(self._Y_test_risk.index)
-        # prediction = self._xgb.predict_proba(self._X_test)
+        # Work on local copies of the test set sorted by THIS model's predicted risk (highest first), so that:
+        # - self._X_test / self._Y_test keep the order _PrepareData created. Every later step (accuracy, ROC/AUC, confusion matrix) uses them,
+        #   and re-sorting the features without the labels earlier made those metrics compare each prediction with another patient's label.
+        # - each model explains its own highest-risk patient, instead of reusing a ranking cached by whichever model ran first.
+        X_test_risk = self._X_test.copy(deep=True)
+        X_test_risk.loc[:, 'risk'] = self._xgb.predict_proba(self._X_test)[:, 1]
+        X_test_risk = X_test_risk.sort_values(by='risk', ascending=False) # Sort by risk descending
+        X_test_sorted = self._X_test.reindex(X_test_risk.index) # Features in descending order of risk
+        Y_test_sorted = self._Y_test.reindex(X_test_risk.index) # Labels in the same order as X_test_sorted
+        print(f"X_test: {type(X_test_sorted)} {X_test_sorted.shape}") # X_test: <class 'pandas.core.frame.DataFrame'> (92, 20)
+        print(f"X_test_risk.index[{i}]: {X_test_risk.index[i]}, risk: {X_test_risk['risk'].iloc[i]:.4f}, true label: {Y_test_sorted.iloc[i]}")
+        print(f"_X_test_risk:\n{X_test_risk.head()}")
+        # prediction = self._xgb.predict_proba(X_test_sorted)
         # print(f"prediction: {prediction.shape}") # (92, 2)
         # https://shap.readthedocs.io/en/latest/generated/shap.TreeExplainer.html
         # https://github.com/shap/shap/issues/4225
@@ -161,12 +165,12 @@ class DecisionTree(ABC):
         # The "name" column is actually the name attribute of the resulting Series, which automatically gets assigned the index label used to retrieve the row.
         # https://github.com/shap/shap/issues/4214
         # https://github.com/shap/shap/issues/4224
-        #X = self._X_test.loc[self._X_test_risk.index[i], :].to_numpy() # ValueError: data did not contain feature names, but the following fields are expected: 
+        #X = X_test_sorted.loc[X_test_risk.index[i], :].to_numpy() # ValueError: data did not contain feature names, but the following fields are expected: 
         #X = X[numpy.newaxis, ...] # Add axis-0 as samples  # This also works
-        X = self._X_test.loc[[self._X_test_risk.index[i]], :] # Slice out a single row X, which corresponds to the highest-risk patient (since i=0). Note: Need to maintain the pandas DataFrame dtype
+        X = X_test_sorted.loc[[X_test_risk.index[i]], :] # Slice out a single row X, which corresponds to the highest-risk patient (since i=0). Note: Need to maintain the pandas DataFrame dtype
         X = pd.concat([X], keys=['#samples']) # Add axis-0 as samples
 
-        Y = self._Y_test.loc[self._Y_test_risk.index[i]]
+        Y = Y_test_sorted.loc[X_test_risk.index[i]]
         Y = Y[numpy.newaxis, ...] # Add axis-0 as samples # This also works
         # enable_categorical:
         # If you pass a DataFrame (like Pandas, Polars, or cuDF) that contains columns explicitly typed as category, XGBoost will raise a ValueError. To use these columns without manual encoding, you must set the parameter to True.
@@ -187,19 +191,19 @@ class DecisionTree(ABC):
         # https://github.com/shap/shap/issues/4414
         assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         # shap.plots.force(base_value, shap_values=None, features=None, feature_names=None, out_names=None, link='identity', plot_cmap='RdBu', matplotlib=False, show=True, figsize=(20, 3), ordering_keys=None, ordering_keys_time_format=None, text_rotation=0, contribution_threshold=0.05)
-        SHAPForcePlot(self._shap.expected_value, shap_value, self._X_test.columns, f"{type(self).__name__} XGBoost SHAP Force Plot: Highest-Risk Test Sample")
-        test_data_dm = DMatrix(data = self._X_test, label = self._Y_test, enable_categorical=True)
+        SHAPForcePlot(self._shap.expected_value, shap_value, X_test_sorted.columns, f"{type(self).__name__} XGBoost SHAP Force Plot: Highest-Risk Test Sample")
+        test_data_dm = DMatrix(data = X_test_sorted, label = Y_test_sorted, enable_categorical=True)
         shap_values = self._shap.shap_values(test_data_dm) # shap_values: (92, 20)
         raw_margin = self._xgb.get_booster().predict(test_data_dm, output_margin=True) # shape (92,) — one log-odds scalar per sample
         print(f"raw_margin: {raw_margin.shape}")
         print(f"shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         print(f"Summary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        SHAPSummaryPlot(shap_values, self._X_test, f"{type(self).__name__} XGBoost SHAP Summary")
+        SHAPSummaryPlot(shap_values, X_test_sorted, f"{type(self).__name__} XGBoost SHAP Summary")
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
-                SHAPDependencePlot(dep[0], shap_values, self._X_test, f"{type(self).__name__} XGBoost SHAP Dependence: {dep[0]} vs {dep[1]}", interaction_index=dep[1])
+                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{type(self).__name__} XGBoost SHAP Dependence: {dep[0]} vs {dep[1]}", interaction_index=dep[1])
 
     def _ExplainRandomForestPrediction(self, dependencies):
         """
@@ -218,29 +222,30 @@ class DecisionTree(ABC):
         if self._rf is None:
             raise Exception(f"Invalid RandomForestClassifier!")
         i = 0
-        if self._X_test_risk is None:
-            self._X_test_risk = self._X_test.copy(deep=True)
-            self._Y_test_risk = self._Y_test.copy(deep=True)
-            self._X_test_risk.loc[:, 'risk'] = self._rf.predict_proba(self._X_test_risk)[:, 1]
-            self._X_test_risk = self._X_test_risk.sort_values(by='risk', ascending=False) # Sort by risk descending
-            self._Y_test_risk = self._Y_test_risk.reindex(self._X_test_risk.index)
-        print(f"X_test: {type(self._X_test)} {self._X_test.shape}") # X_test: <class 'pandas.core.frame.DataFrame'> (92, 20)
-        print(f"self._X_test_risk.index[{i}]: {self._X_test_risk.index[i]}")
-        print(f"self._Y_test_risk.index[{i}]: {self._Y_test_risk.index[i]}")
-        print(f"_X_test_risk:\n{self._X_test_risk.head()}")
+        # Work on local copies of the test set sorted by THIS model's predicted risk (highest first), so that:
+        # - self._X_test / self._Y_test keep the order _PrepareData created. Every later step (accuracy, ROC/AUC, confusion matrix) uses them,
+        #   and re-sorting the features without the labels earlier made those metrics compare each prediction with another patient's label.
+        # - each model explains its own highest-risk patient, instead of reusing a ranking cached by whichever model ran first.
+        X_test_risk = self._X_test.copy(deep=True)
+        X_test_risk.loc[:, 'risk'] = self._rf.predict_proba(self._X_test)[:, 1]
+        X_test_risk = X_test_risk.sort_values(by='risk', ascending=False) # Sort by risk descending
+        X_test_sorted = self._X_test.reindex(X_test_risk.index) # Features in descending order of risk
+        Y_test_sorted = self._Y_test.reindex(X_test_risk.index) # Labels in the same order as X_test_sorted
+        print(f"X_test: {type(X_test_sorted)} {X_test_sorted.shape}") # X_test: <class 'pandas.core.frame.DataFrame'> (92, 20)
+        print(f"X_test_risk.index[{i}]: {X_test_risk.index[i]}, risk: {X_test_risk['risk'].iloc[i]:.4f}, true label: {Y_test_sorted.iloc[i]}")
+        print(f"_X_test_risk:\n{X_test_risk.head()}")
         #self._shap = shap.TreeExplainer(self._rf)
         # https://github.com/shap/shap/issues/4224
-        X = self._X_test.loc[[self._X_test_risk.index[i]], :] # Slice out a single row X, which corresponds to the highest-risk patient (since i=0). Note: Need to maintain the pandas DataFrame dtype
+        X = X_test_sorted.loc[[X_test_risk.index[i]], :] # Slice out a single row X, which corresponds to the highest-risk patient (since i=0). Note: Need to maintain the pandas DataFrame dtype
         X = pd.concat([X], keys=['#samples']) # Add axis-0 as samples
 
-        Y = self._Y_test.loc[self._Y_test_risk.index[i]]
+        Y = Y_test_sorted.loc[X_test_risk.index[i]]
         Y = Y[numpy.newaxis, ...] # Add axis-0 as samples
         print(f"X: {type(X)}, {X.shape}\n{X}") # (20,)
         print(f"Y: {type(Y)}, {Y.shape}\n{Y}") # 1 scalar value
-        print(f"index: {self._X_test_risk.index[i]}") # index: 414, X: (20,), Y: ()
+        print(f"index: {X_test_risk.index[i]}") # index: 414, X: (20,), Y: ()
 
-        self._X_test = self._X_test.reindex(self._X_test_risk.index)
-        prediction = self._rf.predict_proba(self._X_test)
+        prediction = self._rf.predict_proba(X_test_sorted)
         print(f"prediction: {prediction.shape}") # (92, 2)
         # https://shap.readthedocs.io/en/latest/generated/shap.TreeExplainer.html
         # https://github.com/shap/shap/issues/4225
@@ -253,11 +258,11 @@ class DecisionTree(ABC):
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :, 0].sum() + self._shap.expected_value[0], prediction[i, 0]), f"{bcolors.FAIL}{shap_values[i, :, 0].sum()} + {self._shap.expected_value[0]} = {shap_values[i, :, 0].sum() + self._shap.expected_value[0]} != {prediction[i, 0]}{bcolors.DEFAULT}"
         assert numpy.isclose(shap_values[i, :, 1].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :, 1].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :, 1].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
-        SHAPForcePlot(self._shap.expected_value[1], shap_value, self._X_test.columns, f"{type(self).__name__} Random Forest SHAP Force Plot: Highest-Risk Test Sample")
+        SHAPForcePlot(self._shap.expected_value[1], shap_value, X_test_sorted.columns, f"{type(self).__name__} Random Forest SHAP Force Plot: Highest-Risk Test Sample")
         # class 0 SHAP values
         # explainer.expected_value[0] = class 0 base rate
         # prediction[i, 0]  # class 0 probability for sample i
-        shap_values = self._shap.shap_values(self._X_test)[:,:,0] # class 0 SHAP values: (92, 20)
+        shap_values = self._shap.shap_values(X_test_sorted)[:,:,0] # class 0 SHAP values: (92, 20)
         print(f"\nClass-0 shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         print(f"Class-0 expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :].sum() + self._shap.expected_value[0], prediction[i, 0]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value[0]} = {shap_values[i, :].sum() + self._shap.expected_value[0]} != {prediction[i, 0]}{bcolors.DEFAULT}"
@@ -265,13 +270,13 @@ class DecisionTree(ABC):
         # class 1 SHAP values
         # explainer.expected_value[1] = class 1 base rate
         # prediction[i, 1]  # class 1 probability for sample i
-        shap_values = self._shap.shap_values(self._X_test)[:,:,1] # class 1 SHAP values: (92, 20)
+        shap_values = self._shap.shap_values(X_test_sorted)[:,:,1] # class 1 SHAP values: (92, 20)
         print(f"\nClass-1 shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         print(f"Class-1 expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
         print(f"\nSummary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        SHAPSummaryPlot(shap_values, self._X_test, f"{type(self).__name__} Random Forest SHAP Summary (class 1)")
+        SHAPSummaryPlot(shap_values, X_test_sorted, f"{type(self).__name__} Random Forest SHAP Summary (class 1)")
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
-                SHAPDependencePlot(dep[0], shap_values, self._X_test, f"{type(self).__name__} Random Forest SHAP Dependence (class 1): {dep[0]} vs {dep[1]}", interaction_index=dep[1])
+                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{type(self).__name__} Random Forest SHAP Dependence (class 1): {dep[0]} vs {dep[1]}", interaction_index=dep[1])
