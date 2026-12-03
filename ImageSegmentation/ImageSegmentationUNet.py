@@ -308,10 +308,8 @@ if __name__ == "__main__":
     CLASSES = 23
     FILTERS = 32
     InitializeGPU()
-    """
-    https://docs.python.org/3/library/argparse.html
-    'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
-    """
+    # https://docs.python.org/3/library/argparse.html
+    # 'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
     parser = argparse.ArgumentParser(description='ImageSegmentation UNet')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     args = parser.parse_args()
