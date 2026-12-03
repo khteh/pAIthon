@@ -177,6 +177,7 @@ class DecisionTree(ABC):
         print(f"dmatrix: ({dmatrix.num_row()}, {dmatrix.num_col()})") # (1, 20) calculate the SHAP values for that single highest-risk patient X
         print(f"before shap_values(): {self._shap.expected_value}")
         shap_values = self._shap.shap_values(dmatrix) # This also works
+        print(f"after shap_values() : {self._shap.expected_value}")
         #shap_values = self._shap.shap_values(X)  # This also works. X must be a Dataframe which has proper dtype info.
         shap_value = shap_values[0]
         print(f"shap_values: {shap_values.shape}, {shap_values}") # shap_values: (1, 20)
