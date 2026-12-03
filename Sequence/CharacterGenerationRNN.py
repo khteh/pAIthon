@@ -516,6 +516,8 @@ if __name__ == "__main__":
     """
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
+    uv run python -m Sequence.CharacterGenerationRNN -s -t 3      # fine-tune 3 epochs, then write a poem
+    uv run python -m Sequence.CharacterGenerationRNN -s -t 3 -f   # same, LSTM layers frozen    
     """
     parser = argparse.ArgumentParser(description='Character-level text generation using RNN')
     parser.add_argument('-d', '--dinasaur', action='store_true', help='Generates a cool dinasaur name')
