@@ -1,6 +1,6 @@
 import pickle, itertools, shap, numpy, pandas as pd
 from utils.TermColour import bcolors
-from utils.SHAPPlots import SHAPForcePlot, SHAPDependencePlot
+from utils.SHAPPlots import SHAPForcePlot, SHAPDependencePlot, SHAPSummaryPlot
 from abc import ABC
 from tqdm import tqdm
 from pathlib import Path
@@ -195,7 +195,7 @@ class DecisionTree(ABC):
         print(f"shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         print(f"Summary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        shap.summary_plot(shap_values, self._X_test)
+        SHAPSummaryPlot(shap_values, self._X_test, f"{type(self).__name__} XGBoost SHAP Summary")
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
@@ -270,7 +270,7 @@ class DecisionTree(ABC):
         print(f"Class-1 expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
         print(f"\nSummary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        shap.summary_plot(shap_values, self._X_test)
+        SHAPSummaryPlot(shap_values, self._X_test, f"{type(self).__name__} Random Forest SHAP Summary (class 1)")
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
