@@ -11,31 +11,26 @@
 **/output/
 **/checkpoints/
 
-# Trained models written by the training scripts. Retrain them locally (-r) instead of committing them:
-# every committed version is kept in Git LFS and counts against the storage quota.
-models/SignsLanguageDigits_RGB.keras
-models/SignsLanguageDigits_grayscale.keras
-models/ResnetSignsLanguageDigits_RGB.keras
-models/ResnetSignsLanguageDigits_grayscale.keras
-models/RNN_SignsLanguageDigits_RGB.keras
-models/RNN_SignsLanguageDigits_grayscale.keras
-models/LSTM_Emojifier.keras
-models/GRU_CharacterGeneration.keras
-models/LSTM_Jazz_Solo.keras
-models/LSTM_Jazz_Solo_Inference.keras
-models/MachineTranslation.keras
-models/ImageSegmentation3DUNet.keras
-models/ImageSegmentationUNet.keras
-models/TextSummarizer.keras
-models/QuestionAnswering.keras
-models/SiameseNN.keras
-models/HandwrittenDigits.keras
-models/SmilingFaceClassifier.keras
-models/ContentBasedFiltering.keras
-models/traffic_lights.keras
-models/RandomForestHeartDisease.pkl
-models/XGBoostHeartDisease.pkl
-models/RandomForestEpidemiologyRiskModel.pkl
-models/XGBoostEpidemiologyRiskModel.pkl
-models/MedicalTreatmentTLearner_treatment.pkl
-models/MedicalTreatmentTLearner_control.pkl
+# Models: ignore everything in models/ by default. The training scripts save their models here, and every committed
+# version is kept in Git LFS and counts against the storage quota, so retrain them locally (-r) instead of committing them.
+# New trained models are ignored automatically. To keep a file in git (e.g. a new pretrained download), add a "!" line below.
+models/*
+
+# Pretrained downloads that the code only loads: keep in git
+!models/vgg19_weights_tf_dim_ordering_tf_kernels_notop.h5
+!models/densenet.hdf5
+!models/pretrained_model.h5
+!models/trigger_word_detection.h5
+!models/trigger_word_detection.json
+!models/model_shakespeare_kiank_350_epoch.h5
+!models/machine_translation_weights.h5
+!models/sentencepiece.model
+!models/nhanes_rf.sav
+!models/QuestionAnswering/
+
+# Not used by any code at the moment; kept for now (undecided)
+!models/keras-facenet-h5/
+!models/NameEntityRecognition/
+!models/pretrained_mri_3d_unet.hdf5
+!models/model_shakespeare_kiank.h5
+!models/C2M1_model.model
