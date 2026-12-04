@@ -2,6 +2,7 @@ import argparse
 from tensorflow.keras.utils import plot_model
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.layers import Input, Add, Dense, Dropout, Activation, ZeroPadding2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
+from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom
 from tensorflow.keras.models import Model, load_model
 from tensorflow.keras.losses import CategoricalCrossentropy
 from tensorflow.keras.regularizers import l2
@@ -63,6 +64,16 @@ class Resnet50_SignsLanguageDigits(SignsLanguageDigits):
             # Without adapt(), Normalization keeps mean 0 and variance 1, i.e. does nothing. adapt() computes the training set's per-channel mean and variance.
             normalization.adapt(self._X_train)
             X = normalization(X_input)
+            # NOTE (Dec 2026): data augmentation, the same settings as the small CNN in SignsLanguageDigits.
+            # Without it, test accuracy was 0.9388 (RGB) and 0.8898 (grayscale), against the small CNN's 0.9755 / 0.9898.
+            # ResNet-50 has 23.6M parameters, ~320x the small CNN, and learns from only ~2,300 training images, so it can memorize them
+            # (overfit) instead of learning hand shapes. Grayscale suffers more: without colour, the images carry less information,
+            # so it's easier to memorize irrelevant details. Each epoch, these layers show every training image randomly rotated,
+            # shifted and zoomed, so the network can't memorize exact pixels.
+            # Active only during fit(); they do nothing during evaluate() and predict().
+            X = RandomRotation(0.08)(X) # up to +/- 0.08 * 360 = ~29 degrees
+            X = RandomTranslation(0.1, 0.1)(X) # up to 10% of height / width
+            X = RandomZoom(0.1)(X)
             # Zero-Padding
             X = ZeroPadding2D((3, 3))(X)
             
@@ -257,7 +268,7 @@ if __name__ == "__main__":
     model = f"models/Resnet50_SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
     signs = Resnet50_SignsLanguageDigits("Resnet50_SignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
     signs.BuildModel()
-    signs.TrainModel(200 if args.grayscale else 100, args.grayscale, args.retrain)
+    signs.TrainModel(200, args.grayscale, args.retrain)
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
     signs.PredictSign("images/my_handsign2.jpg", 3, args.grayscale)
