@@ -59,7 +59,6 @@ class GRULanguageModel(Model):
         # Define a GRU (Gated Recurrent Unit) layer for sequence modeling
         self.gru = GRU(rnn_units, return_sequences=True, return_state=True)
         # Apply a dense layer with log-softmax activation to predict next tokens
-        #self.dense = Dense(vocab_size, activation=tf.nn.log_softmax, kernel_regularizer=l2(0.001)),  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected)
         self.dense = Dense(vocab_size, activation=tf.nn.log_softmax, kernel_regularizer=l2(0.001))  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
     
     def call(self, inputs, states=None, return_state=False, training=False):

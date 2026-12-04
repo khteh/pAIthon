@@ -56,7 +56,10 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ## GRU Character Generation
 
 - Architecture:
-  ![GRU Character Generation](images/GRU_CharacterGeneration.png?raw=true "GRU Character Generation")
+  ![GRU Character Generation Architecure](images/GRU_CharacterGeneration.png?raw=true "GRU Character Generation Architecure")
+
+- Log Perplexity and Loss:
+  ![GRU Character Generation Log Perplexity](images/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
 
 ## LSTM Name Entity Recognition
 
