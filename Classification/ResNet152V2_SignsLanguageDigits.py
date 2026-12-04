@@ -5,25 +5,35 @@ from tensorflow.keras.applications import ResNet152V2
 from tensorflow.keras.applications.resnet_v2 import preprocess_input
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.layers import Input, Add, Dense, Dropout, Activation, GlobalAveragePooling2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
+from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom, Resizing
 from tensorflow.keras.models import Model, load_model
 from tensorflow.keras.losses import CategoricalCrossentropy
 from tensorflow.keras.regularizers import l2
 from tensorflow.keras.initializers import random_uniform, glorot_uniform, constant, identity
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
-from utils.TrainingUtils import CreateTensorBoardCallback
+from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateTensorBoardCallback
 from .SignsLanguageDigits import SignsLanguageDigits
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
-class ResnetSignsLanguageDigits(SignsLanguageDigits):
+class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
     """
     https://github.com/fchollet/deep-learning-models/blob/master/resnet50.py
     Very deep "plain" networks don't work in practice because vanishing gradients make them hard to train.
     Skip connections help address the Vanishing Gradient problem. They also make it easy for a ResNet block to learn an identity function.
     There are two main types of blocks: The identity block and the convolutional block.
-    Very deep Residual Networks are built by stacking these blocks together.    
+    Very deep Residual Networks are built by stacking these blocks together.
     """
+    _image_size:int = None# ResNet152V2 input size: the 64x64 images are upscaled to this. See BuildModel
+    _num_layers_to_tune:int = None # Phase 2 unfreezes this many of the base model's top layers. The later layers hold the most task-specific features.
+    _head_epochs:int = None # Phase 1 epochs: train only the new layers on top of the frozen base model
+    def __init__(self, name:str, grayscale:bool, path, input_shape, batch_size:int, learning_rate:float, image_size:int, head_epochs:int, num_layers_to_tune:int):
+        super().__init__(name, grayscale, path, input_shape, batch_size, learning_rate)
+        self._image_size = image_size
+        self._head_epochs = head_epochs
+        self._num_layers_to_tune = num_layers_to_tune
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10);
     def BuildModel(self):
         """
         The details of this ResNet-50 model are:
@@ -74,12 +84,25 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
         """
         if not self._model:
             inputs = Input(shape=self._input_shape)
-            base_model = ResNet152V2(input_shape = self._input_shape, include_top=False)
+            # NOTE (Dec 2026): two additions, after test accuracy of 0.9020 (RGB) / 0.8816 (grayscale), behind the small CNN's 0.9755 / 0.9898:
+            # 1. Data augmentation, the same settings as the small CNN (SignsLanguageDigits) and ResNet-50 (Resnet50_SignsLanguageDigits).
+            #    On ResNet-50 it raised grayscale test accuracy from 0.8898 to 0.9857. Phase 2 learns ~14M parameters from ~2,300 images, so it can overfit too.
+            #    Active only during fit(); they do nothing during evaluate() and predict(). Applied at 64x64, before resizing: cheaper.
+            x = RandomRotation(0.08)(inputs) # up to +/- 0.08 * 360 = ~29 degrees
+            x = RandomTranslation(0.1, 0.1)(x) # up to 10% of height / width
+            x = RandomZoom(0.1)(x)
+            # 2. Upscale the 64x64 images to IMAGE_SIZE before the pretrained network. ResNet152V2 shrinks its input 32x, so 64x64 ended as a
+            #    2x2 grid of features; at 128x128 it's 4x4. The ImageNet features were learned on 224x224 photos, where hands and fingers span
+            #    many more pixels. Upscaling adds no new detail, but it lets the pretrained filters see shapes at a scale closer to what they learned.
+            #    Costs about (IMAGE_SIZE / 64)^2 = 4x the GPU memory and time per step. If that runs out of GPU memory, lower the batch size to 16.
+            #    The model's input stays 64x64, so the data pipeline, Evaluate() and PredictSign() are unchanged.
+            x = Resizing(self._image_size, self._image_size)(x) # bilinear interpolation
+            base_model = ResNet152V2(input_shape = (self._image_size, self._image_size, 3), include_top=False)
             print("Number of layers in the base model: ", len(base_model.layers))
             base_model.trainable = False # Phase 1: freeze the entire pretrained model. TrainModel() unfreezes its top layers in phase 2
             # training=False: run the base model in inference mode, so its BatchNormalization layers use their ImageNet mean/variance
             # even after layers are unfrozen in phase 2. (Calling the base model as one layer also lets TrainModel() find it by name.)
-            x = base_model(inputs, training=False)
+            x = base_model(x, training=False)
             # add the new Multi-class classification layers
             # use global avg pooling to summarize the info in each channel
             x = GlobalAveragePooling2D(name="AveragePooling")(x)
@@ -105,9 +128,6 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
             rankdir="TB",
             expand_nested=True,
             show_layer_activations=True)
-
-    NUM_LAYERS_TO_TUNE: int = 20 # Phase 2 unfreezes this many of the base model's top layers. The later layers hold the most task-specific features.
-    HEAD_EPOCHS: int = 10 # Phase 1 epochs: train only the new layers on top of the frozen base model
 
     def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         """
@@ -151,10 +171,10 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
             base_model = self._model.get_layer("resnet152v2")
             # Phase 1
             print(f"\n=== Phase 1: train the new layers, base model frozen, learning rate {self._learning_rate} ===")
-            history1 = self._model.fit(self._train_dataset, epochs=self.HEAD_EPOCHS, shuffle=False, validation_data=self._validation_dataset, callbacks=callbacks)
+            history1 = self._model.fit(self._train_dataset, epochs=self._head_epochs, shuffle=False, validation_data=self._validation_dataset, callbacks=callbacks)
             # Phase 2
             base_model.trainable = True
-            fine_tune_at = len(base_model.layers) - self.NUM_LAYERS_TO_TUNE
+            fine_tune_at = len(base_model.layers) - self._num_layers_to_tune
             for i, layer in enumerate(base_model.layers):
                 # Freeze everything below fine_tune_at, and every BatchNormalization layer: keep its ImageNet statistics (see BuildModel)
                 layer.trainable = i >= fine_tune_at and not isinstance(layer, BatchNormalization)
@@ -162,13 +182,13 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
             # Changing trainable takes effect only after compile(). Recompiling keeps the weights learned in phase 1.
             self._model.compile(
                     loss=CategoricalCrossentropy(from_logits=False),
-                    optimizer=Adam(learning_rate=self._learning_rate / 100),
+                    optimizer=Adam(learning_rate=self._learning_rate / 10),
                     metrics=['accuracy']
                 )
             done = len(history1.history["loss"])
-            print(f"\n=== Phase 2: fine-tune the top {self.NUM_LAYERS_TO_TUNE} layers of the base model, learning rate {self._learning_rate / 100} ===")
+            print(f"\n=== Phase 2: fine-tune the top {self._num_layers_to_tune} layers of the base model, learning rate {self._learning_rate / 10} ===")
             # initial_epoch: continue the epoch numbering from phase 1, so the progress bar and TensorBoard show one continuous run
-            history2 = self._model.fit(self._train_dataset, epochs=done + epochs - self.HEAD_EPOCHS, initial_epoch=done, shuffle=False, validation_data=self._validation_dataset, callbacks=callbacks)
+            history2 = self._model.fit(self._train_dataset, epochs=done + epochs - self._head_epochs, initial_epoch=done, shuffle=False, validation_data=self._validation_dataset, callbacks=callbacks)
             self._trained = True
             # One plot for both phases: join the per-epoch lists of the two runs
             history = SimpleNamespace(history={k: history1.history[k] + history2.history.get(k, []) for k in history1.history})
@@ -327,8 +347,8 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
 
 def DataProcessingTests():
     print(f"\n=== {DataProcessingTests.__name__} ===")
-    model = f"models/ResnetSignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = ResnetSignsLanguageDigits("ResnetSignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.0001)
+    model = f"models/ResNet152V2SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
+    signs = ResNet152V2SignsLanguageDigits("ResNet152V2SignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.0001)
     mean, min, max = signs.ShowGrayscaleDataset()
     assert 0.0 == min
     assert 1.0 == max
@@ -358,8 +378,8 @@ if __name__ == "__main__":
     # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
     # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
     InitializeGPU()
-    model = f"models/ResnetSignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = ResnetSignsLanguageDigits("ResnetSignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.001) # Input is always 3 channels, also with -g: _PreprocessData repeats the grayscale channel, since the ImageNet weights need RGB input. Was 0.00001 (and x 0.1 in compile()). Phase 1 uses 0.001, phase 2 0.00001. See BuildModel
+    model = f"models/ResNet152V2SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
+    signs = ResNet152V2SignsLanguageDigits("ResNet152V2SignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.001, 224, 10, 20) # Input is always 3 channels, also with -g: _PreprocessData repeats the grayscale channel, since the ImageNet weights need RGB input. Was 0.00001 (and x 0.1 in compile()). Phase 1 uses 0.001, phase 2 0.00001. See BuildModel
     #DataProcessingTests()
     signs.BuildModel()
     #InitializeGPU()
