@@ -2317,3 +2317,10 @@ Why each step goes where it does:
 4. prefetch always last. It tells TensorFlow to prepare the next batch on the CPU while the GPU is training on the current one. It only helps when it wraps the whole pipeline.
 
 A note on cache: a plain .cache() keeps the data in RAM. That's fine here, since the cached data is just the Shakespeare text as integer IDs, a few tens of MB. For a dataset too big for memory, you'd use .cache("some/file/path") to cache to disk instead, or leave it out.
+---
+clipnorm:
+What clipnorm=1.0 limits. It doesn't cap individual numbers. In Keras, clipnorm works on each weight tensor separately: each layer's kernel, bias and so on. For each one it computes the gradient's norm, √(sum of squares of all its elements). If that's above 1.0, the whole gradient tensor is scaled down so its norm is exactly 1.0, keeping its direction. There's a related setting, global_clipnorm, that does the same over all weights together.
+The 1.0 isn't derived from your models. It's a common default that sits above typical gradient norms, so normal steps pass through untouched. To pick a value properly, you'd log the actual gradient norms during training and choose something above the usual range.
+Adam divides each update by a running average of past squared gradients, so a single spike, however large, moves each weight by at most about 3 times the learning rate (with the default settings). Two consequences:
+1. Why clipping still helps with Adam: a spike inflates that running average, which then shrinks every following step for roughly the next 1,000 steps. Clipping prevents that. This is why it's standard for recurrent networks like GRU_CharacterGeneration, where gradients through long sequences spike more often. It also does no harm in ResNet-50.
+2. Why it probably won't stop this NaN: if Adam can't take a runaway step, the NaN most likely came from a gradient or loss value that was already inf or NaN. Clipping can't fix that, because scaling inf gives NaN.
