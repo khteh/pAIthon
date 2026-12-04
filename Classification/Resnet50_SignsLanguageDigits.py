@@ -10,7 +10,7 @@ from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
 from .SignsLanguageDigits import SignsLanguageDigits
 
-class RNN_SignsLanguageDigits(SignsLanguageDigits):
+class Resnet50_SignsLanguageDigits(SignsLanguageDigits):
     """
     https://github.com/fchollet/deep-learning-models/blob/master/resnet50.py
     Very deep "plain" networks don't work in practice because vanishing gradients make them hard to train.
@@ -245,17 +245,17 @@ if __name__ == "__main__":
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
     """
-    parser = argparse.ArgumentParser(description='RNN Signs Language multi-class classifier')
+    parser = argparse.ArgumentParser(description='Resnet50 Signs Language multi-class classifier')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-    # Must run BEFORE anything touches the GPU, i.e. before RNN_SignsLanguageDigits(...): its constructor already runs TensorFlow ops (_PrepareData).
+    # Must run BEFORE anything touches the GPU, i.e. before Resnet50_SignsLanguageDigits(...): its constructor already runs TensorFlow ops (_PrepareData).
     # Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
     # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
     # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
     InitializeGPU()
-    model = f"models/RNN_SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = RNN_SignsLanguageDigits("RNN_SignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
+    model = f"models/Resnet50_SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
+    signs = Resnet50_SignsLanguageDigits("Resnet50_SignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
     signs.BuildModel()
     signs.TrainModel(200 if args.grayscale else 100, args.grayscale, args.retrain)
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)

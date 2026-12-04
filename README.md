@@ -15,34 +15,11 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 ## Signs Language Digits Multiclass Classification
 
-- Use `ResNet152V2` pretrained model.
-- Test dataset accuracy:
-  ```
-  16/16 ━━━━━━━━━━━━━━━━━━━━ 11s 366ms/step - accuracy: 0.9020 - loss: 0.7031
-  ```
-- Example predictions:
-  ```
-  1/1 ━━━━━━━━━━━━━━━━━━━━ 6s 6s/step
-  Class prediction vector [p(0), p(1), p(2), p(3), p(4), p(5)] = [[-2.0099866  -0.56881446  4.5948634  -2.6432185   2.2302372   1.7344184
-    0.23657088  0.4649722   1.4646876  -0.11805859]]
-  Truth: 2, Class: 2
-  1/1 ━━━━━━━━━━━━━━━━━━━━ 0s 42ms/step
-  Class prediction vector [p(0), p(1), p(2), p(3), p(4), p(5)] = [[ 1.1785551  -1.3516254   0.6351655  -2.5380015  -1.3923934  -0.04097138
-    0.8621799  -0.7493809   1.1925981  -0.79342335]]
-  Truth: 1, Class: 8
-  1/1 ━━━━━━━━━━━━━━━━━━━━ 0s 41ms/step
-  Class prediction vector [p(0), p(1), p(2), p(3), p(4), p(5)] = [[ 1.0378284  -3.540225   -1.0644982  -4.938359   -1.5945294   1.5830379
-    -0.3573578  -2.0449076   1.9372692  -0.02878545]]
-  Truth: 3, Class: 8
-  1/1 ━━━━━━━━━━━━━━━━━━━━ 0s 41ms/step
-  Class prediction vector [p(0), p(1), p(2), p(3), p(4), p(5)] = [[ 0.39373627 -3.8968973  -0.22976398 -4.179752   -0.29858652  3.7758834
-    0.9506325  -1.949536    1.0997412   0.07072492]]
-  Truth: 5, Class: 5
-  1/1 ━━━━━━━━━━━━━━━━━━━━ 0s 45ms/step
-  Class prediction vector [p(0), p(1), p(2), p(3), p(4), p(5)] = [[-1.0685589  -2.327231   -0.17754719 -3.8118033   3.1382742   3.5833392
-    0.10239653 -0.71539956  1.3708843  -0.6684125 ]]
-  Truth: 5, Class: 5
-  ```
+| Model                           |            Module            |                        Approach                        | Parameters | Accuracy (RGB) | Accuracy (Grayscale) |
+| :------------------------------ | :--------------------------: | :----------------------------------------------------: | ---------: | :------------: | :------------------: |
+| Small CNN                       |     SignsLanguageDigits      |       3 convolution blocks, trained from scratch       |     73,409 |     0.9755     |        0.9898        |
+| ResNet-50 (from scratch)        | Resnet50_SignsLanguageDigits | ResNet-50 built layer by layer, random initial weights | 23,608,209 |     0.9388     |        0.8898        |
+| ResNet152V2 (transfer learning) |  Resnet_SignsLanguageDigits  |     ImageNet-pretrained, top 30 layers fine-tuned      | 58,360,330 |     0.9020     |        0.9020        |
 
 ## Machine Translation
 
