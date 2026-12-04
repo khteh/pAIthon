@@ -26,8 +26,16 @@ rng = Generator(PCG64DXSM())
 @saving.register_keras_serializable()
 def log_perplexity(y_true, y_pred):
     """
-    Tells if a set of sentences are written by humans (lower score) instead of being randomly generated text from a machine.
     Function to calculate the log perplexity of a model.
+
+    Tells if a set of sentences are written by humans (lower score) instead of being randomly generated text from a machine.
+    Log perplexity is the average negative log-probability that the model gave to the character that actually came next. 
+    Padding positions are left out. Lower is better: 0 would mean the model was 100% sure and right every time. exp(log perplexity) is the perplexity, roughly "how many characters the model is choosing between" at each step. 
+    A perplexity of 3 means it's about as unsure as if it were picking from 3 equally likely characters.
+    Keras adds val_ to the name of any metric it computes on validation_data. log_perplexity is calculated on the training batches, and val_log_perplexity on the validation set after each epoch.
+    It's the early-stopping monitor because the model has no accuracy metric to watch, and the validation version is the one that shows overfitting. Lower is better, so the mode is "min". 
+    It's almost the same number as val_loss, because both are average cross-entropy per character. The differences are that it ignores padding and doesn't include the l2(0.001) penalty. 
+    Monitoring val_loss would behave much the same.    
 
     Args:
         preds (tf.Tensor): Predictions of a list of batches of tensors corresponding to lines of text.
@@ -37,11 +45,10 @@ def log_perplexity(y_true, y_pred):
         float: The log perplexity of the model.
     """
     PADDING_ID: int = 1
-    #print(f"preds: {y_pred.shape}, target: {y_true.shape}")
-    ### START CODE HERE ###
+    print(f"preds: {y_pred.shape}, target: {y_true.shape}")
     # Calculate log probabilities for predictions using one-hot encoding
     y_true = tf.cast(y_true, tf.int64)
-    log_p = tf.math.reduce_sum(y_pred * tf.one_hot(y_true, y_pred.shape[-1]), axis= -1) # HINT: tf.one_hot(...) should replace one of the Nones
+    log_p = tf.math.reduce_sum(y_pred * tf.one_hot(y_true, y_pred.shape[-1]), axis = -1) # y_pred * tf.one_hot(y_true, …) picks out the log-probability of the correct next character. It can be summed and averaged straight away.
     #print(f"log_p: {log_p.shape}")
     # Identify non-padding elements in the target
     non_pad = 1.0 - tf.cast(tf.equal(tf.cast(PADDING_ID, tf.int64), tf.cast(y_true, tf.int64)), tf.float32)          # You should check if the target equals to PADDING_ID
@@ -50,7 +57,7 @@ def log_perplexity(y_true, y_pred):
     log_p = log_p * non_pad                             # Get rid of the padding
     # Calculate the log perplexity by taking the sum of log probabilities and dividing by the sum of non-padding elements
     #print(f"log_p: {log_p.shape}, non_pad: {non_pad.shape}")
-    log_ppx = tf.math.reduce_sum(log_p, axis=-1) / tf.math.reduce_sum(non_pad, axis=-1) # Remember to set the axis properly when summing up
+    log_ppx = tf.math.reduce_sum(log_p, axis =-1) / tf.math.reduce_sum(non_pad, axis =-1) # Remember to set the axis properly when summing up
     # Compute the mean of log perplexity
     log_ppx = tf.math.reduce_mean(log_ppx) # Compute the mean of the previous expression
     return -log_ppx
@@ -91,7 +98,7 @@ class GRU_CharacterGeneration():
         self._learning_rate = learning_rate
         self._temperature = temperature
         self._PrepareData()
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_log_perplexity", "min", 5) # The model has no accuracy metric; lower log perplexity is better
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_log_perplexity", "min", 10) # The model has no accuracy metric; lower log perplexity is better
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._saved_model = True
@@ -125,10 +132,9 @@ class GRU_CharacterGeneration():
             # model(inputs, states=states, return_state=True). Training calls model(inputs) and gets only the log probabilities.
             # def __init__(self, vocab_size=256, embedding_dim=256, rnn_units=128, **kwargs):
             self._model = GRULanguageModel(len(self._vocab), self._embedding_dim, self._rnn_units)
-            self._model(tf.zeros((1, self._seq_length), dtype=tf.int64)) # Build the weights so that summary() works before fit()
+            #self._model(tf.zeros((1, self._seq_length), dtype=tf.int64)) Build the weights so that summary() works before fit(). It is commented out as self._model.summary() is called later, after the model is compiled and trained. The model is built when the first batch of data is passed to it during training.
             # Compile the model using the parametrized Adam optimizer and the SparseCategoricalCrossentropy funcion
             self._model.compile(optimizer=Adam(learning_rate=self._learning_rate, clipnorm=1.0), loss=SparseCategoricalCrossentropy(from_logits=True), metrics=[log_perplexity]) # The output values generated by the model are not normalized like a probability distribution. This is our case, since our GRULM model uses a `log_softmax` activation rather than the `softmax`.
-            self._model.summary()
         if new_model or retrain:
             tensorboard = CreateTensorBoardCallback("GRU_CharacterGeneration") # Create a new folder with current timestamp
             history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=False, validation_data=self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker, TerminateOnNaN()]) # https://github.com/tensorflow/tensorflow/issues/102598
@@ -244,8 +250,9 @@ class GRU_CharacterGeneration():
         """
         # Generate uniform random numbers with a slight offset to avoid log(0)
         u = tf.random.uniform(minval=1e-6, maxval=1.0 - 1e-6, shape=log_probs.shape)
-        
-        # Apply the Gumbel distribution transformation for randomness
+
+        # Apply the Gumbel distribution transformation for randomness.
+        # Adds Gumbel noise to log-probabilities and takes the argmax. That's a standard way to sample from a softmax distribution, and it needs log-probabilities or logits.
         g = -tf.math.log(-tf.math.log(u))
         
         # Adjust the logits with the temperature and choose the character with the highest score
@@ -431,4 +438,5 @@ if __name__ == "__main__":
     chargen.BuildTrainModel(100, args.retrain)
     #chargen.Evaluate() # OOM
     chargen.test_GenerativeModel()
-    chargen.Generate("What's the meaning of life?", 1000)
+    user_input = input("Write the beginning of your sentence, the AI model will complete it. Your input is: ")
+    print(chargen.Generate(user_input, 1000))
