@@ -101,8 +101,13 @@ def softmax(z):
     g(z) = e^Z / sum(e^Z)
 
     Let Z = x - max(x)
-    e^(x - max(x)) = e^x * e^-max(x) = e^x  / e^max(x)
-    g(e^(x - max(x))) = (e^x  / e^max(x)) / sum(e^x  / e^max(x)) = (e^x  / e^max(x)) / ((1  / e^max(x)) * sum(e^x)) = ((e^x  / e^max(x)) / sum(e^x)) * e^max(x) = e^x / sum(e^x)
+    e^(x - max(x)) = e^x * e^-max(x) 
+                   = e^x  / e^max(x)
+    g(Z) = g(x - max(x)) = (e^x  / e^max(x)) / sum(e^x  / e^max(x)) 
+                         = (e^x  / e^max(x)) / ((1  / e^max(x)) * sum(e^x)) 
+                         = ((e^x  / e^max(x)) / sum(e^x)) * e^max(x) 
+                         = e^x / sum(e^x)
+                         = g(x)
     So, softmax(x) = softmax(1 - whatever)
     """
     try:
