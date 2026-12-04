@@ -1,4 +1,5 @@
 import argparse
+from tensorflow.keras.utils import plot_model
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.layers import Input, Add, Dense, Dropout, Activation, ZeroPadding2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
 from tensorflow.keras.models import Model, load_model
@@ -55,15 +56,20 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
         if not self._model:
             # Define the input as a tensor with shape input_shape
             X_input = Input(self._input_shape)
-            X_input = Normalization(axis=-1)(X_input)
+            # NOTE: this used to be X_input = Normalization(axis=-1)(X_input), which overwrote X_input with the Normalization OUTPUT.
+            # Model(inputs=X_input, ...) then started the model AFTER the Normalization layer, so Normalization was silently left out of the model.
+            # Keep the Input and the Normalization output in separate variables.
+            normalization = Normalization(axis=-1)
+            # Without adapt(), Normalization keeps mean 0 and variance 1, i.e. does nothing. adapt() computes the training set's per-channel mean and variance.
+            normalization.adapt(self._X_train)
+            X = normalization(X_input)
             # Zero-Padding
-            X = ZeroPadding2D((3, 3))(X_input)
+            X = ZeroPadding2D((3, 3))(X)
             
             # Stage 1
             X = Conv2D(64, (7, 7), strides = (2, 2), kernel_initializer = glorot_uniform(seed=0))(X)
             X = BatchNormalization(axis = -1)(X)
             X = Activation('relu')(X)
-            X = Dropout(0.3)(X)
             X = MaxPooling2D((3, 3), strides=(2, 2))(X)
 
             # Stage 2
@@ -107,6 +113,18 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
             
             # output layer
             X = Flatten()(X)
+            # NOTE (Dec 2026): the ONLY Dropout in the model. There used to be a Dropout(0.3) after every activation: 49 of them, one after
+            # the stem and three in each of the 16 residual blocks. The model could not learn: training accuracy ~22%, validation ~6%,
+            # i.e. worse than guessing among 10 classes, and early stopping ended training at epoch 16 because epoch 1 was the best.
+            # Why it broke:
+            # - Dropout before BatchNormalization: during training, each BatchNormalization measures the mean and variance of activations with
+            #   30% of them zeroed (and the rest scaled up by 1/0.7). At inference Dropout is off, so the activations have a different variance
+            #   from what BatchNormalization learned. 49 times over, this mismatch compounds through the network, so validation/test predictions
+            #   are nearly random. That's why validation accuracy was even worse than training accuracy.
+            # - 49 layers each dropping 30% is so much noise that the network can barely learn the training set either.
+            # ResNet's BatchNormalization and skip connections already regularize; the original ResNet-50 has no Dropout inside the blocks.
+            # If the model overfits (training accuracy well above validation), regularize here, after the convolutions, not inside the blocks.
+            X = Dropout(0.3)(X)
             X = Dense(self._classes, name="FinalOutput", activation="softmax", kernel_initializer = glorot_uniform(seed=0), kernel_regularizer=l2(0.01))(X) # Decrease to fix high bias; Increase to fix high variance.
             # Create model
             self._model = Model(inputs = X_input, outputs = X)
@@ -116,21 +134,19 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
                     optimizer=Adam(learning_rate=self._learning_rate), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
                     metrics=['accuracy']
                 )
-            self._model.summary()
-            """
-            https://github.com/keras-team/keras/issues/21815
-            plot_model(
-                self._model,
-                to_file=f"output/{self._name}.png",
-                show_shapes=True,
-                show_dtype=True,
-                show_layer_names=True,
-                rankdir="TB",
-                expand_nested=True,
-                show_layer_activations=True)
-            """
-    def TrainModel(self, epochs:int, retrain: bool = False):
-        super().TrainModel(epochs, False, retrain)
+        self._model.summary()
+        # https://github.com/keras-team/keras/issues/21815
+        plot_model(
+            self._model,
+            to_file=f"output/{self._name}.png",
+            show_shapes=True,
+            show_dtype=True,
+            show_layer_names=True,
+            rankdir="TB",
+            expand_nested=True,
+            show_layer_activations=True)
+    def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
+        super().TrainModel(epochs, isGrayscale, retrain)
 
     def _identity_block(self, X, f, filters, name:str, initializer=random_uniform):
         """
@@ -156,14 +172,12 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
         X = Conv2D(filters = F1, kernel_size = 1, strides = (1,1), padding = 'valid', kernel_initializer = initializer(seed=0), name=f"{name}.Conv1")(X)
         X = BatchNormalization(axis = -1)(X) # Default axis # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
         X = Activation('relu')(X)
-        X = Dropout(0.3, name=f"{name}.Dropout1")(X)
 
         ## Second component of main path (≈3 lines)
         ## Set the padding = 'same'
         X = Conv2D(filters = F2, kernel_size = f, strides = (1,1), padding = 'same', kernel_initializer = initializer(seed=0), name=f"{name}.Conv2")(X)
         X = BatchNormalization(axis = -1)(X) # Default axis # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
         X = Activation('relu')(X)
-        X = Dropout(0.3, name=f"{name}.Dropout2")(X)
 
         ## Third component of main path (≈2 lines)
         ## Set the padding = 'valid'
@@ -173,7 +187,6 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
         ## Final step: Add shortcut value to main path, and pass it through a RELU activation (≈2 lines)
         X = Add()([X, X_shortcut])
         X = Activation('relu')(X)
-        X = Dropout(0.3, name=f"{name}.Dropout3")(X)
         return X
 
     def _convolutional_block(self, X, f, filters, name:str, s = 2, initializer=glorot_uniform):
@@ -204,14 +217,12 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
         X = Conv2D(filters = F1, kernel_size = 1, strides = (s, s), padding='valid', kernel_initializer = initializer(seed=0), name=f"{name}.Conv1")(X)
         X = BatchNormalization(axis = -1)(X) # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
         X = Activation('relu')(X)
-        X = Dropout(0.3, name=f"{name}.Dropout1")(X)
         #print(f"X1: {X.shape}")
         
         ## Second component of main path (≈3 lines)
         X = Conv2D(filters = F2, kernel_size = f, strides = (1, 1), padding='same', kernel_initializer = initializer(seed=0), name=f"{name}.Conv2")(X)
         X = BatchNormalization(axis = -1)(X) # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
         X = Activation('relu')(X)
-        X = Dropout(0.3, name=f"{name}.Dropout2")(X)
         #print(f"X2: {X.shape}")
         
         ## Third component of main path (≈2 lines)
@@ -227,7 +238,6 @@ class RNN_SignsLanguageDigits(SignsLanguageDigits):
         # Final step: Add shortcut value to main path (Use this order [X, X_shortcut]), and pass it through a RELU activation
         X = Add()([X, X_shortcut])
         X = Activation('relu')(X)
-        X = Dropout(0.3, name=f"{name}.Dropout3")(X)
         return X
     
 if __name__ == "__main__":
@@ -239,11 +249,15 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
+    # Must run BEFORE anything touches the GPU, i.e. before RNN_SignsLanguageDigits(...): its constructor already runs TensorFlow ops (_PrepareData).
+    # Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
+    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
+    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
+    InitializeGPU()
     model = f"models/RNN_SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
     signs = RNN_SignsLanguageDigits("RNN_SignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
     signs.BuildModel()
-    #InitializeGPU()
-    signs.TrainModel(400, args.retrain)
+    signs.TrainModel(200 if args.grayscale else 100, args.grayscale, args.retrain)
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
     signs.PredictSign("images/my_handsign2.jpg", 3, args.grayscale)
