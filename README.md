@@ -18,7 +18,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 | Model                           |            Module            |                        Approach                        | Parameters | Accuracy (RGB) | Accuracy (Grayscale) |
 | :------------------------------ | :--------------------------: | :----------------------------------------------------: | ---------: | :------------: | :------------------: |
 | Small CNN                       |     SignsLanguageDigits      |       3 convolution blocks, trained from scratch       |     73,409 |     0.9755     |        0.9898        |
-| ResNet-50 (from scratch)        | Resnet50_SignsLanguageDigits | ResNet-50 built layer by layer, random initial weights | 23,608,209 |     0.9388     |        0.8898        |
+| ResNet-50 (from scratch)        | Resnet50_SignsLanguageDigits | ResNet-50 built layer by layer, random initial weights | 23,608,209 |     0.9510     |        0.9857        |
 | ResNet152V2 (transfer learning) |  Resnet_SignsLanguageDigits  |     ImageNet-pretrained, top 30 layers fine-tuned      | 58,360,330 |     0.9020     |        0.8816        |
 
 ## Machine Translation
