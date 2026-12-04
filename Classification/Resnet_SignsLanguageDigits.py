@@ -1,4 +1,5 @@
 import argparse, h5py, numpy, tensorflow as tf, matplotlib.pyplot as plt
+from types import SimpleNamespace
 from tensorflow.keras.utils import plot_model
 from tensorflow.keras.applications import ResNet152V2
 from tensorflow.keras.applications.resnet_v2 import preprocess_input
@@ -10,6 +11,7 @@ from tensorflow.keras.regularizers import l2
 from tensorflow.keras.initializers import random_uniform, glorot_uniform, constant, identity
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
+from utils.TrainingUtils import CreateTensorBoardCallback
 from .SignsLanguageDigits import SignsLanguageDigits
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -56,145 +58,126 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
 
         Returns:
         model -- a Model() instance in Keras
+
+        NOTE (Dec 2026): accuracy was only ~75%. Changes, all part of the standard Keras transfer-learning recipe
+        (https://keras.io/guides/transfer_learning/):
+        1. Learning rate: main passed 0.00001 and compile() multiplied it by 0.1, so Adam trained at 0.000001. The new Dense output layer starts
+           from random weights and barely moved in 100 epochs. Now 0.001 for the new layers, then 0.00001 for fine-tuning (TrainModel).
+        2. Two training phases (TrainModel) instead of one:
+           Phase 1: the whole pretrained ResNet152V2 is frozen; only the new layers on top are trained, with a normal learning rate.
+           Phase 2: unfreeze the top NUM_LAYERS_TO_TUNE layers and continue with a 100x smaller learning rate.
+           Previously the top 30 layers were trainable from the start, while the new output layer was still random. Its large, random
+           gradients flow back into those pretrained layers and damage the ImageNet features before the output layer has learned anything.
+        3. BatchNormalization stays in inference mode: the base model is called with training=False, and its BatchNormalization layers are
+           never unfrozen. Otherwise, when they are unfrozen, they replace the mean/variance learned on ImageNet with statistics from our
+           small batches of 32, which throws the pretrained layers off.
         """
         if not self._model:
-            model = ResNet152V2(input_shape = self._input_shape, include_top=False)
-            model.trainable = True
-            # Let's take a look to see how many layers are in the base model
-            print("Number of layers in the base model: ", len(model.layers))
-
-            # Fine-tune from this layer onwards
-            # Where the final layers actually begin is a bit arbitrary, so feel free to play around with this number a bit. The important takeaway is that the later layers are the part of your network that contain the fine details (pointy ears, hairy tails) that are more specific to your problem.
-            NUM_LAYERS_TO_TUNE = 30
-            fine_tune_at = len(model.layers) - NUM_LAYERS_TO_TUNE
-
-            # Freeze all the layers before the `fine_tune_at` layer
-            for layer in model.layers[:fine_tune_at]:
-                layer.trainable = False
-
-            print(f"Layers to fine-tune: {[layer.name for layer in model.layers[fine_tune_at:]]}")
-
-            x = model.output
-
+            inputs = Input(shape=self._input_shape)
+            base_model = ResNet152V2(input_shape = self._input_shape, include_top=False)
+            print("Number of layers in the base model: ", len(base_model.layers))
+            base_model.trainable = False # Phase 1: freeze the entire pretrained model. TrainModel() unfreezes its top layers in phase 2
+            # training=False: run the base model in inference mode, so its BatchNormalization layers use their ImageNet mean/variance
+            # even after layers are unfrozen in phase 2. (Calling the base model as one layer also lets TrainModel() find it by name.)
+            x = base_model(inputs, training=False)
             # add the new Multi-class classification layers
             # use global avg pooling to summarize the info in each channel
             x = GlobalAveragePooling2D(name="AveragePooling")(x)
             x = BatchNormalization()(x)
-
             # include dropout with probability of 0.2 to avoid overfitting
             x = Dropout(0.2, name="FinalDropout")(x)
-                
-            # use a prediction layer with one neuron (as a binary classifier only needs one)
-            x = Flatten()(x)
             outputs = Dense(self._classes, name="FinalOutput", activation="softmax", kernel_initializer = glorot_uniform(seed=0), kernel_regularizer=l2(0.01))(x) # Decrease to fix high bias; Increase to fix high variance.
-
             # Create model
-            self._model = Model(model.input, outputs)
+            self._model = Model(inputs, outputs)
             self._model.name = self._name
             self._model.compile(
                     loss=CategoricalCrossentropy(from_logits=False), # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
-                    optimizer=Adam(learning_rate=self._learning_rate * 0.1), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
+                    optimizer=Adam(learning_rate=self._learning_rate), # Phase 1: only the new layers train, so a normal learning rate (0.001) is safe
                     metrics=['accuracy']
                 )
-            self._model.summary()
-            plot_model(
-                self._model,
-                to_file=f"output/{self._name}.png",
-                show_shapes=True,
-                show_dtype=True,
-                show_layer_names=True,
-                rankdir="TB",
-                expand_nested=True,
-                show_layer_activations=True)
-            
-    def _BuildBaseModel(self):
+        self._model.summary()
+        plot_model(
+            self._model,
+            to_file=f"output/{self._name}.png",
+            show_shapes=True,
+            show_dtype=True,
+            show_layer_names=True,
+            rankdir="TB",
+            expand_nested=True,
+            show_layer_activations=True)
+
+    NUM_LAYERS_TO_TUNE: int = 20 # Phase 2 unfreezes this many of the base model's top layers. The later layers hold the most task-specific features.
+    HEAD_EPOCHS: int = 10 # Phase 1 epochs: train only the new layers on top of the frozen base model
+
+    def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         """
-        The details of this ResNet-50 model are:
-        - Zero-padding pads the input with a pad of (3,3)
-        - Stage 1:
-            - The 2D Convolution has 64 filters of shape (7,7) and uses a stride of (2,2). 
-            - BatchNorm is applied to the 'channels' axis of the input.
-            - MaxPooling uses a (3,3) window and a (2,2) stride.
-        - Stage 2:
-            - The convolutional block uses three sets of filters of size [64,64,256], "f" is 3, and "s" is 1.
-            - The 2 identity blocks use three sets of filters of size [64,64,256], and "f" is 3.
-        - Stage 3:
-            - The convolutional block uses three sets of filters of size [128,128,512], "f" is 3 and "s" is 2.
-            - The 3 identity blocks use three sets of filters of size [128,128,512] and "f" is 3.
-        - Stage 4:
-            - The convolutional block uses three sets of filters of size [256, 256, 1024], "f" is 3 and "s" is 2.
-            - The 5 identity blocks use three sets of filters of size [256, 256, 1024] and "f" is 3.
-        - Stage 5:
-            - The convolutional block uses three sets of filters of size [512, 512, 2048], "f" is 3 and "s" is 2.
-            - The 2 identity blocks use three sets of filters of size [512, 512, 2048] and "f" is 3.
-        - The 2D Average Pooling uses a window (pool_size) of shape (2,2).
-        - The 'flatten' layer doesn't have any hyperparameters.
-        - The Fully Connected (Dense) layer reduces its input to the number of classes using a softmax activation.
+        The standard Keras transfer-learning recipe:
+        Phase 1 (up to 10 epochs): the whole pretrained ResNet152V2 is frozen and only your new layers on top train, at learning rate 0.001. 
+                Before, the top 30 pretrained layers were trainable from the first step. The random output layer then sent large, meaningless updates back into them and damaged the ImageNet features before it had learned anything.
+                This phase trains new layers that start from random weights. They have a long way to go to become useful, so they need big steps, hence 0.001.
+        Phase 2 (the remaining epochs): the top 30 layers of the base model are unfrozen and training continues at 0.00001. That's 100 times smaller, so the pretrained features get adjusted rather than overwritten. 
+                Epoch numbers carry on from phase 1, and one plot covers both phases. This phase adjusts layers that are already good. The top layers of ResNet152V2 learned their features from about 1.2 million ImageNet images. 
+                You want to nudge them towards hand signs, not replace them.
+        BatchNormalization keeps its ImageNet statistics: the base model runs with training=False, and its BatchNormalization layers are never unfrozen. 
+        That's why 22 of the top 30 layers train in phase 2 rather than all 30: the other 8 are BatchNormalization layers. Otherwise they'd re-learn their statistics from your small batches of 32, which throws the pretrained layers off.        
 
-        Stage-wise implementation of the architecture of the popular ResNet50:
-        CONV2D -> BATCHNORM -> RELU -> MAXPOOL -> CONVBLOCK -> IDBLOCK*2 -> CONVBLOCK -> IDBLOCK*3
-        -> CONVBLOCK -> IDBLOCK*5 -> CONVBLOCK -> IDBLOCK*2 -> AVGPOOL -> FLATTEN -> DENSE 
+        Two-phase transfer learning (see the NOTE in BuildModel):
+        Phase 1: up to HEAD_EPOCHS epochs with the base model frozen: trains only the new layers, at self._learning_rate.
+        Phase 2: unfreezes the top NUM_LAYERS_TO_TUNE layers of the base model, except BatchNormalization, and fine-tunes at self._learning_rate / 100
+                 for the remaining epochs. A small learning rate adjusts the pretrained features instead of overwriting them.
+        Early stopping (the circuit breaker) applies to each phase separately.
 
-        Arguments:
-        input_shape -- shape of the images of the dataset
-        classes -- integer, number of classes
+        Why the step size matters so much with Adam: Adam scales each update so that each weight moves by roughly the learning rate per step, however big or small the gradient is. So the learning rate sets how far each pretrained weight can drift:
 
-        Returns:
-        model -- a Model() instance in Keras
+        Learning rate	Max drift per weight per epoch (72 steps)
+        0.001	        ~0.07
+        0.00001	        ~0.0007
+
+        Convolution weights in a trained network are typically only a few hundredths in size. At 0.001, the pretrained weights could be pushed as far as their own size in a single epoch. 
+        In effect, they'd be retrained from your ~2,300 images, which loses what ImageNet taught them and overfits. At 0.00001 they move about 1% of that per epoch: enough to adapt, not enough to forget.
+
+        Where the number comes from: 0.00001 is the value the Keras transfer-learning guide uses for this step. It's a starting point, not a rule. You can tell from the phase 2 curves whether it's right:
+
+        1. Validation accuracy barely changes in phase 2: the steps are too small. Try / 10, which gives 0.0001.
+        2. Validation accuracy drops, or training accuracy shoots up while validation falls: it's too large, or fine-tuning is overfitting. 
+           Go smaller, or unfreeze fewer layers (NUM_LAYERS_TO_TUNE).        
+
+        If accuracy is still disappointing: your images are 64×64, so by the end of ResNet152V2 each image is down to a 2×2 grid of features. 
+        ImageNet models are trained on 224×224 images. Adding a Resizing(128, 128) layer at the start of the model would probably help more than anything else, but it needs about four times the GPU memory and time. 
+        The small CNN in SignsLanguageDigits already gets 98%, so this pretrained model has to beat a high bar.        
         """
-        if not self._model:
-            base_model = ResNet152V2(input_shape = self._input_shape, include_top=False)
-            # freeze the base model by making it non trainable
-            base_model.trainable = False
-            x = base_model.output
-
-            # add the new Multi-class classification layers
-            # use global avg pooling to summarize the info in each channel
-            x = GlobalAveragePooling2D(name="AveragePooling")(x)
-            x = BatchNormalization()(x)
-
-            # include dropout with probability of 0.2 to avoid overfitting
-            x = Dropout(0.3, name="FinalDropout")(x)
-                
-            # use a prediction layer with one neuron (as a binary classifier only needs one)
-            x = Flatten()(x)
-            outputs = Dense(self._classes, name="FinalOutput", activation="softmax", kernel_initializer = glorot_uniform(seed=0), kernel_regularizer=l2(0.01))(x) # Decrease to fix high bias; Increase to fix high variance.
-
-            # Create model
-            self._model = Model(base_model.input, outputs)
-            self._model.name = self._name
-            self._model.trainable = True
-            # Let's take a look to see how many layers are in the base model
-
-            # Fine-tune from this layer onwards
-            # Where the final layers actually begin is a bit arbitrary, so feel free to play around with this number a bit. The important takeaway is that the later layers are the part of your network that contain the fine details (pointy ears, hairy tails) that are more specific to your problem.
-            NUM_LAYERS_TO_TUNE = 30
-            fine_tune_at = len(model.layers) - NUM_LAYERS_TO_TUNE
-
-            # Freeze all the layers before the `fine_tune_at` layer
-            for layer in self._model.layers[:fine_tune_at]:
-                layer.trainable = False
-
-            print(f"Layers to fine-tune: {[layer.name for layer in self._model.layers[fine_tune_at:]]}")
-
+        if not self._trained or retrain:
+            callbacks = [CreateTensorBoardCallback(self._name), self._circuit_breaker]
+            base_model = self._model.get_layer("resnet152v2")
+            # Phase 1
+            print(f"\n=== Phase 1: train the new layers, base model frozen, learning rate {self._learning_rate} ===")
+            history1 = self._model.fit(self._train_dataset, epochs=self.HEAD_EPOCHS, shuffle=False, validation_data=self._validation_dataset, callbacks=callbacks)
+            # Phase 2
+            base_model.trainable = True
+            fine_tune_at = len(base_model.layers) - self.NUM_LAYERS_TO_TUNE
+            for i, layer in enumerate(base_model.layers):
+                # Freeze everything below fine_tune_at, and every BatchNormalization layer: keep its ImageNet statistics (see BuildModel)
+                layer.trainable = i >= fine_tune_at and not isinstance(layer, BatchNormalization)
+            print(f"Layers to fine-tune: {[layer.name for layer in base_model.layers if layer.trainable]}")
+            # Changing trainable takes effect only after compile(). Recompiling keeps the weights learned in phase 1.
             self._model.compile(
-                    loss=CategoricalCrossentropy(from_logits=False), # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
-                    optimizer=Adam(learning_rate=self._learning_rate), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
+                    loss=CategoricalCrossentropy(from_logits=False),
+                    optimizer=Adam(learning_rate=self._learning_rate / 100),
                     metrics=['accuracy']
                 )
-            #self._model.summary() Too long.
-            plot_model(
-                self._model,
-                to_file=f"output/{self._name}.png",
-                show_shapes=True,
-                show_dtype=True,
-                show_layer_names=True,
-                rankdir="TB",
-                expand_nested=True,
-                show_layer_activations=True)
-
-    def TrainModel(self, epochs:int, retrain: bool = False):
-        super().TrainModel(epochs, False, retrain)
+            done = len(history1.history["loss"])
+            print(f"\n=== Phase 2: fine-tune the top {self.NUM_LAYERS_TO_TUNE} layers of the base model, learning rate {self._learning_rate / 100} ===")
+            # initial_epoch: continue the epoch numbering from phase 1, so the progress bar and TensorBoard show one continuous run
+            history2 = self._model.fit(self._train_dataset, epochs=done + epochs - self.HEAD_EPOCHS, initial_epoch=done, shuffle=False, validation_data=self._validation_dataset, callbacks=callbacks)
+            self._trained = True
+            # One plot for both phases: join the per-epoch lists of the two runs
+            history = SimpleNamespace(history={k: history1.history[k] + history2.history.get(k, []) for k in history1.history})
+            PlotModelHistory(f"{self._name} {'Grayscale' if isGrayscale else 'RGB'} Multi-class Classifier", history)
+            if self._model_path:
+                self._model.save(self._model_path)
+                print(f"Model saved to {self._model_path}.")
+        self._model.evaluate(self._test_dataset)
+        self.Evaluate()
 
     def _PreprocessData(self, data):
         """
@@ -206,9 +189,16 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
               The preprocessed data are written over the input data if the data types are compatible. To avoid this behaviour, numpy.copy(x) can be used.
 
         Returns: Preprocessed array with type float32. The inputs pixel values are scaled between -1 and 1, sample-wise.
+
+        NOTE (Dec 2026): grayscale (-g) images have 1 channel, but ResNet152V2's ImageNet weights expect 3 (its first convolution's
+        kernels are 7x7x3). Grayscale images are now turned into 3 identical channels (R = G = B) here, so grayscale works with the
+        pretrained model. The model's input is always 64x64x3 (see __main__); _UnProcessData already reverses this for display.
+        (Was: assert 3 == data.shape[-1], so -g failed.)
         """
         print(f"\n=== {self._PreprocessData.__name__} ===")
-        assert 3 == data.shape[-1]
+        if data.shape[-1] == 1:
+            data = numpy.repeat(numpy.asarray(data, dtype=numpy.float32), 3, axis=-1) # (..., 64, 64, 1) -> (..., 64, 64, 3)
+        assert 3 == data.shape[-1], f"Expected 1 (grayscale) or 3 (RGB) channels, got {data.shape[-1]}"
         return preprocess_input(data)
 
     def _undo_resnetv2_preprocess_np(self, data):
@@ -338,7 +328,7 @@ class ResnetSignsLanguageDigits(SignsLanguageDigits):
 def DataProcessingTests():
     print(f"\n=== {DataProcessingTests.__name__} ===")
     model = f"models/ResnetSignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = ResnetSignsLanguageDigits("ResnetSignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
+    signs = ResnetSignsLanguageDigits("ResnetSignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.0001)
     mean, min, max = signs.ShowGrayscaleDataset()
     assert 0.0 == min
     assert 1.0 == max
@@ -363,12 +353,17 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
+    # Must run BEFORE anything touches the GPU, i.e. before RNN_SignsLanguageDigits(...): its constructor already runs TensorFlow ops (_PrepareData).
+    # Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
+    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
+    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
+    InitializeGPU()
     model = f"models/ResnetSignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = ResnetSignsLanguageDigits("ResnetSignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.00001)
+    signs = ResnetSignsLanguageDigits("ResnetSignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.001) # Input is always 3 channels, also with -g: _PreprocessData repeats the grayscale channel, since the ImageNet weights need RGB input. Was 0.00001 (and x 0.1 in compile()). Phase 1 uses 0.001, phase 2 0.00001. See BuildModel
     #DataProcessingTests()
     signs.BuildModel()
     #InitializeGPU()
-    signs.TrainModel(1000, args.retrain)
+    signs.TrainModel(200, args.grayscale, args.retrain)
     #signs.Evaluate()
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)

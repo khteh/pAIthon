@@ -369,7 +369,7 @@ if __name__ == "__main__":
     signs = SignsLanguageDigits("SignsLanguageDigits", args.grayscale, model , (64, 64, 1 if args.grayscale else 3), 32, 0.001) # learning rate was 0.0001: too slow, still improving after 200 epochs
     signs.BuildModel()
     #InitializeGPU()
-    signs.TrainModel(100, args.grayscale, args.retrain) # Converges in ~30-60 epochs; the circuit breaker stops earlier if validation accuracy stops improving
+    signs.TrainModel(200, args.grayscale, args.retrain) # Converges in ~30-60 epochs; the circuit breaker stops earlier if validation accuracy stops improving
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
     signs.PredictSign("images/my_handsign2.jpg", 3, args.grayscale)
