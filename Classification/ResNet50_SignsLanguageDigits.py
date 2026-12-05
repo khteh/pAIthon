@@ -16,12 +16,6 @@ class ResNet50_SignsLanguageDigits(SignsLanguageDigits):
     # Set to False by the -n / --check-numerics option. Keras compiles training with XLA on GPU (jit_compile="auto"), and XLA fuses
     # operations together, so the NaN/inf checks of tf.debugging.enable_check_numerics() could not point at the individual operation.
     _jit_compile = "auto"
-    def __init__(self, name:str, grayscale:bool, path, input_shape, batch_size:int, learning_rate:float):
-        super().__init__(name, grayscale, path, input_shape, batch_size, learning_rate)
-        # Early stopping watches validation LOSS here, not validation accuracy as in the other two models. With ~345 validation images,
-        # accuracy moves in steps of ~0.3% and jumps around; loss changes smoothly and shows slow progress that accuracy hides.
-        # With "val_accuracy", an RGB run stopped at epoch 47 while training accuracy and validation loss were still improving.
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
     """
     https://github.com/fchollet/deep-learning-models/blob/master/resnet50.py
     Very deep "plain" networks don't work in practice because vanishing gradients make them hard to train.

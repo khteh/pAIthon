@@ -8,8 +8,9 @@ from tensorflow.keras.layers import Dense, Conv2D, MaxPooling2D, Flatten, Dropou
 from tensorflow.keras.losses import CategoricalCrossentropy
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.utils import plot_model
+from tensorflow.keras.callbacks import TerminateOnNaN
 from utils.DataAugmentation import AugmentData
-from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
+from utils.TrainingUtils import CreateLearningRateScheduleCallback, CreateTensorBoardCallback, CreateCircuitBreakerCallback
 from utils.TrainingMetricsPlot import PlotModelHistory
 """
 https://cs50.harvard.edu/ai/projects/5/traffic/
@@ -62,9 +63,9 @@ def main(data_dir, model_path, retrain:bool = False):
     # So, for example, if there are 200000 examples in our data set, there will be 6250 batches. The notation on the 2nd line 6250/6250 [==== is describing which batch has been executed.
     # Or, epochs = how many steps of a learning algorithm like gradient descent to run
     if new_model or retrain:
-        circuit_breaker = CreateCircuitBreakerCallback("val_accuracy", "max", 10) # If 10 doesn't make sense, don't use it.
+        circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10) # If 10 doesn't make sense, don't use it.
         tensorboard = CreateTensorBoardCallback("TrafficLightClassification") # Create a new folder with current timestamp
-        history = model.fit(train_dataset, epochs=EPOCHS, shuffle=False, validation_data=validation_dataset, validation_freq=1, callbacks=[tensorboard, circuit_breaker]) # shuffle=False: the training dataset is already shuffled. fit() defaults to shuffle=True, which Keras ignores for a tf.data.Dataset but warns about
+        history = model.fit(train_dataset, epochs=EPOCHS, shuffle=False, validation_data=validation_dataset, validation_freq=1, callbacks=[tensorboard, circuit_breaker, CreateLearningRateScheduleCallback(), TerminateOnNaN()]) # shuffle=False: the training dataset is already shuffled. fit() defaults to shuffle=True, which Keras ignores for a tf.data.Dataset but warns about
         PlotModelHistory("Traffic Lights Classification", history)
         # Save model to file
         #filename = sys.argv[2]
