@@ -14,25 +14,38 @@ from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
 class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
     """
-    Tree based models by predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset (https://wwwn.cdc.gov/nchs/nhanes/nhefs/default.aspx/)
-    https://wwwn.cdc.gov/nchs/nhanes/nhanes1/
-    In NHANES I, a Poverty index of 999 means "unknown". The model has been treating it as a real, very high income.
-
-    What the codebook says: NHANES I's data files are documented in scanned PDFs on the CDC site, one for each data tape. In the Medical History Questionnaire tape (number 4081), Poverty index is stored in tape positions 150–152 with an implied decimal (X.XX), so 250 means 2.50 times the poverty line. The codes are:
-
-    1. 001-997: "As Given" (the stated index value) 
-    2. 998: "Index computed 998 or greater" 
-    3. 999: "Unknown" 
-
-    The codebook's own counts add up: 15,139 for 001-997, 25 for 998, 613 for 999, and 3,059 blank.
+    Tree based models by predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset.
+    NOTE (Dec 2026): the data is now continuous NHANES 1999-2008 with the NCHS 2019 public-use linked mortality files, built by
+    data/NHANES/BuildNHANESDataset.py into data/NHANES/NHANES_continuous_X.csv / _y.csv. It replaces the NHANES I (1971-75) subset
+    (data/NHANESI_subset_X.csv / _y.csv, still in git history): ~2.5x as many usable rows, a modern population. It has no Sedimentation rate,
+    Serum Magnesium, TIBC or TS columns. Only cycles examined by 2008 are used: everyone in them has at least 11 years of follow-up,
+    so the 10-year filter in _PrepareData never drops survivors (see BuildNHANESDataset.py).
+    https://wwwn.cdc.gov/nchs/nhanes/
 
     How to read the SHAP Poverty-Age dependence plot:
 
-    x-axis, Poverty index: household income compared with the poverty line, × 100. So 100 = income exactly at the poverty line, 200 = twice it, 600 = six times it. Further right means richer.
+    x-axis, Poverty index: household income compared with the poverty line, × 100. So 100 = income exactly at the poverty line, 200 = twice it. NHANES caps it at 500 (5 times or more). Further right means richer.
     y-axis, SHAP value: how much the patient's Poverty index changed their predicted probability of dying within 10 years. 
             +0.05 means it pushed the prediction up by 5 percentage points; 
             −0.02 means it pulled it down by 2 points. 
-            0 means no effect either way.    
+            0 means no effect either way.
+
+    How SHAP explains one prediction: the random forest gives each patient a predicted probability of dying within 10 years. SHAP splits that prediction into a starting point plus one contribution per feature:
+
+    predicted probability = average prediction  +  SHAP(Age)  +  SHAP(Gender)  +  SHAP(Poverty index)  + …
+    
+    The average prediction is the base value. It's what the model predicts on average across the patients it was trained on: about 13% with your new data, close to the share of people who died within 10 years.
+    Each SHAP value is how many percentage points that feature pushed this patient's prediction up (+) or down (−) from that average.
+
+    For example, take a 70-year-old man whose predicted risk is 35%:
+
+                                    Probability
+    Average prediction (base value)	0.13
+    Age = 70	                    +0.15
+    Gender = male	                +0.03
+    Poverty index = 120	            +0.02
+    All other features together	    +0.02
+    His prediction	                0.35
     """
     _threshold:float = None
     _imputer_iterations: int = None
@@ -45,7 +58,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         self._imputer_iterations = imputer_iterations
         self._threshold = threshold
         self._positive_class = f"death within {threshold:g} years" # Label 1 (True): y = time < threshold, see _PrepareData
-        # NHANES codes Sex as 1 = male, 2 = female (the dataset has 3,901 of 1 and 6,031 of 2: NHANES I oversampled women).
+        # NHANES codes Sex (RIAGENDR) as 1 = male, 2 = female.
         self._category_labels = {"Sex": {1.0: "Male", 2.0: "Female"}}
         # In dependence plot titles, legends and file names: "Age vs Gender", ..._Age_Gender.png. The data column stays "Sex".
         self._plot_feature_names = {"Sex": "Gender"}
@@ -184,18 +197,28 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
     def _PrepareData(self):
         """
         NHANES | epidemiology dataset. This dataset contains various features of hospital patients as well as their outcomes, i.e. whether or not they died within 10 years (self._threshold).
+        The cut-off depends on when the death follow-up ends, not on today's date.
+
+        The public death records only follow participants up to 31 December 2019. For each participant, all the data says is whether they had died by then, and if so when. Nothing after 2019 is recorded, even though it's now 2026.
+
+        Examined in	Follow-up known	Can the model tell if they died within 10 years?
+        1999–2008	11–20 years	Yes, for everyone
+        2009–2010	9–11 years	Only for some
+        2015–2016	3–5 years	Only for those who died by 2019. A survivor might still have died in 2020–2026, and the data can't say
+
+        For a 2015 participant still alive at the end of 2019, the model sees "alive after 4 years", which doesn't answer "did they die within 10 years?". That's why _PrepareData drops them, and it's why including those cycles would keep only their deaths. That was the distortion in the 2009–2010 numbers: half the rows dropped and the death share doubled.
+
+        The cut-off moves only when longer follow-up becomes public. CDC already has follow-up to the end of 2022, but only in the restricted version for approved researchers. If a public version is released, cycles examined up to about 2012 would qualify. The script would then need the new death-record file names, and you'd add 2009 and 2011 to --cycles.        
         """
         print(f"\n=== {self._PrepareData.__name__} ===")
-        X = pd.read_csv("data/NHANESI_subset_X.csv") # (9932, 19)
-        y = pd.read_csv("data/NHANESI_subset_y.csv")["y"]
-        # NOTE (Dec 2026): Poverty index 999 is the NHANES I code for "unknown" (codebook: 001-997 as given, 998 = "998 or greater", 999 = unknown;
-        # see the class docstring). It was used as a real value, i.e. as an income of 9.99x the poverty line, although these 390 patients
-        # have a 21% 10-year death rate, like the 100-200 (near-poverty) group, not the 600-998 group's 16%.
-        # Mark it missing here, before the train/validation/test split, so the IterativeImputer in this method estimates these incomes from the other features.
-        # 998 stays: it's a genuine top code for very high incomes.
-        unknown_poverty = X["Poverty index"] == 999
-        print(f"Poverty index 999 (unknown) -> missing: {unknown_poverty.sum()} patients")
-        X.loc[unknown_poverty, "Poverty index"] = numpy.nan
+        # Continuous NHANES 1999-2008, built by data/NHANES/BuildNHANESDataset.py (see the class docstring). Same layout as the old NHANES I files:
+        # an unnamed index column, then the features; y: years from the exam, positive = died at that time, negative = alive at that time.
+        # Unknown incomes are already empty (NaN), so the NHANES I "Poverty index 999 = unknown" fix is no longer needed: the imputer below fills them in.
+        X = pd.read_csv("data/NHANES/NHANES_continuous_X.csv")
+        y = pd.read_csv("data/NHANES/NHANES_continuous_y.csv")["y"]
+        # Same rows, same order as X and y: the survey cycle of each participant, among other details (written by BuildNHANESDataset.py)
+        meta = pd.read_csv("data/NHANES/NHANES_continuous_meta.csv")
+        assert len(meta) == len(X) == len(y), f"NHANES_continuous_meta.csv ({len(meta)} rows) doesn't match X ({len(X)}) / y ({len(y)}): rebuild the dataset with BuildNHANESDataset.py"
         print(f"X: {X.shape}, Y: {y.shape}")
         print(f"X columns: {X.columns}")
         df = X.drop([X.columns[0]], axis=1)
@@ -204,6 +227,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         df.loc[df.time < 0, 'death'] = 0
         df.loc[:, 'time'] = numpy.abs(df.time)
         mask = (df.time > self._threshold) | (df.death == 1)
+        self._PrintCycles(meta["Cycle"], df.time, df.death, mask)
         df = df[mask]
         X = df.drop(['time', 'death'], axis='columns')
         y = df.time < self._threshold
@@ -229,6 +253,25 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         self._X_train = pd.DataFrame(self._imputer.transform(self._X_train), columns=self._X_train.columns, index=self._X_train.index)
         self._X_val = pd.DataFrame(self._imputer.transform(self._X_val), columns=self._X_val.columns, index=self._X_val.index)
         self._X_test = pd.DataFrame(self._imputer.transform(self._X_test), columns=self._X_test.columns, index=self._X_test.index)
+
+    def _PrintCycles(self, cycles, time, death, kept):
+        """
+        Which NHANES survey cycles the data comes from, and what the threshold-year filter in _PrepareData does to each:
+        participants, rows kept (died, or followed up for more than the threshold), deaths within the threshold among them, and the
+        longest follow-up. A cycle that loses many rows, or whose death share is much higher than the others', lacks full follow-up:
+        its survivors are dropped but its deaths are kept, which biases the labels (see BuildNHANESDataset.py).
+        """
+        died = kept & (death == 1) & (time < self._threshold)
+        summary = pd.DataFrame({
+            "participants": cycles.value_counts(),
+            "kept": cycles[kept].value_counts(),
+            f"died within {self._threshold:g} years": cycles[died].value_counts(),
+            "longest follow-up (years)": time.groupby(cycles).max().round(1),
+        }).fillna(0).sort_index()
+        summary = summary.astype({c: int for c in summary.columns if c != "longest follow-up (years)"})
+        summary[f"death share of kept"] = (summary[f"died within {self._threshold:g} years"] / summary["kept"].where(summary["kept"] > 0)).map("{:.1%}".format)
+        summary.loc["all cycles"] = [len(cycles), int(kept.sum()), int(died.sum()), round(time.max(), 1), f"{died.sum() / max(kept.sum(), 1):.1%}"]
+        print(f"NHANES cycles used ({len(summary) - 1}):\n{summary.to_string()}")
 
     def _bad_subset(self, model, X, Y):
         # define mask to select large subset with poor performance
