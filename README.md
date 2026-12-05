@@ -44,7 +44,9 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   - Model explaination of contributing factors to 10-year risk of death:
     - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
     - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-      ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
+
+  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
+
 - Summary Plot:
   ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
 - Dependence Plot:
@@ -72,7 +74,9 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   - Model explaination of contributing factors to heart disease:
     - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
     - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-      ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
+
+  ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
+
 - Summary Plot:
   ![Heart Disease Random Forest summary plot](images/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
 - Dependence Plot (Age vs Gender):
