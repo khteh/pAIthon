@@ -1,0 +1,2 @@
+# Downloaded NHANES .xpt and NCHS mortality .dat files: re-created by BuildNHANESDataset.py, so keep them out of git
+raw/

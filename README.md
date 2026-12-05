@@ -136,6 +136,16 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
   - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
 
+- NHANES cycles used (5):
+  |Cycle |participants| kept| died within 10 years| longest follow-up (years)| death share of kept|
+  |:-----:|:-----:|:-----:|:-----:|:-----:|:-----:|
+  |1999-2000| 3757| 3757| 513| 20.8| 13.7%|
+  |2001-2002| 4154| 4154| 493| 19.1| 11.9%|
+  |2003-2004| 3890| 3890| 490| 17.1| 12.6%|
+  |2005-2006| 3941| 3941| 428| 15.0| 10.9%|
+  |2007-2008| 5256| 5256| 846| 13.2| 16.1%|
+  |all cycles| 20998| 20998| 2770| 20.8| 13.2%|
+
 ### Random Forest
 
 - Force Plot:
