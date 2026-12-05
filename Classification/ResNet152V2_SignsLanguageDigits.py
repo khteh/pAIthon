@@ -33,7 +33,10 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
         self._image_size = image_size
         self._head_epochs = head_epochs
         self._num_layers_to_tune = num_layers_to_tune
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10);
+        # Early stopping watches validation LOSS here, not validation accuracy as in the other two models. With ~345 validation images,
+        # accuracy moves in steps of ~0.3% and jumps around; loss changes smoothly and shows slow progress that accuracy hides.
+        # With "val_accuracy", an RGB run stopped at epoch 47 while training accuracy and validation loss were still improving.
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
     def BuildModel(self):
         """
         The details of this ResNet-50 model are:
@@ -72,10 +75,10 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
         NOTE (Dec 2026): accuracy was only ~75%. Changes, all part of the standard Keras transfer-learning recipe
         (https://keras.io/guides/transfer_learning/):
         1. Learning rate: main passed 0.00001 and compile() multiplied it by 0.1, so Adam trained at 0.000001. The new Dense output layer starts
-           from random weights and barely moved in 100 epochs. Now 0.001 for the new layers, then 0.00001 for fine-tuning (TrainModel).
+           from random weights and barely moved in 100 epochs. Now 0.001 for the new layers, then 0.0001 (learning_rate / 10) for fine-tuning (TrainModel).
         2. Two training phases (TrainModel) instead of one:
            Phase 1: the whole pretrained ResNet152V2 is frozen; only the new layers on top are trained, with a normal learning rate.
-           Phase 2: unfreeze the top NUM_LAYERS_TO_TUNE layers and continue with a 100x smaller learning rate.
+           Phase 2: unfreeze the top num_layers_to_tune layers (constructor argument, 20) and continue with a 10x smaller learning rate.
            Previously the top 30 layers were trainable from the start, while the new output layer was still random. Its large, random
            gradients flow back into those pretrained layers and damage the ImageNet features before the output layer has learned anything.
         3. BatchNormalization stays in inference mode: the base model is called with training=False, and its BatchNormalization layers are
@@ -84,17 +87,20 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
         """
         if not self._model:
             inputs = Input(shape=self._input_shape)
-            # NOTE (Dec 2026): two additions, after test accuracy of 0.9020 (RGB) / 0.8816 (grayscale), behind the small CNN's 0.9755 / 0.9898:
+            # NOTE (Dec 2026): two additions, after test accuracy of 0.9020 (RGB) / 0.8816 (grayscale), behind the small CNN's 0.9755 / 0.9898.
+            # With both at 128x128: 0.9224 / 0.9592. Then at 224x224, with phase 2 at learning_rate / 10 and early stopping on val_loss: 0.9959 / 0.9918.
             # 1. Data augmentation, the same settings as the small CNN (SignsLanguageDigits) and ResNet-50 (Resnet50_SignsLanguageDigits).
-            #    On ResNet-50 it raised grayscale test accuracy from 0.8898 to 0.9857. Phase 2 learns ~14M parameters from ~2,300 images, so it can overfit too.
+            #    On ResNet-50 it raised grayscale test accuracy from 0.8898 to 0.9857. Even phase 1 overfitted without it: each image reaches the output
+            #    layer as 2,048 numbers, more than the ~1,600 training images, so a single Dense layer could fit the training set almost perfectly.
             #    Active only during fit(); they do nothing during evaluate() and predict(). Applied at 64x64, before resizing: cheaper.
             x = RandomRotation(0.08)(inputs) # up to +/- 0.08 * 360 = ~29 degrees
             x = RandomTranslation(0.1, 0.1)(x) # up to 10% of height / width
             x = RandomZoom(0.1)(x)
-            # 2. Upscale the 64x64 images to IMAGE_SIZE before the pretrained network. ResNet152V2 shrinks its input 32x, so 64x64 ended as a
-            #    2x2 grid of features; at 128x128 it's 4x4. The ImageNet features were learned on 224x224 photos, where hands and fingers span
-            #    many more pixels. Upscaling adds no new detail, but it lets the pretrained filters see shapes at a scale closer to what they learned.
-            #    Costs about (IMAGE_SIZE / 64)^2 = 4x the GPU memory and time per step. If that runs out of GPU memory, lower the batch size to 16.
+            # 2. Upscale the 64x64 images to image_size (constructor argument, 224) before the pretrained network. ResNet152V2 shrinks its input 32x,
+            #    so 64x64 ended as a 2x2 grid of features; at 128x128 it's 4x4, at 224x224 7x7. The ImageNet features were learned on 224x224 photos,
+            #    where hands and fingers span many more pixels. Upscaling adds no new detail, but it lets the pretrained filters see shapes at the scale
+            #    they learned. Costs about (image_size / 64)^2 the GPU memory and time per step: ~4x at 128, ~12x at 224. If that runs out of
+            #    GPU memory, lower the batch size to 16.
             #    The model's input stays 64x64, so the data pipeline, Evaluate() and PredictSign() are unchanged.
             x = Resizing(self._image_size, self._image_size)(x) # bilinear interpolation
             base_model = ResNet152V2(input_shape = (self._image_size, self._image_size, 3), include_top=False)
@@ -115,7 +121,7 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
             self._model.name = self._name
             self._model.compile(
                     loss=CategoricalCrossentropy(from_logits=False), # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
-                    optimizer=Adam(learning_rate=self._learning_rate), # Phase 1: only the new layers train, so a normal learning rate (0.001) is safe
+                    optimizer=Adam(learning_rate=self._learning_rate), # Phase 1: only the new layers train, so a normal learning rate (0.001) is safe. Phase 2 recompiles with learning_rate / 10 (TrainModel)
                     metrics=['accuracy']
                 )
         self._model.summary()
@@ -131,40 +137,40 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
 
     def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         """
-        The standard Keras transfer-learning recipe:
-        Phase 1 (up to 10 epochs): the whole pretrained ResNet152V2 is frozen and only your new layers on top train, at learning rate 0.001. 
-                Before, the top 30 pretrained layers were trainable from the first step. The random output layer then sent large, meaningless updates back into them and damaged the ImageNet features before it had learned anything.
-                This phase trains new layers that start from random weights. They have a long way to go to become useful, so they need big steps, hence 0.001.
-        Phase 2 (the remaining epochs): the top 30 layers of the base model are unfrozen and training continues at 0.00001. That's 100 times smaller, so the pretrained features get adjusted rather than overwritten. 
-                Epoch numbers carry on from phase 1, and one plot covers both phases. This phase adjusts layers that are already good. The top layers of ResNet152V2 learned their features from about 1.2 million ImageNet images. 
-                You want to nudge them towards hand signs, not replace them.
-        BatchNormalization keeps its ImageNet statistics: the base model runs with training=False, and its BatchNormalization layers are never unfrozen. 
-        That's why 22 of the top 30 layers train in phase 2 rather than all 30: the other 8 are BatchNormalization layers. Otherwise they'd re-learn their statistics from your small batches of 32, which throws the pretrained layers off.        
+        Two-phase transfer learning, the standard Keras recipe (https://keras.io/guides/transfer_learning/). See also the NOTEs in BuildModel.
 
-        Two-phase transfer learning (see the NOTE in BuildModel):
-        Phase 1: up to HEAD_EPOCHS epochs with the base model frozen: trains only the new layers, at self._learning_rate.
-        Phase 2: unfreezes the top NUM_LAYERS_TO_TUNE layers of the base model, except BatchNormalization, and fine-tunes at self._learning_rate / 100
-                 for the remaining epochs. A small learning rate adjusts the pretrained features instead of overwriting them.
-        Early stopping (the circuit breaker) applies to each phase separately.
+        Phase 1 (up to head_epochs = 10 epochs): the whole pretrained ResNet152V2 is frozen and only the new layers on top train, at learning_rate (0.001).
+                These layers start from random weights and have a long way to go, so they need big steps.
+                Originally, the top 30 pretrained layers were trainable from the first step. The random output layer then sent large, meaningless
+                updates back into them and damaged the ImageNet features before it had learned anything.
+        Phase 2 (the remaining epochs): the top num_layers_to_tune = 20 layers of the base model are unfrozen, except BatchNormalization, and training
+                continues at learning_rate / 10 (0.0001). The top layers of ResNet152V2 learned their features from ~1.2 million ImageNet images:
+                the smaller steps nudge them towards hand signs instead of replacing them.
+                Of those 20 layers, only 5 are convolutions with weights to train: 5 are BatchNormalization (kept frozen), the rest are activations,
+                padding, pooling and additions, which have no weights.
+                Epoch numbers carry on from phase 1, and one plot covers both phases.
+        BatchNormalization keeps its ImageNet statistics: the base model runs with training=False, and its BatchNormalization layers are never unfrozen.
+                Otherwise they'd re-learn their statistics from our small batches of 32, which throws the pretrained layers off.
+        Early stopping (the circuit breaker, on val_loss) applies to each phase separately.
 
-        Why the step size matters so much with Adam: Adam scales each update so that each weight moves by roughly the learning rate per step, however big or small the gradient is. So the learning rate sets how far each pretrained weight can drift:
+        Why the phase 2 step size matters with Adam: Adam scales each update so that each weight moves by roughly the learning rate per step,
+        however big or small the gradient is. So the learning rate sets how far each pretrained weight can drift:
 
         Learning rate	Max drift per weight per epoch (72 steps)
         0.001	        ~0.07
+        0.0001	        ~0.007
         0.00001	        ~0.0007
 
-        Convolution weights in a trained network are typically only a few hundredths in size. At 0.001, the pretrained weights could be pushed as far as their own size in a single epoch. 
-        In effect, they'd be retrained from your ~2,300 images, which loses what ImageNet taught them and overfits. At 0.00001 they move about 1% of that per epoch: enough to adapt, not enough to forget.
+        Convolution weights in a trained network are typically only a few hundredths in size. At 0.001, the pretrained weights could be pushed as far
+        as their own size in a single epoch: in effect retrained from ~2,300 images, losing what ImageNet taught them.
+        Phase 2 first used 0.00001 (learning_rate / 100), the value the Keras transfer-learning guide uses. The learning curves showed phase 2
+        working but climbing slowly, so it was raised to 0.0001 (learning_rate / 10). Together with 224x224 input and early stopping on val_loss,
+        test accuracy went from 0.9224 (RGB) / 0.9592 (grayscale) to 0.9959 / 0.9918.
 
-        Where the number comes from: 0.00001 is the value the Keras transfer-learning guide uses for this step. It's a starting point, not a rule. You can tell from the phase 2 curves whether it's right:
-
-        1. Validation accuracy barely changes in phase 2: the steps are too small. Try / 10, which gives 0.0001.
-        2. Validation accuracy drops, or training accuracy shoots up while validation falls: it's too large, or fine-tuning is overfitting. 
-           Go smaller, or unfreeze fewer layers (NUM_LAYERS_TO_TUNE).        
-
-        If accuracy is still disappointing: your images are 64×64, so by the end of ResNet152V2 each image is down to a 2×2 grid of features. 
-        ImageNet models are trained on 224×224 images. Adding a Resizing(128, 128) layer at the start of the model would probably help more than anything else, but it needs about four times the GPU memory and time. 
-        The small CNN in SignsLanguageDigits already gets 98%, so this pretrained model has to beat a high bar.        
+        How to tell from the phase 2 curves whether the learning rate is right:
+        1. Validation accuracy barely changes in phase 2: the steps are too small. Raise it.
+        2. Validation accuracy drops, or training accuracy shoots up while validation falls: it's too large, or fine-tuning is overfitting.
+           Go smaller, or unfreeze fewer layers (num_layers_to_tune).
         """
         if not self._trained or retrain:
             callbacks = [CreateTensorBoardCallback(self._name), self._circuit_breaker]
@@ -348,7 +354,7 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
 def DataProcessingTests():
     print(f"\n=== {DataProcessingTests.__name__} ===")
     model = f"models/ResNet152V2SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = ResNet152V2SignsLanguageDigits("ResNet152V2SignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.0001)
+    signs = ResNet152V2SignsLanguageDigits("ResNet152V2SignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.001, 224, 10, 20) # Same arguments as __main__. (Was missing the last three: TypeError)
     mean, min, max = signs.ShowGrayscaleDataset()
     assert 0.0 == min
     assert 1.0 == max
@@ -373,13 +379,16 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-    # Must run BEFORE anything touches the GPU, i.e. before RNN_SignsLanguageDigits(...): its constructor already runs TensorFlow ops (_PrepareData).
+    # Must run BEFORE anything touches the GPU, i.e. before ResNet152V2SignsLanguageDigits(...): its constructor already runs TensorFlow ops (_PrepareData).
     # Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
     # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
     # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
     InitializeGPU()
     model = f"models/ResNet152V2SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
-    signs = ResNet152V2SignsLanguageDigits("ResNet152V2SignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.001, 224, 10, 20) # Input is always 3 channels, also with -g: _PreprocessData repeats the grayscale channel, since the ImageNet weights need RGB input. Was 0.00001 (and x 0.1 in compile()). Phase 1 uses 0.001, phase 2 0.00001. See BuildModel
+    signs = ResNet152V2SignsLanguageDigits("ResNet152V2SignsLanguageDigits", args.grayscale, model, (64, 64, 3), 32, 0.001, 224, 10, 20)
+    # Arguments: input (64, 64, 3): always 3 channels, also with -g: _PreprocessData repeats the grayscale channel, since the ImageNet weights need RGB input.
+    #            batch size 32; learning_rate 0.001 for phase 1, / 10 = 0.0001 for phase 2 (originally 0.00001 x 0.1 in compile(): far too small);
+    #            image_size 224 (upscaled from 64, see BuildModel); head_epochs 10 (phase 1); num_layers_to_tune 20 (phase 2). See TrainModel
     #DataProcessingTests()
     signs.BuildModel()
     #InitializeGPU()
