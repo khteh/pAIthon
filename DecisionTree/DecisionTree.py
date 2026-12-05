@@ -180,6 +180,8 @@ class DecisionTree(ABC):
         raw_margin = self._xgb.get_booster().predict(dmatrix, output_margin=True) # shape (92,) — one log-odds scalar per sample
         print(f"raw_margin: {raw_margin.shape} {raw_margin}")
         print(f"dmatrix: ({dmatrix.num_row()}, {dmatrix.num_col()})") # (1, 20) calculate the SHAP values for that single highest-risk patient X
+        # https://github.com/shap/shap/issues/4414
+        # https://github.com/shap/shap/issues/4495
         print(f"before shap_values(): {self._shap.expected_value}")
         shap_values = self._shap.shap_values(dmatrix) # This also works
         print(f"after shap_values() : {self._shap.expected_value}")
