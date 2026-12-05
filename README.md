@@ -23,6 +23,45 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 - Note: results vary by about ±2–3 points between runs, so smaller differences aren't meaningful.
 
+## NHANES | Epidemiology Risk Analysis
+
+- Predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset.
+- Model: Random Forest
+- Features: `'Age', 'Diastolic BP', 'Poverty index', 'Race', 'Red blood cells', 'Sedimentation rate', 'Serum Albumin', 'Serum Cholesterol', 'Serum Iron', 'Serum Magnesium', 'Serum Protein', 'Sex', S'ystolic BP', 'TIBC', 'TS', 'White blood cells', 'BMI', 'Pulse pressure'`
+- Model explaination of contributing factors to 10-year risk of death:
+  - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
+  - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
+
+- NHANES cycles used (5):
+  |Cycle |participants| kept| died within 10 years| longest follow-up (years)| death share of kept|
+  |:-----:|:-----:|:-----:|:-----:|:-----:|:-----:|
+  |1999-2000| 3757| 3757| 513| 20.8| 13.7%|
+  |2001-2002| 4154| 4154| 493| 19.1| 11.9%|
+  |2003-2004| 3890| 3890| 490| 17.1| 12.6%|
+  |2005-2006| 3941| 3941| 428| 15.0| 10.9%|
+  |2007-2008| 5256| 5256| 846| 13.2| 16.1%|
+  |all cycles| 20998| 20998| 2770| 20.8| 13.2%|
+
+### Random Forest
+
+- Force Plot:
+  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
+- Summary Plot:
+  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+- Dependence Plot:
+  ![NHANES / epidemiology Random Forest age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Random Forest risk age-gender dependence plot")
+  ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
+- Interaction Plot:
+  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+
+### XG Boost
+
+- Dependence Plot:
+  ![NHANES / epidemiology risk age-sex dependence plot](images/NHANESEpidemiologyDeathFactors_age_sex.png?raw=true "NHANES / epidemiology risk age-sex dependence plot")
+
+- Summary Plot:
+  ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
+
 ## Machine Translation
 
 - Bidirection LSTM
@@ -126,45 +165,6 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   ![Heart Disease force plot](images/XGBoostHeartDisease_force_plot.png?raw=true "Heart Disease force plot")
 - Summary Plot:
   ![Heart Disease summary plot](images/XGBoostHeartDisease_summary_plot.png?raw=true "Heart Disease summary plot")
-
-## NHANES | Epidemiology Risk Analysis
-
-- Predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset.
-- Model: Random Forest
-- Features: `'Age', 'Diastolic BP', 'Poverty index', 'Race', 'Red blood cells', 'Sedimentation rate', 'Serum Albumin', 'Serum Cholesterol', 'Serum Iron', 'Serum Magnesium', 'Serum Protein', 'Sex', S'ystolic BP', 'TIBC', 'TS', 'White blood cells', 'BMI', 'Pulse pressure'`
-- Model explaination of contributing factors to 10-year risk of death:
-  - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
-  - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-
-- NHANES cycles used (5):
-  |Cycle |participants| kept| died within 10 years| longest follow-up (years)| death share of kept|
-  |:-----:|:-----:|:-----:|:-----:|:-----:|:-----:|
-  |1999-2000| 3757| 3757| 513| 20.8| 13.7%|
-  |2001-2002| 4154| 4154| 493| 19.1| 11.9%|
-  |2003-2004| 3890| 3890| 490| 17.1| 12.6%|
-  |2005-2006| 3941| 3941| 428| 15.0| 10.9%|
-  |2007-2008| 5256| 5256| 846| 13.2| 16.1%|
-  |all cycles| 20998| 20998| 2770| 20.8| 13.2%|
-
-### Random Forest
-
-- Force Plot:
-  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
-- Summary Plot:
-  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
-- Dependence Plot:
-  ![NHANES / epidemiology Random Forest age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Random Forest risk age-gender dependence plot")
-  ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
-- Interaction Plot:
-  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
-
-### XG Boost
-
-- Dependence Plot:
-  ![NHANES / epidemiology risk age-sex dependence plot](images/NHANESEpidemiologyDeathFactors_age_sex.png?raw=true "NHANES / epidemiology risk age-sex dependence plot")
-
-- Summary Plot:
-  ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
 
 ## GradCAM (Gradient-weighted Class Activation Mapping)
 
