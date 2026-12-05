@@ -8,10 +8,11 @@ from tensorflow.keras.models import Sequential, load_model
 from tensorflow.keras.layers import Input, Conv2D, ReLU, MaxPool2D, Dropout, Flatten, Dense, BatchNormalization, Normalization, GlobalAveragePooling2D
 from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom
 from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.callbacks import TerminateOnNaN
 from tensorflow.keras.regularizers import l2
 from utils.DataAugmentation import AugmentData
 from utils.TrainingMetricsPlot import PlotModelHistory
-from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
+from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback
 from utils.GPU import InitializeGPU
 from utils.TermColour import bcolors
 from numpy.random import Generator, PCG64DXSM
@@ -48,7 +49,12 @@ class SignsLanguageDigits():
         self._batch_size = batch_size
         self._model_path = path
         self._PrepareData()
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_accuracy", "max", 15) # Was 10. With data augmentation, validation accuracy is noisier from epoch to epoch; 15 avoids stopping on a temporary dip. (Best epoch was ~53 in testing)
+        # Early stopping watches validation LOSS, for this model and the two ResNet subclasses, which inherit it. With ~490 validation images,
+        # accuracy moves in steps of ~0.2% and jumps around; loss changes smoothly and shows slow progress that accuracy hides.
+        # With "val_accuracy", a ResNet152V2 RGB run stopped at epoch 47 while training accuracy and validation loss were still improving.
+        # Patience 10 leaves the learning-rate schedule (TrainModel) room to act: it reduces after 5 epochs without an improvement of more
+        # than 1e-4, while early stopping counts any improvement, so the learning rate can be halved several times before training stops.
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._model = load_model(self._model_path)
@@ -123,7 +129,12 @@ class SignsLanguageDigits():
     def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         if not self._trained or retrain:
             tensorboard = CreateTensorBoardCallback(self._name) # Create a new folder with current timestamp
-            callbacks=[tensorboard, self._circuit_breaker]
+            # Halve the learning rate whenever validation loss hasn't improved for 5 epochs (early stopping waits 15), so the weights settle
+            # and the late-epoch swings in validation accuracy and loss shrink. See utils/TrainingUtils.CreateLearningRateScheduleCallback.
+            # TerminateOnNaN: stop at the first batch whose loss is NaN. A random NaN late in ResNet-50 training otherwise wasted another 10 epochs
+            # (until early stopping) with useless NaN weights. Early stopping still restores the best epoch's weights when training ends, so the
+            # saved model is the last good one.
+            callbacks=[tensorboard, self._circuit_breaker, CreateLearningRateScheduleCallback(), TerminateOnNaN()]
             # setting shuffle=True:
             # Only when you pass the training data to fit() as in-memory arrays: NumPy arrays or tensors, as in model.fit(X_train, Y_train, ...). That's the only case where it does anything.
             # What it does: before each epoch, Keras shuffles the order of the training examples. It's already True by default, so you never need to write shuffle=True. You only write shuffle=False to turn it off. It never shuffles validation_data.
@@ -360,7 +371,7 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-
+    InitializeGPU()
     ExamineRGBDataset()
     ExamineGrayscaleDataset()
     ShowGrayscaleDataset()
@@ -368,7 +379,6 @@ if __name__ == "__main__":
     print(f"model: {model}")
     signs = SignsLanguageDigits("SignsLanguageDigits", args.grayscale, model , (64, 64, 1 if args.grayscale else 3), 32, 0.001) # learning rate was 0.0001: too slow, still improving after 200 epochs
     signs.BuildModel()
-    #InitializeGPU()
     signs.TrainModel(200, args.grayscale, args.retrain) # Converges in ~30-60 epochs; the circuit breaker stops earlier if validation accuracy stops improving
     signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
     signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
