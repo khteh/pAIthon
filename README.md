@@ -102,7 +102,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ## Heart Disease Decision Tree Model
 
 - Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
-  ![Heart Disease Decision Tree Model](images/HeartDiseasePredictionDecisionTree.png?raw=true "Heart Disease Decision Tree Model")
+  ![Heart Disease Decision Tree Model](images/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
 - Model explaination of contributing factors to heart disease:
   - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
   - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
@@ -110,11 +110,15 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ### Random Forest
 
 - Force Plot:
-  ![Heart Disease Random Forest force plot](images/RandomForestHeartDisease_force_plot.png?raw=true "Heart Disease Random Forest force plot")
+  ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
 - Summary Plot:
-  ![Heart Disease Random Forest summary plot](images/RandomForestHeartDisease_summary_plot.png?raw=true "Heart Disease Random Forest summary plot")
+  ![Heart Disease Random Forest summary plot](images/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
+- Dependence Plot (Age vs Gender):
+  ![Heart Disease Random Forest dependence plot](images/HeartDisease_RandomForest_dependence_Age_Gender.png?raw=true "Heart Disease Random Forest dependence plot")
+- Interaction Plot:
+  ![Heart Disease Random Forest interaction plot](images/HeartDisease_RandomForest_interaction.png?raw=true "Heart Disease Random Forest interaction plot")
 - ROC Curve:
-  ![Heart Disease Random Forest ROC Curve](images/RandomForestHeartDisease_ROCCurve.png?raw=true "Heart Disease Random Forest ROC Curve")
+  ![Heart Disease Random Forest ROC Curve](images/HeartDisease_RandomForest_roc.png?raw=true "Heart Disease Random Forest ROC Curve")
 
 ### XGBoost
 
@@ -123,7 +127,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - Summary Plot:
   ![Heart Disease summary plot](images/XGBoostHeartDisease_summary_plot.png?raw=true "Heart Disease summary plot")
 
-## NHANES | epidemiology risk analysis
+## NHANES | Epidemiology Risk Analysis
 
 - Predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset.
 - Model: Random Forest
@@ -135,11 +139,14 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ### Random Forest
 
 - Force Plot:
-  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactorsRandomForest_force_plot.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
-- Dependence Plot:
-  ![NHANES / epidemiology Random Forest age-sex dependence plot](images/NHANESEpidemiologyDeathFactorsRandomForest_age_sex.png?raw=true "NHANES / epidemiology Random Forest risk age-sex dependence plot")
+  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
 - Summary Plot:
-  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactorsRandomForest_summary_plot.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+- Dependence Plot:
+  ![NHANES / epidemiology Random Forest age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Random Forest risk age-gender dependence plot")
+  ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
+- Interaction Plot:
+  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
 
 ### XG Boost
 
