@@ -1,8 +1,9 @@
 # Model evaluation using scoring parameter
 import textwrap, numpy, pandas as pd, matplotlib.pyplot as plt
 from sklearn.model_selection import cross_val_score, StratifiedKFold
+from utils.FigureUtils import SaveOrShow
 
-def KFoldCrossValidation(model, X, Y, k, title="Model Evaluation Scores"):
+def KFoldCrossValidation(model, X, Y, k, title="Model Evaluation Scores", path: str = None):
     r"""
     K-fold cross-validation is a statistical technique used to evaluate how well a machine learning model generalizes to unseen data. 
     It is particularly valuable for getting a robust estimate of model performance when you have a limited amount of data.
@@ -27,6 +28,9 @@ def KFoldCrossValidation(model, X, Y, k, title="Model Evaluation Scores"):
     Choosing \(K\):
     A common choice is \(k=10\) (or sometimes \(k=5\)), as these values are generally found to provide a good balance between computational cost and reliable performance estimates. 
     Higher values of \(k\) increase computational time because the model must be trained more times.    
+
+    path: if given, the bar chart of the scores is saved to this file and closed instead of shown. See utils/FigureUtils.SaveOrShow.
+    NOTE (Dec 2026): the bar chart used to be neither shown nor saved, so it stayed open and popped up at the next plt.show() elsewhere.
     """
     print(f"\n=== {KFoldCrossValidation.__name__} {type(model).__name__} (k:{k}) ===")
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
@@ -57,3 +61,4 @@ def KFoldCrossValidation(model, X, Y, k, title="Model Evaluation Scores"):
     ax.tick_params(axis="both", labelsize=14)
     ax.bar_label(ax.containers[0], fmt="%.3f", fontsize=13) # Show each score on top of its bar
     ax.figure.tight_layout() # Make room for the title and the axis labels
+    SaveOrShow(ax.figure, path)

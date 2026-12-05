@@ -1,12 +1,14 @@
 import textwrap, matplotlib.pyplot as plt
 from sklearn.metrics import auc, RocCurveDisplay
+from utils.FigureUtils import SaveOrShow
 
-def plot_roc_curve(tpr, fpr, title):
+def plot_roc_curve(tpr, fpr, title, path: str = None):
     """
     Plot an ROC curve given the true-positive and false-positive rates of a model.
     sklearn.metrics.RocCurveDisplay provides this functionality: see PlotROCCurve() below.
+    path: if given, the figure is saved to this file and closed instead of shown. See utils/FigureUtils.SaveOrShow.
     """
-    plt.figure(figsize=(12, 10)) # (width, height)
+    fig = plt.figure(figsize=(12, 10)) # (width, height)
     # Plot ROC curve
     plt.plot(fpr, tpr, color="red", label="ROC")
     # Plot a line with no predictive power (baseline)
@@ -18,15 +20,16 @@ def plot_roc_curve(tpr, fpr, title):
     plt.title(textwrap.fill(f"ROC curve of {title}", width=50), fontsize=22, fontweight="bold")
     plt.legend(fontsize='x-large')
     plt.tight_layout() # Keep the title and axis labels inside the figure
-    plt.show()
+    SaveOrShow(fig, path)
 
-def PlotROCCurve(fpr, tpr, title: str, roc_auc: float = None):
+def PlotROCCurve(fpr, tpr, title: str, roc_auc: float = None, path: str = None):
     """
     Plot an ROC curve with sklearn.metrics.RocCurveDisplay, with the title above the plot.
 
     fpr, tpr: false-positive and true-positive rates, e.g. from sklearn.metrics.roc_curve()
     title: model name. The plot title is "{title} ROC Curve", and the legend shows "{title} (AUC = ...)"
     roc_auc: area under the curve. Computed from fpr and tpr when not given.
+    path: if given, the figure is saved to this file and closed instead of shown. See utils/FigureUtils.SaveOrShow.
     Returns the RocCurveDisplay.
     """
     if roc_auc is None:
@@ -43,5 +46,5 @@ def PlotROCCurve(fpr, tpr, title: str, roc_auc: float = None):
     # Move the legend out of the axes, below the plot, so it never covers the curve
     ax.get_legend().remove()
     fig.legend(*ax.get_legend_handles_labels(), loc="outside lower center", fontsize=12, frameon=False)
-    plt.show()
+    SaveOrShow(fig, path)
     return display

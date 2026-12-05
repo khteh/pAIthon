@@ -1,6 +1,7 @@
 import textwrap
 import matplotlib.pyplot as plt
 import matplotlib.lines as mlines
+from utils.FigureUtils import SaveOrShow
 #plt.style.use('./deeplearning.mplstyle')
 """
 tight_layout:
@@ -61,7 +62,7 @@ def plot_bc_dataset(x, y, title):
     plt.legend(handles=[y_0, y_1], fontsize='x-large')
     plt.show()
 
-def PlotHistogram(data, title: str, xlabel: str, ylabel: str = "Count", bins="auto", figsize=(10, 7)):
+def PlotHistogram(data, title: str, xlabel: str, ylabel: str = "Count", bins="auto", figsize=(10, 7), path: str = None):
     """
     Plot a histogram with a title that always fits inside the figure.
 
@@ -70,6 +71,7 @@ def PlotHistogram(data, title: str, xlabel: str, ylabel: str = "Count", bins="au
     xlabel, ylabel: axis labels.
     bins: number of bins, bin edges, or a strategy name such as "auto" (see matplotlib.pyplot.hist).
     figsize: (width, height) in inches.
+    path: if given, the figure is saved to this file and closed instead of shown. See utils/FigureUtils.SaveOrShow.
     Returns the figure.
     """
     fig, ax = plt.subplots(figsize=figsize, layout="constrained") # constrained layout keeps the title and the axis labels inside the figure
@@ -78,5 +80,5 @@ def PlotHistogram(data, title: str, xlabel: str, ylabel: str = "Count", bins="au
     ax.set_xlabel(xlabel, fontsize=15)
     ax.set_ylabel(ylabel, fontsize=15)
     ax.tick_params(labelsize=12)
-    plt.show()
+    SaveOrShow(fig, path)
     return fig

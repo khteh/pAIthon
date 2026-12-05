@@ -1,6 +1,6 @@
 import pickle, itertools, shap, numpy, pandas as pd
 from utils.TermColour import bcolors
-from utils.SHAPPlots import SHAPForcePlot, SHAPDependencePlot, SHAPSummaryPlot
+from utils.SHAPPlots import SHAPForcePlot, SHAPDependencePlot, SHAPSummaryPlot, ParallelSHAPValues, SHAPInteractionPlot
 from abc import ABC
 from tqdm import tqdm
 from pathlib import Path
@@ -23,6 +23,34 @@ class DecisionTree(ABC):
     _rf: RandomForestClassifier = None
     _xgb: XGBClassifier = None
     _shap = None
+    # NOTE (Dec 2026): what label 1 (True) means, for plot titles and labels. The SHAP plots explain the model's output for this class:
+    # the random forest's predicted probability of it, XGBoost's log-odds of it. Was shown as "(class 1)". Subclasses set their own.
+    _positive_class: str = "class 1"
+    # Names of the codes of categorical features, e.g. {"Sex": {1.0: "Male", 2.0: "Female"}}. The SHAP dependence plots colour by
+    # these with a named legend, instead of a continuous colour bar with meaningless in-between values. Subclasses set their own.
+    _category_labels: dict = {}
+    # Feature names to use in the dependence plots' titles, legend titles and saved file names instead of the column name, e.g. {"Sex_M": "Gender"}.
+    # For one-hot columns of a two-valued feature: a dependence plot coloured by Sex_M shows all patients, men and women, so
+    # "Age vs Sex_M" / "..._Age_Sex_M.png" would wrongly suggest men only. Subclasses set their own.
+    _plot_feature_names: dict = {}
+    # Prefix of the file names the SHAP plots are saved under in output/: output/<_name>_<model>_<plot>.png. Passed to the subclass
+    # constructors. Given: the plots are saved. None: they are not saved (nor shown: plt.show() is commented out in utils/SHAPPlots.py).
+    _name: str = None
+
+    def _PlotPath(self, model: str, plot: str):
+        """
+        File to save a plot to: output/<_name>_<model>_<plot>.png, e.g. output/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Sex.png.
+        Spaces in feature names become underscores ("Poverty index" -> Poverty_index). None if no name was given: plots are then not saved.
+        """
+        return f"output/{self._name}_{model}_{plot}.png".replace(" ", "_") if self._name else None
+
+    _MODEL_NAMES = {"RandomForestClassifier": "RandomForest", "XGBClassifier": "XGBoost", "DecisionTreeClassifier": "DecisionTree"}
+
+    def _ModelName(self, model):
+        """
+        Short name of a model for plot file names, e.g. RandomForestClassifier -> RandomForest, as used by the SHAP plots. Other classes: their class name.
+        """
+        return self._MODEL_NAMES.get(type(model).__name__, type(model).__name__)
 
     def __init__(self, path:str):
         self._model_path = path
@@ -193,19 +221,26 @@ class DecisionTree(ABC):
         # https://github.com/shap/shap/issues/4414
         assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         # shap.plots.force(base_value, shap_values=None, features=None, feature_names=None, out_names=None, link='identity', plot_cmap='RdBu', matplotlib=False, show=True, figsize=(20, 3), ordering_keys=None, ordering_keys_time_format=None, text_rotation=0, contribution_threshold=0.05)
-        SHAPForcePlot(self._shap.expected_value, shap_value, X_test_sorted.columns, f"{type(self).__name__} XGBoost SHAP Force Plot: Highest-Risk Test Sample")
+        print(f"\nForce Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
+        SHAPForcePlot(self._shap.expected_value, shap_value, X_test_sorted.columns, f"Highest-Risk Test Sample (XGBoost)", path=self._PlotPath("XGBoost", "force"))
         test_data_dm = DMatrix(data = X_test_sorted, label = Y_test_sorted, enable_categorical=True)
         shap_values = self._shap.shap_values(test_data_dm) # shap_values: (92, 20)
         raw_margin = self._xgb.get_booster().predict(test_data_dm, output_margin=True) # shape (92,) — one log-odds scalar per sample
         print(f"raw_margin: {raw_margin.shape}")
         print(f"shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
-        print(f"Summary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        SHAPSummaryPlot(shap_values, X_test_sorted, f"{type(self).__name__} XGBoost SHAP Summary")
+        print(f"\nSummary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
+        SHAPSummaryPlot(shap_values, X_test_sorted, f"log-odds of {self._positive_class} (XGBoost)", path=self._PlotPath("XGBoost", "summary"))
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
-                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{type(self).__name__} XGBoost SHAP Dependence: {dep[0]} vs {dep[1]}", interaction_index=dep[1])
+                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{self._plot_feature_names.get(dep[0], dep[0])} vs {self._plot_feature_names.get(dep[1], dep[1])} (XGBoost)", interaction_index=dep[1],
+                                   ylabel=f"SHAP value for {dep[0]} (change in log-odds of {self._positive_class})", interaction_labels=self._category_labels.get(dep[1]), interaction_name=self._plot_feature_names.get(dep[1]),
+                                   path=self._PlotPath("XGBoost", f"dependence_{self._plot_feature_names.get(dep[0], dep[0])}_{self._plot_feature_names.get(dep[1], dep[1])}"))
+        # NOTE (Dec 2026): was self._shap.shap_interaction_values(X_test_sorted), whose result was never used, on all 992 test patients:
+        # very slow (a features x features matrix per patient). Now computed for a random sample of 100 patients, and plotted.
+        # XGBoost's interaction values are in log-odds, like its SHAP values above.
+        SHAPInteractionPlot(self._shap, X_test_sorted, f"SHAP interaction values: log-odds of {self._positive_class} (XGBoost)", path=self._PlotPath("XGBoost", "interaction"))
 
     def _ExplainRandomForestPrediction(self, dependencies):
         """
@@ -260,11 +295,14 @@ class DecisionTree(ABC):
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :, 0].sum() + self._shap.expected_value[0], prediction[i, 0]), f"{bcolors.FAIL}{shap_values[i, :, 0].sum()} + {self._shap.expected_value[0]} = {shap_values[i, :, 0].sum() + self._shap.expected_value[0]} != {prediction[i, 0]}{bcolors.DEFAULT}"
         assert numpy.isclose(shap_values[i, :, 1].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :, 1].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :, 1].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
-        SHAPForcePlot(self._shap.expected_value[1], shap_value, X_test_sorted.columns, f"{type(self).__name__} Random Forest SHAP Force Plot: Highest-Risk Test Sample")
+        print(f"\nForce Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
+        SHAPForcePlot(self._shap.expected_value[1], shap_value, X_test_sorted.columns, f"Highest-Risk Test Sample (Random Forest)", path=self._PlotPath("RandomForest", "force"))
         # class 0 SHAP values
         # explainer.expected_value[0] = class 0 base rate
         # prediction[i, 0]  # class 0 probability for sample i
-        shap_values = self._shap.shap_values(X_test_sorted)[:,:,0] # class 0 SHAP values: (92, 20)
+        # Computed once for both classes: shape (n_samples, n_features, 2). (Was computed twice, once per class: ~1.5 minutes each here.)
+        all_shap_values = ParallelSHAPValues(self._shap, X_test_sorted) # split across all CPU cores: see utils/SHAPPlots.py
+        shap_values = all_shap_values[:,:,0] # class 0 SHAP values: (92, 20)
         print(f"\nClass-0 shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         print(f"Class-0 expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :].sum() + self._shap.expected_value[0], prediction[i, 0]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value[0]} = {shap_values[i, :].sum() + self._shap.expected_value[0]} != {prediction[i, 0]}{bcolors.DEFAULT}"
@@ -272,13 +310,20 @@ class DecisionTree(ABC):
         # class 1 SHAP values
         # explainer.expected_value[1] = class 1 base rate
         # prediction[i, 1]  # class 1 probability for sample i
-        shap_values = self._shap.shap_values(X_test_sorted)[:,:,1] # class 1 SHAP values: (92, 20)
+        shap_values = all_shap_values[:,:,1] # class 1 SHAP values: (92, 20)
         print(f"\nClass-1 shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
         print(f"Class-1 expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
         print(f"\nSummary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        SHAPSummaryPlot(shap_values, X_test_sorted, f"{type(self).__name__} Random Forest SHAP Summary (class 1)")
+        SHAPSummaryPlot(shap_values, X_test_sorted, f"Probability of {self._positive_class} (Random Forest)", path=self._PlotPath("RandomForest", "summary"))
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
-                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{type(self).__name__} Random Forest SHAP Dependence (class 1): {dep[0]} vs {dep[1]}", interaction_index=dep[1])
+                # shap_values are those of class 1 (_positive_class): each point's contribution of dep[0] to the predicted probability of it
+                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{self._plot_feature_names.get(dep[0], dep[0])} vs {self._plot_feature_names.get(dep[1], dep[1])} (Random Forest)", interaction_index=dep[1],
+                                   ylabel=f"SHAP value for {dep[0]} (change in probability of {self._positive_class})", interaction_labels=self._category_labels.get(dep[1]), interaction_name=self._plot_feature_names.get(dep[1]),
+                                   path=self._PlotPath("RandomForest", f"dependence_{self._plot_feature_names.get(dep[0], dep[0])}_{self._plot_feature_names.get(dep[1], dep[1])}"))
+        # NOTE (Dec 2026): was self._shap.shap_interaction_values(X_test_sorted), whose result was never used, on all 992 test patients:
+        # ~2.5 s per patient, ~40 minutes, so the run looked hung. Now computed for a random sample of 100 patients, split across the CPU cores,
+        # and plotted. class_index=1: the positive class (_positive_class), like the other random forest plots.
+        SHAPInteractionPlot(self._shap, X_test_sorted, f"SHAP interaction values: probability of {self._positive_class} (Random Forest)", class_index=1, path=self._PlotPath("RandomForest", "interaction"))
