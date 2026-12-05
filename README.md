@@ -62,6 +62,34 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - Summary Plot:
   ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
 
+## Heart Disease Decision Tree Model
+
+- Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
+  ![Heart Disease Decision Tree Model](images/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
+- Model explaination of contributing factors to heart disease:
+  - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
+  - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
+
+### Random Forest
+
+- Force Plot:
+  ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
+- Summary Plot:
+  ![Heart Disease Random Forest summary plot](images/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
+- Dependence Plot (Age vs Gender):
+  ![Heart Disease Random Forest dependence plot](images/HeartDisease_RandomForest_dependence_Age_Gender.png?raw=true "Heart Disease Random Forest dependence plot")
+- Interaction Plot:
+  ![Heart Disease Random Forest interaction plot](images/HeartDisease_RandomForest_interaction.png?raw=true "Heart Disease Random Forest interaction plot")
+- ROC Curve:
+  ![Heart Disease Random Forest ROC Curve](images/HeartDisease_RandomForest_roc.png?raw=true "Heart Disease Random Forest ROC Curve")
+
+### XGBoost
+
+- Force Plot:
+  ![Heart Disease force plot](images/XGBoostHeartDisease_force_plot.png?raw=true "Heart Disease force plot")
+- Summary Plot:
+  ![Heart Disease summary plot](images/XGBoostHeartDisease_summary_plot.png?raw=true "Heart Disease summary plot")
+
 ## Machine Translation
 
 - Bidirection LSTM
@@ -137,34 +165,6 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ### Predictions:
 
 ![Image Segmentation Predictions](images/ImageSegmentationUNet.png?raw=true "Image Segmentation Predictions")
-
-## Heart Disease Decision Tree Model
-
-- Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
-  ![Heart Disease Decision Tree Model](images/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
-- Model explaination of contributing factors to heart disease:
-  - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
-  - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-
-### Random Forest
-
-- Force Plot:
-  ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
-- Summary Plot:
-  ![Heart Disease Random Forest summary plot](images/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
-- Dependence Plot (Age vs Gender):
-  ![Heart Disease Random Forest dependence plot](images/HeartDisease_RandomForest_dependence_Age_Gender.png?raw=true "Heart Disease Random Forest dependence plot")
-- Interaction Plot:
-  ![Heart Disease Random Forest interaction plot](images/HeartDisease_RandomForest_interaction.png?raw=true "Heart Disease Random Forest interaction plot")
-- ROC Curve:
-  ![Heart Disease Random Forest ROC Curve](images/HeartDisease_RandomForest_roc.png?raw=true "Heart Disease Random Forest ROC Curve")
-
-### XGBoost
-
-- Force Plot:
-  ![Heart Disease force plot](images/XGBoostHeartDisease_force_plot.png?raw=true "Heart Disease force plot")
-- Summary Plot:
-  ![Heart Disease summary plot](images/XGBoostHeartDisease_summary_plot.png?raw=true "Heart Disease summary plot")
 
 ## GradCAM (Gradient-weighted Class Activation Mapping)
 
