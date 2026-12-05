@@ -37,16 +37,14 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   |2005-2006| 3941| 3941| 428| 15.0| 10.9%|
   |2007-2008| 5256| 5256| 846| 13.2| 16.1%|
   |all cycles| 20998| 20998| 2770| 20.8| 13.2%|
+- Model explaination of contributing factors in SHAP force plots:
+  - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
+  - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
 
 ### Random Forest
 
 - Force Plot:
-  - Model explaination of contributing factors to 10-year risk of death:
-    - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
-    - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-
   ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
-
 - Summary Plot:
   ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
 - Dependence Plot:
@@ -71,12 +69,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ### Random Forest
 
 - Force Plot:
-  - Model explaination of contributing factors to heart disease:
-    - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
-    - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
-
   ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
-
 - Summary Plot:
   ![Heart Disease Random Forest summary plot](images/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
 - Dependence Plot (Age vs Gender):
