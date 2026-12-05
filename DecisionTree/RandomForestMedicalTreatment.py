@@ -1,6 +1,8 @@
 import argparse, textwrap, shap, sklearn, itertools, lifelines, pydotplus, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, pickle, random
 from utils.CIndex import CIndex
+from utils.GPU import InitializeGPU
 from utils.Plots import PlotHistogram
+from utils.FigureUtils import SaveOrShow
 from pathlib import Path
 from pandas import DataFrame
 from sklearn.tree import export_graphviz
@@ -38,8 +40,9 @@ class MedicalTreatmentTLearner(DecisionTree):
     _best_hyperparam_treat = None
     _best_hyperparam_ctrl = None
     _shap = None
-    def __init__(self, treatment_path:str, control_path:str, threshold:float, imputer_iterations:int):
+    def __init__(self, name:str, treatment_path:str, control_path:str, threshold:float, imputer_iterations:int):
         super().__init__(None)
+        self._name = name # Prefix of the saved plot files: output/<name>_TLearner_<plot>.png
         self._treatment_path = treatment_path
         self._control_path = control_path
         self._imputer_iterations = imputer_iterations
@@ -117,10 +120,10 @@ class MedicalTreatmentTLearner(DecisionTree):
         print(f"rr_t_val num of patient predictions {rr_t_val.shape[0]}")
         print("rrt_val:")
         print(rr_t_val[:10])
-        PlotHistogram(rr_t_val, f"Histogram of Predicted ARR, T-Learner ({type(self._treatment_model).__name__}), validation set", "predicted risk reduction", "count of patients")
+        PlotHistogram(rr_t_val, f"Histogram of Predicted ARR, T-Learner ({type(self._treatment_model).__name__}), validation set", "predicted risk reduction", "count of patients", path=self._PlotPath("TLearner", "arr_histogram_validation"))
         print(f"X_val: {self._X_val.shape}, Y_val: {self._Y_val.shape}, rr_t_val: {rr_t_val.shape}")
         empirical_benefit, avg_benefit = self._quantile_benefit(self._X_val, self._Y_val, rr_t_val)
-        self._plot_empirical_risk_reduction(empirical_benefit, avg_benefit, 'T Learner [val set]')
+        self._plot_empirical_risk_reduction(empirical_benefit, avg_benefit, 'T Learner [val set]', path=self._PlotPath("TLearner", "empirical_risk_reduction_validation"))
         c_for_benefit_tlearner_val_set = self._c_statistic(rr_t_val, self._Y_val, self._X_val.TRTMT)
         print(f"C-for-benefit statistic of T-learner on val set: {c_for_benefit_tlearner_val_set:.4f}")
     
@@ -130,10 +133,10 @@ class MedicalTreatmentTLearner(DecisionTree):
         rr_t_test = self.Predict(self._X_test.drop(['TRTMT'], axis=1))
         print(f"X_test num of patients {self._X_test.shape[0]}")
         print(f"rr_t_test num of patient predictions {rr_t_test.shape[0]}")
-        PlotHistogram(rr_t_test, f"Histogram of Predicted ARR, T-Learner ({type(self._treatment_model).__name__}), test set", "predicted risk reduction", "count of patients")
+        PlotHistogram(rr_t_test, f"Histogram of Predicted ARR, T-Learner ({type(self._treatment_model).__name__}), test set", "predicted risk reduction", "count of patients", path=self._PlotPath("TLearner", "arr_histogram_test"))
         print(f"_X_test: {self._X_test.shape}, _Y_test: {self._Y_test.shape}")
         empirical_benefit, avg_benefit = self._quantile_benefit(self._X_test, self._Y_test, rr_t_test)
-        self._plot_empirical_risk_reduction(empirical_benefit, avg_benefit, 'T Learner [test set]')
+        self._plot_empirical_risk_reduction(empirical_benefit, avg_benefit, 'T Learner [test set]', path=self._PlotPath("TLearner", "empirical_risk_reduction_test"))
         c_for_benefit_tlearner_test_set = self._c_statistic(rr_t_test, self._Y_test, self._X_test.TRTMT)
         print(f"C-for-benefit statistic of T-learner on test set: {c_for_benefit_tlearner_test_set:.4f}")
 
@@ -353,7 +356,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         avg_benefit = df.loc[df.TRTMT == 0, :].y.mean() - df.loc[df.TRTMT==1, :].y.mean()
         return empirical_benefit, avg_benefit
 
-    def _plot_empirical_risk_reduction(self, emp_benefit, av_benefit, model):
+    def _plot_empirical_risk_reduction(self, emp_benefit, av_benefit, model, path: str = None):
         """
         Recall that the predicted risk reduction is along the horizontal axis and the vertical axis is the empirical (actual risk reduction).
         A good model would predict a lower risk reduction for patients with actual lower risk reduction.  Similarly, a good model would predict a higher risk reduction for patients with actual higher risk reduction (imagine a diagonal line going from the bottom left to the top right of the plot).
@@ -369,7 +372,7 @@ class MedicalTreatmentTLearner(DecisionTree):
         ax.tick_params(labelsize=12)
         ax.plot(range(n), [av_benefit] * n, linestyle='--', label='average RR') # One point per quantile, rather than a fixed 10
         ax.legend(loc='lower right', fontsize=13)
-        plt.show()
+        SaveOrShow(fig, path) # path: output/<name>_TLearner_empirical_risk_reduction_<set>.png. Saved and closed when given, else shown
 
     def _c_statistic(self, pred_rr, y, w):
         """
@@ -496,8 +499,12 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-
-    treatment = MedicalTreatmentTLearner("models/MedicalTreatmentTLearner_treatment.pkl", "models/MedicalTreatmentTLearner_control.pkl", 10, 10)
+    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
+    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
+    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
+    InitializeGPU()
+    
+    treatment = MedicalTreatmentTLearner("RandomForestMedicalTreatment", "models/MedicalTreatmentTLearner_treatment.pkl", "models/MedicalTreatmentTLearner_control.pkl", 10, 10) # name: plots are saved as output/RandomForestMedicalTreatment_TLearner_<plot>.png
     treatment.BuildRandomForestModel(args.retrain)
     treatment.EvaluateValidationDataset()
     treatment.EvaluateTestDataset()

@@ -6,9 +6,11 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
 from utils.CorrelationMatrix import CorrelationMatrixHeatMap
+from utils.GPU import InitializeGPU
 from utils.ROCCurve import plot_roc_curve, PlotROCCurve
-from utils.ConfusionMatrix import ConfusionMatrix, PlotConfusionMatrix
+from utils.ConfusionMatrix import ConfusionMatrix
 from utils.ModelEvaluationScores import KFoldCrossValidation
+from utils.FigureUtils import SaveOrShow
 from .DecisionTree import DecisionTree
 
 # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
@@ -16,8 +18,14 @@ class HeartDisease(DecisionTree):
     _path:str = None
     _features = None
     _dt: DecisionTreeClassifier = None
-    def __init__(self, path):
+    def __init__(self, name:str, path):
+        self._name = name # Prefix of the saved SHAP plot files: output/<name>_<model>_<plot>.png
         self._path = path
+        self._positive_class = "heart disease" # Label 1: HeartDisease = 1
+        # One-hot columns from pd.get_dummies(): 1 (True) = has the category, 0 (False) = doesn't
+        self._category_labels = {"Sex_F": {0: "Male", 1: "Female"}, "Sex_M": {0: "Female", 1: "Male"}}
+        # In dependence plot titles, legends and file names: a plot coloured by Sex_M shows both men and women, so "Age vs Gender" and ..._Age_Gender.png
+        self._plot_feature_names = {"Sex_M": "Gender", "Sex_F": "Gender"}
         self._PrepareData()
 
     def BuildDecisionTreeModel(self):
@@ -50,7 +58,7 @@ class HeartDisease(DecisionTree):
             accuracy_val = accuracy_score(predictions_val, self._Y_val)
             accuracy_list_train.append(accuracy_train)
             accuracy_list_val.append(accuracy_val)
-        plt.figure(figsize=(10, 10), constrained_layout=True)
+        fig = plt.figure(figsize=(10, 10), constrained_layout=True)
         plt.title('Train x Validation metrics (min_samples_split)', fontsize=22, fontweight="bold")
         plt.xlabel('min_samples_split')
         plt.ylabel('accuracy')
@@ -58,9 +66,7 @@ class HeartDisease(DecisionTree):
         plt.plot(accuracy_list_train)
         plt.plot(accuracy_list_val)
         plt.legend(['Train','Validation'], fontsize='x-large')
-        plt.savefig(f"output/DecisionTree_samples_split.png")
-        plt.clf()
-        plt.close()
+        SaveOrShow(fig, self._PlotPath("DecisionTree", "min_samples_split")) # output/<name>_DecisionTree_min_samples_split.png
 
         accuracy_list_train = []
         accuracy_list_val = []
@@ -74,7 +80,7 @@ class HeartDisease(DecisionTree):
             accuracy_val = accuracy_score(predictions_val, self._Y_val)
             accuracy_list_train.append(accuracy_train)
             accuracy_list_val.append(accuracy_val)
-        plt.figure(figsize=(10, 10), constrained_layout=True)
+        fig = plt.figure(figsize=(10, 10), constrained_layout=True)
         plt.title('Train x Validation metrics (max_depth)', fontsize=22, fontweight="bold")
         plt.xlabel('max_depth')
         plt.ylabel('accuracy')
@@ -82,9 +88,7 @@ class HeartDisease(DecisionTree):
         plt.plot(accuracy_list_train)
         plt.plot(accuracy_list_val)
         plt.legend(['Train','Validation'], fontsize='x-large')
-        plt.savefig(f"output/DecisionTree_max_depth.png")
-        plt.clf()
-        plt.close()
+        SaveOrShow(fig, self._PlotPath("DecisionTree", "max_depth")) # output/<name>_DecisionTree_max_depth.png
         # Choose min_samples_split and max_depth based on the plots above which yield highest accuracy and lowest variance / overfitting, i.e., training and test accuracy should be as close to one another as possible
         self._dt = DecisionTreeClassifier(min_samples_split = 50,
                                              max_depth = 3,
@@ -92,10 +96,8 @@ class HeartDisease(DecisionTree):
         print(f"classes: {self._dt.classes_}") # classes: [False  True]
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_train), self._Y_train):.4f}")
         print(f"Metrics validation:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_val), self._Y_val):.4f}")
-        PlotDecisionTree(self._dt, self._features, ['neg', 'pos'], "HeartDiseasePredictionDecisionTree") # Matches with self._dt.classes_
-        plt.clf()
-        plt.close()
-        KFoldCrossValidation(self._dt, self._X_val, self._Y_val, 5, "Heart Disease model scores")
+        PlotDecisionTree(self._dt, self._features, ['neg', 'pos'], "Heart Disease Prediction (Decision Tree)", path=self._PlotPath("DecisionTree", "tree")) # Matches with self._dt.classes_
+        KFoldCrossValidation(self._dt, self._X_val, self._Y_val, 5, "Heart Disease model scores", path=self._PlotPath("DecisionTree", "cross_validation_scores"))
         self._EvaluateTest(self._dt)
 
     def BuildRandomForestModel(self, model_path:str, retrain:bool = False):
@@ -142,8 +144,10 @@ class HeartDisease(DecisionTree):
         print(f"classes: {self._rf.classes_}") # classes: [False  True]
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._rf.predict(self._X_train), self._Y_train):.4f}\nMetrics test:\n\tAccuracy score: {accuracy_score(self._rf.predict(self._X_val), self._Y_val):.4f}")
         #PlotDecisionTree(self._rf, self._features, ['neg', 'pos'], "RandomForestHeartDiseasePrediction") AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
-        self._ExplainRandomForestPrediction([("Age", "Sex_F"), ("Age", "Sex_M")])
-        KFoldCrossValidation(self._rf, self._X_val, self._Y_val, 5, "Heart Disease model scores")
+        # NOTE (Dec 2026): was [("Age", "Sex_F"), ("Age", "Sex_M")]. Sex_F and Sex_M are the two one-hot columns of Sex: Sex_F = 1 - Sex_M for
+        # every patient, so both plots split the patients into the same two groups and were identical apart from swapped colours. One is enough.
+        self._ExplainRandomForestPrediction([("Age", "Sex_M")])
+        KFoldCrossValidation(self._rf, self._X_val, self._Y_val, 5, "Heart Disease model scores", path=self._PlotPath("RandomForest", "cross_validation_scores"))
         self._EvaluateTest(self._rf)
 
     def BuildXGBoost(self, model_path:str, retrain:bool = False):
@@ -203,9 +207,11 @@ class HeartDisease(DecisionTree):
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}")
         print(f"Best iteration with lowest evaluation metric: {self._xgb.best_iteration}")
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._xgb.predict(self._X_train), self._Y_train):.4f}\nMetrics test:\n\tAccuracy score: {accuracy_score(self._xgb.predict(self._X_val), self._Y_val):.4f}")
-        #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "XGBoostHeartDiseasePrediction") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
-        self._ExplainXGBoostPrediction([("Age", "Sex_F"), ("Age", "Sex_M")])
-        KFoldCrossValidation(self._xgb, self._X_val, self._Y_val, 5, "Heart Disease model scores")
+        #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "Heart Disease (XGBoost)") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
+        # NOTE (Dec 2026): was [("Age", "Sex_F"), ("Age", "Sex_M")]. Sex_F and Sex_M are the two one-hot columns of Sex: Sex_F = 1 - Sex_M for
+        # every patient, so both plots split the patients into the same two groups and were identical apart from swapped colours. One is enough.
+        self._ExplainXGBoostPrediction([("Age", "Sex_M")])
+        KFoldCrossValidation(self._xgb, self._X_val, self._Y_val, 5, "Heart Disease model scores", path=self._PlotPath("XGBoost", "cross_validation_scores"))
         self._EvaluateTest(self._xgb)
 
     def _PrepareData(self):
@@ -233,7 +239,7 @@ class HeartDisease(DecisionTree):
         df = pd.get_dummies(data = df, prefix = cat_variables, columns = cat_variables)
         # Plot the correlations after one-hot encoding: before it, columns such as Sex ('M'/'F') are text, which df.corr() can't handle.
         # Pass the DataFrame itself: CorrelationMatrixHeatMap() calls .corr() on it.
-        CorrelationMatrixHeatMap(df, "Heart Disease Feature Correlations")
+        CorrelationMatrixHeatMap(df, "Heart Disease Feature Correlations", path=self._PlotPath("Data", "correlation")) # Plots of the data, not a model: "Data" in the model position
         self._features = [x for x in df.columns if x not in 'HeartDisease'] ## Removing our target variable
         # features: ['Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up']
         print(f"features: {self._features}")
@@ -297,7 +303,7 @@ class HeartDisease(DecisionTree):
         ax[1].set_ylim(0, 10)
         fig.suptitle("Heart Disease Analysis", fontsize=16, fontweight="bold")
         plt.legend(fontsize='x-large')
-        plt.show()
+        SaveOrShow(fig, self._PlotPath("Data", "analysis")) # Saved and closed when the model has a name, else shown
 
     def _EvaluateTest(self, model):
         """
@@ -325,14 +331,14 @@ class HeartDisease(DecisionTree):
         auc_score = roc_auc_score(self._Y_test, y_probs_positives)
         print(f"AUC Score: {auc_score}") # 
         print(f"Calling plot_roc_curve({tpr}, {fpr}, {title})...")
-        plot_roc_curve(tpr, fpr, title)
-        PlotROCCurve(fpr, tpr, title, auc_score)
+        model_name = self._ModelName(model) # e.g. RandomForest, for the file names: output/<name>_<model>_<plot>.png
+        plot_roc_curve(tpr, fpr, title, path=self._PlotPath(model_name, "roc_basic"))
+        PlotROCCurve(fpr, tpr, title, auc_score, path=self._PlotPath(model_name, "roc"))
 
         # 3. Confusion Matrix
-        confusion = ConfusionMatrix(self._Y_test, predictions, f"{title} Confusion Matrix")
-        print("Confusion matrix:")
-        print(confusion)
-        PlotConfusionMatrix(self._Y_test, predictions, f"{title} Confusion Matrix", ["No Disease", "Disease"])
+        # Labels 0 / 1 (the HeartDisease column), shown as "No Disease (0)" / "Disease (1)". ConfusionMatrix() prints the table too.
+        # (One plot now: PlotConfusionMatrix() drew the same counts again, and the table was printed twice.)
+        ConfusionMatrix(self._Y_test, predictions, f"{title} Confusion Matrix", ["No Disease", "Disease"], path=self._PlotPath(model_name, "confusion_matrix"))
 
         # 4. Classification Report
         report = classification_report(self._Y_test, predictions)
@@ -359,8 +365,12 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-
-    heart = HeartDisease("data/heart.csv") # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
+    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
+    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
+    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
+    InitializeGPU()
+    
+    heart = HeartDisease("HeartDisease", "data/heart.csv") # name: SHAP plots are saved as output/HeartDisease_<model>_<plot>.png. # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
     heart.BuildDecisionTreeModel()
     heart.BuildRandomForestModel("models/RandomForestHeartDisease.pkl", args.retrain)
     heart.BuildXGBoost("models/XGBoostHeartDisease.pkl", args.retrain)

@@ -9,11 +9,30 @@ from sklearn.experimental import enable_iterative_imputer
 from sklearn.impute import IterativeImputer, SimpleImputer
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
+from utils.GPU import InitializeGPU
 from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
 class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
     """
     Tree based models by predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset (https://wwwn.cdc.gov/nchs/nhanes/nhefs/default.aspx/)
+    https://wwwn.cdc.gov/nchs/nhanes/nhanes1/
+    In NHANES I, a Poverty index of 999 means "unknown". The model has been treating it as a real, very high income.
+
+    What the codebook says: NHANES I's data files are documented in scanned PDFs on the CDC site, one for each data tape. In the Medical History Questionnaire tape (number 4081), Poverty index is stored in tape positions 150–152 with an implied decimal (X.XX), so 250 means 2.50 times the poverty line. The codes are:
+
+    1. 001-997: "As Given" (the stated index value) 
+    2. 998: "Index computed 998 or greater" 
+    3. 999: "Unknown" 
+
+    The codebook's own counts add up: 15,139 for 001-997, 25 for 998, 613 for 999, and 3,059 blank.
+
+    How to read the SHAP Poverty-Age dependence plot:
+
+    x-axis, Poverty index: household income compared with the poverty line, × 100. So 100 = income exactly at the poverty line, 200 = twice it, 600 = six times it. Further right means richer.
+    y-axis, SHAP value: how much the patient's Poverty index changed their predicted probability of dying within 10 years. 
+            +0.05 means it pushed the prediction up by 5 percentage points; 
+            −0.02 means it pulled it down by 2 points. 
+            0 means no effect either way.    
     """
     _threshold:float = None
     _imputer_iterations: int = None
@@ -21,9 +40,15 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
     _rf: RandomForestClassifier = None
     _xgb: XGBClassifier = None
     _shap = None
-    def __init__(self, path:str, threshold:float, imputer_iterations:int):
+    def __init__(self, name:str, path:str, threshold:float, imputer_iterations:int):
+        self._name = name # Prefix of the saved SHAP plot files: output/<name>_<model>_<plot>.png
         self._imputer_iterations = imputer_iterations
         self._threshold = threshold
+        self._positive_class = f"death within {threshold:g} years" # Label 1 (True): y = time < threshold, see _PrepareData
+        # NHANES codes Sex as 1 = male, 2 = female (the dataset has 3,901 of 1 and 6,031 of 2: NHANES I oversampled women).
+        self._category_labels = {"Sex": {1.0: "Male", 2.0: "Female"}}
+        # In dependence plot titles, legends and file names: "Age vs Gender", ..._Age_Gender.png. The data column stays "Sex".
+        self._plot_feature_names = {"Sex": "Gender"}
         self._PrepareData()
 
     def BuildRandomForestModel(self, model_path:str, retrain:bool = False):
@@ -84,7 +109,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         print(f"Validation dataset Subgroup size: {subgroup}, C-Index: {cindex}")
         cindex, subgroup = self._bad_subset(self._rf, self._X_test, self._Y_test)
         print(f"Test dataset Subgroup size: {subgroup}, C-Index: {cindex}")
-        #PlotDecisionTree(self._rf, self._X_test.columns, ['neg', 'pos'], "HeartDiseasePredictionDecisionTree") # AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
+        #PlotDecisionTree(self._rf, self._X_test.columns, ['neg', 'pos'], "Epidemiology Risk Model (Decision Tree)") AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
         self._ExplainRandomForestPrediction([("Age", "Sex"), ("Poverty index", "Age")])
 
     def BuildXGBoost(self, model_path:str, retrain:bool = False):
@@ -153,7 +178,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         print(f"Validation dataset Subgroup size: {subgroup}, C-Index: {cindex}")
         cindex, subgroup = self._bad_subset(self._xgb, self._X_test, self._Y_test)
         print(f"Test dataset Subgroup size: {subgroup}, C-Index: {cindex}")
-        #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "XGBoostHeartDiseasePrediction") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
+        #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "Epidemiology Risk Model (XGBoost)") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
         self._ExplainXGBoostPrediction([("Age", "Sex"), ("Poverty index", "Age")])
   
     def _PrepareData(self):
@@ -163,6 +188,14 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         print(f"\n=== {self._PrepareData.__name__} ===")
         X = pd.read_csv("data/NHANESI_subset_X.csv") # (9932, 19)
         y = pd.read_csv("data/NHANESI_subset_y.csv")["y"]
+        # NOTE (Dec 2026): Poverty index 999 is the NHANES I code for "unknown" (codebook: 001-997 as given, 998 = "998 or greater", 999 = unknown;
+        # see the class docstring). It was used as a real value, i.e. as an income of 9.99x the poverty line, although these 390 patients
+        # have a 21% 10-year death rate, like the 100-200 (near-poverty) group, not the 600-998 group's 16%.
+        # Mark it missing here, before the train/validation/test split, so the IterativeImputer in this method estimates these incomes from the other features.
+        # 998 stays: it's a genuine top code for very high incomes.
+        unknown_poverty = X["Poverty index"] == 999
+        print(f"Poverty index 999 (unknown) -> missing: {unknown_poverty.sum()} patients")
+        X.loc[unknown_poverty, "Poverty index"] = numpy.nan
         print(f"X: {X.shape}, Y: {y.shape}")
         print(f"X columns: {X.columns}")
         df = X.drop([X.columns[0]], axis=1)
@@ -232,7 +265,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Random Forest Risk Model')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     args = parser.parse_args()
-
-    risk = TreeEnsembleEpidemiologyRiskModel(None, 10, 10)
+    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
+    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
+    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
+    InitializeGPU()
+    risk = TreeEnsembleEpidemiologyRiskModel("NHANESEpidemiologyDeathFactors", None, 10, 10) # name: SHAP plots are saved as output/NHANESEpidemiologyDeathFactors_<model>_<plot>.png
     risk.BuildRandomForestModel("models/RandomForestEpidemiologyRiskModel.pkl", args.retrain)
     risk.BuildXGBoost("models/XGBoostEpidemiologyRiskModel.pkl", args.retrain)

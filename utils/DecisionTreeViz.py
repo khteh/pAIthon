@@ -4,6 +4,7 @@ from sklearn.tree import export_graphviz
 from six import StringIO
 from matplotlib import get_configdir
 from networkx.drawing.nx_pydot import graphviz_layout
+from utils.FigureUtils import SaveOrShow
 print(f"configdir: {get_configdir()}")
 plt.style.reload_library()
 #print(f"style.available: {plt.style.available}")
@@ -109,7 +110,12 @@ def generate_tree_viz(root_indices, y, tree):
     ax.axis('off')
     plt.show()
 
-def PlotDecisionTree(tree, features, classes, title:str):
+def PlotDecisionTree(tree, features, classes, title:str, path: str = None):
+    """
+    Draw a fitted scikit-learn decision tree (via graphviz) as an image, with a title, and save it.
+    path: file to save it to, e.g. output/<name>_DecisionTree_tree.png. Default: output/<title>.png, as before.
+    NOTE (Dec 2026): the figure is now closed after saving (SaveOrShow); it used to stay open and pop up at the next plt.show() elsewhere.
+    """
     dot_data = StringIO()
     export_graphviz(tree, feature_names=features, out_file=dot_data,  
                     filled=True, rounded=True, proportion=True, special_characters=True,
@@ -123,9 +129,8 @@ def PlotDecisionTree(tree, features, classes, title:str):
     sio = io.BytesIO(image)
     img = mpimg.imread(sio)
     # Plot the image using Matplotlib
-    plt.figure(figsize=(20, 10), constrained_layout=True)
+    fig = plt.figure(figsize=(20, 10), constrained_layout=True)
     plt.imshow(img, aspect='equal')
     plt.axis('off') # Hide axis
     plt.title(title, fontsize=22, fontweight="bold", y=1.05)
-    plt.savefig(f"output/{title}.png")
-    #plt.show()
+    SaveOrShow(fig, path or f"output/{title}.png")
