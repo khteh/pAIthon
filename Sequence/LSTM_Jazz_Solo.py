@@ -14,10 +14,13 @@ from tensorflow.keras.regularizers import l2
 from tensorflow.keras.losses import CategoricalCrossentropy
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.utils import plot_model, to_categorical
+from tensorflow.keras.callbacks import TerminateOnNaN
 from tqdm import tqdm
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
 from numpy.random import Generator, PCG64DXSM
+
+from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback, CreateTensorBoardCallback
 rng = Generator(PCG64DXSM())
 # https://towardsdatascience.com/generating-music-using-deep-learning-cb5843a9d55e/
 # https://github.com/thamsuppp/MusicGenDL
@@ -52,9 +55,10 @@ class OneHotLayer(Layer):
         n_values_config = config.pop("n_values")
         n_values = tf.keras.saving.deserialize_keras_object(n_values_config)
         return cls(n_values, **config)
-    
 class LSTM_Jazz_Solo():
+    _name:str = None
     _path:str = None
+    _circuit_breaker = None
     _chords = None
     _abstract_grammars = None
     _corpus = None
@@ -73,11 +77,12 @@ class LSTM_Jazz_Solo():
     _inference_model: Model = None
     _model_path:str = None
     _inference_model_path:str = None
-    def __init__(self, path:str, model_path, inference_model_path:str, tx:int, hidden_dim:int, values:int, learning_rate:float, batch_size:int):
+    def __init__(self, name:str, path:str, model_path, inference_model_path:str, tx:int, hidden_dim:int, values:int, learning_rate:float, batch_size:int):
         """
         tx: length of the sequences in the corpus. Tx LSTM cells where each cell is responsible for learning the following note based on the previous note and context.
         ty: #time steps to generate
         """
+        self._name = name
         self._path = path
         self._model_path = model_path
         self._inference_model_path = inference_model_path
@@ -96,6 +101,16 @@ class LSTM_Jazz_Solo():
         if self._inference_model_path and len(self._inference_model_path) and Path(self._inference_model_path).exists() and Path(self._inference_model_path).is_file():
             print(f"Using saved model {self._inference_model_path}...")
             self._inference_model = load_model(self._inference_model_path)
+        # Early stopping watches validation LOSS, for this model and the two ResNet subclasses, which inherit it. With ~490 validation images,
+        # accuracy moves in steps of ~0.2% and jumps around; loss changes smoothly and shows slow progress that accuracy hides.
+        # With "val_accuracy", a ResNet152V2 RGB run stopped at epoch 47 while training accuracy and validation loss were still improving.
+        # Patience 10 leaves the learning-rate schedule (TrainModel) room to act: it reduces after 5 epochs without an improvement of more
+        # than 1e-4, while early stopping counts any improvement, so the learning rate can be halved several times before training stops.
+        # Available metrics are: dense_accuracy,dense_accuracy_1,dense_accuracy_10,dense_accuracy_11,dense_accuracy_12,dense_accuracy_13,dense_accuracy_14,dense_accuracy_15,dense_accuracy_16,
+        # dense_accuracy_17,dense_accuracy_18,dense_accuracy_19,dense_accuracy_2,dense_accuracy_20,dense_accuracy_21,dense_accuracy_22,dense_accuracy_23,dense_accuracy_24,dense_accuracy_25,
+        # dense_accuracy_26,dense_accuracy_27,dense_accuracy_28,dense_accuracy_29,dense_accuracy_3,dense_accuracy_4,dense_accuracy_5,dense_accuracy_6,dense_accuracy_7,dense_accuracy_8,
+        # dense_accuracy_9,dense_loss,loss
+        #self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
 
     def BuildTrainModel(self, epochs:int, verbose:int = 0, retrain: bool = False):
         """
@@ -171,21 +186,32 @@ class LSTM_Jazz_Solo():
                 outputs.append(out)
             # Step 3: Create model instance
             self._model = Model(inputs=[X, a0, c0], outputs=outputs)
-            self._model.summary()
-            plot_model(
-                self._model,
-                to_file=f"output/LSTM_Jazz_Solo.png",
-                show_shapes=True,
-                show_dtype=True,
-                show_layer_names=True,
-                rankdir="TB",
-                expand_nested=True,
-                show_layer_activations=True)
             self._model.compile(optimizer=Adam(learning_rate=self._learning_rate, beta_1=0.9, beta_2=0.999, weight_decay=0.01), loss=CategoricalCrossentropy(), metrics=["accuracy"] * len(outputs))
+        self._model.summary()
+        plot_model(
+            self._model,
+            to_file=f"output/LSTM_Jazz_Solo.png",
+            show_shapes=True,
+            show_dtype=True,
+            show_layer_names=True,
+            rankdir="TB",
+            expand_nested=True,
+            show_layer_activations=True)
         if new_model or retrain:
             self._a0 = numpy.zeros((self._batch_size, n_a))
             self._c0 = numpy.zeros((self._batch_size, n_a))
-            history = self._model.fit([self._X, self._a0, self._c0], list(self._Y), epochs=epochs, verbose = verbose)
+            tensorboard = CreateTensorBoardCallback(self._name) # Create a new folder with current timestamp
+            # Halve the learning rate whenever validation loss hasn't improved for 5 epochs (early stopping waits 15), so the weights settle
+            # and the late-epoch swings in validation accuracy and loss shrink. See utils/TrainingUtils.CreateLearningRateScheduleCallback.
+            # TerminateOnNaN: stop at the first batch whose loss is NaN. A random NaN late in ResNet-50 training otherwise wasted another 10 epochs
+            # (until early stopping) with useless NaN weights. Early stopping still restores the best epoch's weights when training ends, so the
+            # saved model is the last good one.
+            # dense_accuracy,dense_accuracy_1,dense_accuracy_10,dense_accuracy_11,dense_accuracy_12,dense_accuracy_13,dense_accuracy_14,dense_accuracy_15,dense_accuracy_16,dense_accuracy_17,
+            # dense_accuracy_18,dense_accuracy_19,dense_accuracy_2,dense_accuracy_20,dense_accuracy_21,dense_accuracy_22,dense_accuracy_23,dense_accuracy_24,dense_accuracy_25,dense_accuracy_26,
+            # dense_accuracy_27,dense_accuracy_28,dense_accuracy_29,dense_accuracy_3,dense_accuracy_4,dense_accuracy_5,dense_accuracy_6,dense_accuracy_7,dense_accuracy_8,dense_accuracy_9,
+            # dense_loss,loss,learning_rate.
+            callbacks=[tensorboard, TerminateOnNaN()]
+            history = self._model.fit([self._X, self._a0, self._c0], list(self._Y), epochs=epochs, callbacks=callbacks, verbose=verbose)
             PlotModelHistory("LSTM Jazz Solo", history)
             if self._model_path:
                 self._model.save(self._model_path)
@@ -1035,7 +1061,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # def self. __init__(self, path:str, tx:int, hidden_dim:int, values:int, learning_rate:float):
-    jazz = LSTM_Jazz_Solo("data/original_metheny.mid", "models/LSTM_Jazz_Solo.keras", "models/LSTM_Jazz_Solo_Inference.keras", 30, 64, 211, 0.01, 60)
+    jazz = LSTM_Jazz_Solo("LSTM_Jazz_Solo", "data/original_metheny.mid", "models/LSTM_Jazz_Solo.keras", "models/LSTM_Jazz_Solo_Inference.keras", 30, 64, 211, 0.01, 60)
     jazz.BuildTrainModel(300, args.retrain)
     jazz.BuildInferenceModel(100, args.retrain)
     results, indices = jazz.predict_and_sample()
