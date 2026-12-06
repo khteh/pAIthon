@@ -2,7 +2,7 @@ import argparse, pandas as pd, matplotlib.pyplot as plt, shap, numpy
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split, cross_val_score
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score, recall_score
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
 from utils.CorrelationMatrix import CorrelationMatrixHeatMap
@@ -98,6 +98,12 @@ class HeartDisease(DecisionTree):
         print(f"Metrics validation:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_val), self._Y_val):.4f}")
         PlotDecisionTree(self._dt, self._features, ['neg', 'pos'], "Heart Disease Prediction (Decision Tree)", path=self._PlotPath("DecisionTree", "tree")) # Matches with self._dt.classes_
         KFoldCrossValidation(self._dt, self._X_val, self._Y_val, 5, "Heart Disease model scores (Decision Tree)", path=self._PlotPath("DecisionTree", "cross_validation_scores"))
+        # NOTE (Dec 2026): SHAP plots for the single decision tree too (force, summary, dependence, interaction), for comparison with the ensembles.
+        # A single tree is readable from the tree diagram above; its SHAP plots mainly show how much coarser its explanations are than the ensembles'.
+        self._shap = shap.TreeExplainer(self._dt)
+        # Dependence plot: MaxHR, not Age as for the ensembles. This tree (max_depth=3) splits only on ST_Slope_Up, ChestPainType_ASY, Cholesterol, MaxHR and Sex_F;
+        # it never asks about Age, so every patient's SHAP value for Age is exactly 0 and an Age dependence plot is a flat line.
+        self._ExplainSKLearnTreePrediction([("MaxHR", "Sex_M")], self._dt, "DecisionTree", "Decision Tree")
         self._EvaluateTest(self._dt)
 
     def BuildRandomForestModel(self, model_path:str, retrain:bool = False):
@@ -327,6 +333,14 @@ class HeartDisease(DecisionTree):
         model.score(self._X_train, self._Y_train)
         accuracy = model.score(self._X_test, self._Y_test)
         print(f"Accuracy: {accuracy}")
+        # NOTE (Dec 2026): Baseline and recall, as in TreeEnsembleEpidemiologyRiskModel._EvaluateTest.
+        # Baseline: the share of the larger class among the TEST LABELS, no model involved; the accuracy of answering that class for everyone.
+        # In this test set 60 of the 92 patients have heart disease, so it is the "disease for everyone" accuracy: 0.6522.
+        baseline = max(self._Y_test.mean(), 1 - self._Y_test.mean())
+        print(f"Baseline (share of the larger class in the test labels, no model): {baseline}")
+        # Recall (Disease): of the patients who really have heart disease, the share the model flagged as "Disease" at the 0.5 cutoff.
+        # Unrounded here; the classification report below shows it rounded to 2 decimals (row "1").
+        print(f"Recall (Disease): {recall_score(self._Y_test, predictions)}")
 
         # 2. ROC curve
         # Make predictions with probabilities

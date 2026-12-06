@@ -151,7 +151,10 @@ class DecisionTree(ABC):
                 estimator.fit(X_train, Y_train)
                 param_dict = {**param_dict, "n_estimators": n_trees, "early_stopping_rounds": None} # Record what was actually used
             elif "early_stopping_rounds" in fixed_hyperparams:
-                estimator.fit(X_train, Y_train, eval_set = [(X_val, Y_val)])
+                # NOTE (Dec 2026): verbose=False. XGBoost's fit() defaults to verbose=True, which printed one "[459]	validation_0-logloss:0.26607" line per tree for
+                # every grid candidate (thousands of lines). Print one summary line per candidate instead. Use verbose=50 to log every 50th tree when debugging.
+                estimator.fit(X_train, Y_train, eval_set = [(X_val, Y_val)], verbose=False)
+                print(f"Early stopping: {estimator.best_iteration + 1} trees, best validation {next(iter(estimator.evals_result()['validation_0']))}: {estimator.best_score:.5f}")
             else:
                 estimator.fit(X_train, Y_train)
             
@@ -190,6 +193,11 @@ class DecisionTree(ABC):
         Each fold's score is measured on the same held-out part that its early stopping watched, so it is slightly optimistic. Every candidate gets the same treatment,
         so the scores are still fair for ranking the candidates against each other, but they are not an unbiased estimate of performance; use the test set for that.
         Each fold model trains on (k-1)/k of X_train while the final model trains on all of it; the average is used as is, which may be slightly fewer trees than optimal.
+
+        This is xgboost.cv equivalent and here are why this custom fuction is used instead:
+        1. Parameter names: it uses XGBoost's own names, so your settings would need translating (n_estimators → num_boost_round, random_state → seed, learning_rate → eta).
+        2. Data format: it needs your data as a DMatrix, with enable_categorical=True for the categorical columns.
+        3. Metrics: it reports XGBoost metrics like log-loss and error, not your _Evaluate accuracy. The candidate ranking you just asked for would then need a custom metric function.        
         """
         splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=fixed_hyperparams.get("random_state"))
         rows = lambda data, index: data.iloc[index] if hasattr(data, "iloc") else data[index]
@@ -303,27 +311,41 @@ class DecisionTree(ABC):
 
     def _ExplainRandomForestPrediction(self, dependencies):
         """
+        NOTE (Dec 2026): Kept for the existing callers. The work is now in _ExplainSKLearnTreePrediction, which also explains a single DecisionTreeClassifier.
+        """
+        self._ExplainSKLearnTreePrediction(dependencies, self._rf, "RandomForest", "Random Forest")
+
+    def _ExplainSKLearnTreePrediction(self, dependencies, model, model_name:str, display_name:str):
+        """
         You choose to apply **SHAP (SHapley Additive exPlanations)**, a cutting edge method that explains predictions made by black-box machine learning models (i.e. models which are too complex to be understandable by humans as is).
         Given a prediction made by a machine learning model, SHAP values explain the prediction by quantifying the additive importance of each feature to the prediction. SHAP values have their roots in cooperative game theory, where Shapley values are used to quantify the contribution of each player to the game.
         Although it is computationally expensive to compute SHAP values for general black-box models, in the case of trees and forests there exists a fast polynomial-time algorithm. For more details, see the [TreeShap paper](https://arxiv.org/pdf/1802.03888.pdf).
         Use the [shap library](https://github.com/slundberg/shap) to do this for our random forest model.
+
+        NOTE (Dec 2026): Was _ExplainRandomForestPrediction, hard-wired to self._rf. Now explains any scikit-learn tree model whose SHAP values are
+        probabilities per class, i.e. RandomForestClassifier and DecisionTreeClassifier. self._shap must be a shap.TreeExplainer of `model`.
+        model_name: used in the file names, output/<name>_<model_name>_<plot>.png, e.g. "RandomForest", "DecisionTree".
+        display_name: used in the plot titles, e.g. "Random Forest", "Decision Tree".
+        For a single decision tree, expect: SHAP values of exactly 0 for features the tree never splits on (the summary plot shows few features),
+        step-shaped dependence plots (the tree splits each feature at a few cutoffs), and many patients sharing the same risk (one per leaf),
+        so the "highest-risk" patient in the force plot is one of several tied patients.
 
         How to read this chart:
         - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
         - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
         - Note that the exact output of your chart will differ depending on the hyper-parameters that you choose for your model.
         """
-        print(f"\n=== {self._ExplainRandomForestPrediction.__name__} ===")
+        print(f"\n=== {self._ExplainSKLearnTreePrediction.__name__} {display_name} ===")
         # features: ['Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up']
-        if self._rf is None:
-            raise Exception(f"Invalid RandomForestClassifier!")
+        if model is None:
+            raise Exception(f"Invalid {display_name} model!")
         i = 0
         # Work on local copies of the test set sorted by THIS model's predicted risk (highest first), so that:
         # - self._X_test / self._Y_test keep the order _PrepareData created. Every later step (accuracy, ROC/AUC, confusion matrix) uses them,
         #   and re-sorting the features without the labels earlier made those metrics compare each prediction with another patient's label.
         # - each model explains its own highest-risk patient, instead of reusing a ranking cached by whichever model ran first.
         X_test_risk = self._X_test.copy(deep=True)
-        X_test_risk.loc[:, 'risk'] = self._rf.predict_proba(self._X_test)[:, 1]
+        X_test_risk.loc[:, 'risk'] = model.predict_proba(self._X_test)[:, 1]
         X_test_risk = X_test_risk.sort_values(by='risk', ascending=False) # Sort by risk descending
         X_test_sorted = self._X_test.reindex(X_test_risk.index) # Features in descending order of risk
         Y_test_sorted = self._Y_test.reindex(X_test_risk.index) # Labels in the same order as X_test_sorted
@@ -341,7 +363,7 @@ class DecisionTree(ABC):
         print(f"Y: {type(Y)}, {Y.shape}\n{Y}") # 1 scalar value
         print(f"index: {X_test_risk.index[i]}") # index: 414, X: (20,), Y: ()
 
-        prediction = self._rf.predict_proba(X_test_sorted)
+        prediction = model.predict_proba(X_test_sorted)
         print(f"prediction: {prediction.shape}") # (92, 2)
         # https://shap.readthedocs.io/en/latest/generated/shap.TreeExplainer.html
         # https://github.com/shap/shap/issues/4225
@@ -355,7 +377,7 @@ class DecisionTree(ABC):
         assert numpy.isclose(shap_values[i, :, 0].sum() + self._shap.expected_value[0], prediction[i, 0]), f"{bcolors.FAIL}{shap_values[i, :, 0].sum()} + {self._shap.expected_value[0]} = {shap_values[i, :, 0].sum() + self._shap.expected_value[0]} != {prediction[i, 0]}{bcolors.DEFAULT}"
         assert numpy.isclose(shap_values[i, :, 1].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :, 1].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :, 1].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
         print(f"\nForce Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        SHAPForcePlot(self._shap.expected_value[1], shap_value, X_test_sorted.columns, f"Highest-Risk Test Sample (Random Forest)", path=self._PlotPath("RandomForest", "force"))
+        SHAPForcePlot(self._shap.expected_value[1], shap_value, X_test_sorted.columns, f"Highest-Risk Test Sample ({display_name})", path=self._PlotPath(model_name, "force"))
         # class 0 SHAP values
         # explainer.expected_value[0] = class 0 base rate
         # prediction[i, 0]  # class 0 probability for sample i
@@ -374,15 +396,15 @@ class DecisionTree(ABC):
         print(f"Class-1 expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: (2,)
         assert numpy.isclose(shap_values[i, :].sum() + self._shap.expected_value[1], prediction[i, 1]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value[1]} = {shap_values[i, :].sum() + self._shap.expected_value[1]} != {prediction[i, 1]}{bcolors.DEFAULT}"
         print(f"\nSummary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
-        SHAPSummaryPlot(shap_values, X_test_sorted, f"Probability of {self._positive_class} (Random Forest)", path=self._PlotPath("RandomForest", "summary"))
+        SHAPSummaryPlot(shap_values, X_test_sorted, f"Probability of {self._positive_class} ({display_name})", path=self._PlotPath(model_name, "summary"))
         if dependencies is not None and len(dependencies) > 0:
             for dep in dependencies:
                 print(f"dependence_plot: {dep[0]} {dep[1]}")
                 # shap_values are those of class 1 (_positive_class): each point's contribution of dep[0] to the predicted probability of it
-                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{self._plot_feature_names.get(dep[0], dep[0])} vs {self._plot_feature_names.get(dep[1], dep[1])} (Random Forest)", interaction_index=dep[1],
+                SHAPDependencePlot(dep[0], shap_values, X_test_sorted, f"{self._plot_feature_names.get(dep[0], dep[0])} vs {self._plot_feature_names.get(dep[1], dep[1])} ({display_name})", interaction_index=dep[1],
                                    ylabel=f"SHAP value for {dep[0]} (change in probability of {self._positive_class})", interaction_labels=self._category_labels.get(dep[1]), interaction_name=self._plot_feature_names.get(dep[1]),
-                                   path=self._PlotPath("RandomForest", f"dependence_{self._plot_feature_names.get(dep[0], dep[0])}_{self._plot_feature_names.get(dep[1], dep[1])}"))
+                                   path=self._PlotPath(model_name, f"dependence_{self._plot_feature_names.get(dep[0], dep[0])}_{self._plot_feature_names.get(dep[1], dep[1])}"))
         # NOTE (Dec 2026): was self._shap.shap_interaction_values(X_test_sorted), whose result was never used, on all 992 test patients:
         # ~2.5 s per patient, ~40 minutes, so the run looked hung. Now computed for a random sample of 100 patients, split across the CPU cores,
         # and plotted. class_index=1: the positive class (_positive_class), like the other random forest plots.
-        SHAPInteractionPlot(self._shap, X_test_sorted, f"SHAP interaction values: probability of {self._positive_class} (Random Forest)", class_index=1, path=self._PlotPath("RandomForest", "interaction"))
+        SHAPInteractionPlot(self._shap, X_test_sorted, f"SHAP interaction values: probability of {self._positive_class} ({display_name})", class_index=1, path=self._PlotPath(model_name, "interaction"))
