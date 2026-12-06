@@ -2,6 +2,7 @@ import numpy, copy
 from collections import defaultdict, OrderedDict
 from itertools import groupby, zip_longest
 from music21 import *
+from utils.GPU import InitializeGPU
 from utils.TermColour import bcolors
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -1112,6 +1113,7 @@ if __name__ == "__main__":
     Shape of Y: (30, 60, 31)
     Number of chords 19
     """
+    InitializeGPU()
     #__parse_midi_details("data/original_metheny.mid")
     #__parse_midi_part("data/original_metheny.mid", 5) # AssertionError: 28 chords, 21 measures
     parts = separate_parts_original("data/original_metheny.mid") # 'And Then I Knew' by Pat Metheny 

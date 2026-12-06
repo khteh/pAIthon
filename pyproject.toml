@@ -46,6 +46,7 @@ dependencies = [
     "mlflow",
     "tensorflow-cuda13[and-cuda]>=2.22.0",
     "tensorboard>=2.21.0",
+    "mido>=1.3.3",
 ]
 
 [dependency-groups]
