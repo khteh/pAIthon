@@ -60,6 +60,11 @@ class OneHotLayer(Layer):
         n_values = tf.keras.saving.deserialize_keras_object(n_values_config)
         return cls(n_values, **config)
 class LSTM_Jazz_Solo():
+    """
+    Train a model that predicts the next note in a style similar to the jazz music it's trained on. The training is contained in the weights and biases of the model. 
+    Then, use those weights and biases in a new model that predicts a series of notes, and using the previous note to predict the next note. 
+    The weights and biases are transferred to the new model using the global shared layers (`LSTM_cell`, `densor`, `reshaper`)
+    """
     _name:str = None
     _path:str = None
     _circuit_breaker = None
