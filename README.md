@@ -100,6 +100,12 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - Log Perplexity and Loss:
   ![GRU Character Generation Log Perplexity](images/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
 
+## LSTM Music Generation
+
+- `Sequence.LSTM_Jazz_Solo`
+- Generated `.midi` and `.wav`in the output folder.
+- Play the generated `.wav` using `alsa-utils` `aplay` in the BASH shell.
+
 ## LSTM Name Entity Recognition
 
 - Unidirection LSTM
