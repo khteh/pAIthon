@@ -16,9 +16,8 @@ from tensorflow.keras.callbacks import TerminateOnNaN, Callback
 from tqdm import tqdm
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
-from numpy.random import Generator, PCG64DXSM
-
 from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback, CreateTensorBoardCallback
+from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 # https://towardsdatascience.com/generating-music-using-deep-learning-cb5843a9d55e/
 # https://github.com/evancchow/jazzml
@@ -137,6 +136,9 @@ class CoarseValidation(Callback):
     probabilities over every value with that type and duration. This is the score used to tune DEFAULT_EPOCHS. Unlike Keras's
     val_loss it does not explode for values the training measures never contain (see NUMBER OF EPOCHS).
     Must come BEFORE the EarlyStopping callback in the callbacks list: Keras passes the same logs dict along the list.
+
+    nll stands for negative log-likelihood, a standard concept: the same quantity as categorical cross-entropy, the loss this model trains with.
+    coarse is the new part: it scores a simplified version of each grammar value.    
     """
     def __init__(self, inputs, Y, indices_tones):
         super().__init__()
@@ -278,7 +280,7 @@ class LSTM_Jazz_Solo():
         # dense_accuracy_17,dense_accuracy_18,dense_accuracy_19,dense_accuracy_2,dense_accuracy_20,dense_accuracy_21,dense_accuracy_22,dense_accuracy_23,dense_accuracy_24,dense_accuracy_25,
         # dense_accuracy_26,dense_accuracy_27,dense_accuracy_28,dense_accuracy_29,dense_accuracy_3,dense_accuracy_4,dense_accuracy_5,dense_accuracy_6,dense_accuracy_7,dense_accuracy_8,
         # dense_accuracy_9,dense_loss,loss
-        #self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_coarse_nll", "min", EARLY_STOPPING_PATIENCE)
 
     def BuildTrainModel(self, epochs:int = None, verbose:int = 0, retrain: bool = False, early_stopping: bool = False):
         """
@@ -395,8 +397,7 @@ class LSTM_Jazz_Solo():
                 max_epochs = epochs or MAX_EPOCHS
                 n_a = self._LSTM_cell.units
                 val_inputs = [self._X_val, numpy.zeros((self._X_val.shape[0], n_a)), numpy.zeros((self._X_val.shape[0], n_a))]
-                callbacks = [tensorboard, TerminateOnNaN(), CoarseValidation(val_inputs, self._Y_val, self._indices_tones),
-                             CreateCircuitBreakerCallback("val_coarse_nll", "min", EARLY_STOPPING_PATIENCE)]
+                callbacks = [CoarseValidation(val_inputs, self._Y_val, self._indices_tones), tensorboard, TerminateOnNaN(), self._circuit_breaker]
                 history = self._fit(self._X, self._Y, max_epochs, callbacks, verbose, validation=(self._X_val, self._Y_val))
                 scores = history.history["val_coarse_nll"]
                 self._best_epoch = int(numpy.argmin(scores)) + 1     # epochs are counted from 1
