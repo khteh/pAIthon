@@ -12,6 +12,9 @@ from utils.DecisionTreeViz import PlotDecisionTree
 from utils.GPU import InitializeGPU
 from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
+from sklearn.metrics import accuracy_score, classification_report, roc_curve, roc_auc_score, recall_score
+from utils.ROCCurve import PlotROCCurve
+from utils.ConfusionMatrix import ConfusionMatrix
 class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
     """
     Tree based models by predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset.
@@ -124,6 +127,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         print(f"Test dataset Subgroup size: {subgroup}, C-Index: {cindex}")
         #PlotDecisionTree(self._rf, self._X_test.columns, ['neg', 'pos'], "Epidemiology Risk Model (Decision Tree)") AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
         self._ExplainRandomForestPrediction([("Age", "Sex"), ("Poverty index", "Age")])
+        self._EvaluateTest(self._rf) # NOTE (Dec 2026): test-set C-Index, accuracy, ROC curve, confusion matrix and report, like TreeEnsembleHeartDisease
 
     def BuildXGBoost(self, model_path:str, retrain:bool = False):
         """
@@ -194,6 +198,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         print(f"Test dataset Subgroup size: {subgroup}, C-Index: {cindex}")
         #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "Epidemiology Risk Model (XGBoost)") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
         self._ExplainXGBoostPrediction([("Age", "Sex"), ("Poverty index", "Age")])
+        self._EvaluateTest(self._xgb) # NOTE (Dec 2026): test-set C-Index, accuracy, ROC curve, confusion matrix and report, like TreeEnsembleHeartDisease
   
     def _PrepareData(self):
         """
@@ -288,6 +293,51 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         performance = CIndex(y_subgroup.values, y_subgroup_preds)
         return performance, subgroup_size
     
+    def _EvaluateTest(self, model):
+        """
+        NOTE (Dec 2026): Added. The module used to report only the train and validation C-Index, and nothing on the whole test set, so the
+        models could not be compared on held-out data the way TreeEnsembleHeartDisease does.
+
+        C-Index vs AUC: for a yes/no outcome like this one (death within the threshold, with no censoring left after _PrepareData's filter),
+        the C-Index computed by utils.CIndex (lifelines.concordance_index) is exactly the ROC AUC: the probability that a person who died
+        gets a higher predicted risk than one who survived, with ties counted as half. Both are printed; they should agree.
+
+        Accuracy: only ~13% of the kept participants died within 10 years, so a model that predicts "survived" for everyone is already ~87%
+        accurate. The majority-class baseline is printed next to the accuracy for that reason. Accuracy, the confusion matrix and the report
+        use the default 0.5 probability cutoff (model.predict()); the C-Index / AUC and the ROC curve use no cutoff.
+        """
+        print(f"\n=== {self._EvaluateTest.__name__} {type(model).__name__} ===")
+        model_name = self._ModelName(model) # e.g. RandomForest, for the file names: output/<name>_<model>_<plot>.png
+        title = f"{self._positive_class.capitalize()} ({model_name})"
+        probabilities = model.predict_proba(self._X_test)[:, 1] # Probability of class 1 (True): {self._positive_class}
+        predictions = model.predict(self._X_test)
+
+        # 1. C-Index and AUC (threshold-free ranking)
+        auc_score = roc_auc_score(self._Y_test, probabilities)
+        print(f"Test C-Index: {CIndex(self._Y_test, probabilities)}")
+        print(f"AUC Score: {auc_score}")
+
+        # 2. Accuracy at the 0.5 cutoff, with the majority-class baseline
+        # NOTE (Dec 2026): The baseline is the share of the larger class among the TEST LABELS (here: survivors). It uses no model predictions; it is
+        # the accuracy a model would get by answering "survived" for everyone. Printed on its own line so it isn't mistaken for a model's result.
+        baseline = max(self._Y_test.mean(), 1 - self._Y_test.mean())
+        print(f"Accuracy: {accuracy_score(self._Y_test, predictions)}")
+        print(f"Baseline (share of the larger class in the test labels, no model): {baseline}")
+        # NOTE (Dec 2026): Recall (Died): of the people who actually died within the threshold, the share the model flagged as "Died" at the 0.5 cutoff.
+        # Unrounded here; the classification report below shows it rounded to 2 decimals.
+        print(f"Recall (Died): {recall_score(self._Y_test, predictions)}")
+
+        # 3. ROC curve
+        fpr, tpr, thresholds = roc_curve(self._Y_test, probabilities)
+        PlotROCCurve(fpr, tpr, title, auc_score, path=self._PlotPath(model_name, "roc"))
+
+        # 4. Confusion matrix. Labels False / True (y = time < threshold, see _PrepareData)
+        ConfusionMatrix(self._Y_test, predictions, f"{title} Confusion Matrix", ["Survived", "Died"], path=self._PlotPath(model_name, "confusion_matrix"))
+
+        # 5. Classification report: precision, recall and F1 per class. Recall of "Died" shows how many deaths the 0.5 cutoff catches.
+        print("Classification Report:")
+        print(classification_report(self._Y_test, predictions, target_names=["Survived", "Died"]))
+
     def _Evaluate(self, Y, probabilities):
         """
         Method used by the DecisionTree base class to score the model selection process.
