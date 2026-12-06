@@ -1,11 +1,9 @@
-import argparse, numpy, copy, traceback, tensorflow as tf, math
-from itertools import zip_longest
-from collections import defaultdict
+import argparse, numpy, copy, os, tensorflow as tf, shutil, subprocess, wave
+from itertools import zip_longest, groupby
+from collections import OrderedDict
 from pathlib import Path
 from music21 import *
 from mido import MidiFile
-from pydub import AudioSegment
-from pydub.generators import Sine
 from keras import saving
 from tensorflow.keras.saving import serialize_keras_object
 from tensorflow.keras.layers import Dense, Activation, Dropout, Input, LSTM, Reshape, Layer, RepeatVector
@@ -28,6 +26,30 @@ rng = Generator(PCG64DXSM())
 # https://github.com/cuthbertLab/music21/issues/1813
 # https://github.com/jisungk/deepjazz/issues/26
 # https://github.com/thamsuppp/MusicGenDL/issues/4
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# NOTE ON MUSIC21 VERSIONS (why the original deepjazz / DeepLearning.AI preprocess.py fails on music21 >= 7)
+# ---------------------------------------------------------------------------------------------------------------------
+# The original code was written against music21 ~2.x (2016). Three behaviour changes break it on current music21:
+#   1. converter.parse() now returns a Score whose FIRST element (score[0]) is a metadata.Metadata object. All of the
+#      original's hard-coded indices (melody = midi_data[5], accompaniment = parts [0, 1, 6, 7]) are therefore off by
+#      one: midi_data[5] is now "Piano Elec." (no voices, ends at beat 300) instead of "Guitar" (Pat Metheny's melody).
+#      That is why `melody1, melody2 = ...getElementsByClass(stream.Voice)` raises "not enough values to unpack" and why
+#      the measure/chord counts no longer match (the `assert len(chords) == len(measures)` at preprocess.py line 130).
+#      Fix: index score.parts (Parts only, no Metadata) instead of the Score itself.
+#   2. MIDI import now builds Measures, and Voices live INSIDE each Measure instead of directly under the Part. The
+#      original "take the two Voices of the Part and merge voice 2 into voice 1" is equivalent to flattening the Part.
+#   3. Imported MIDI is quantised by default (snapped to 16ths / triplets). This moves the melody's last note onto beat
+#      548, the end of the solo window, which would otherwise create a stray one-note 20th measure.
+# With these three fixes the pipeline reproduces the notebook: 19 measures/chords, 18 abstract grammars,
+# ~211 grammar tokens with ~87 unique values (the notebook reports 90).
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Part indices, counted in score.parts (i.e. WITHOUT the Metadata element). These match the original deepjazz numbering.
+MELODY_PART = 5            # Guitar: Pat Metheny's solo line, the melody the model learns from
+COMP_PARTS = [0, 1, 6, 7]  # Piano, Bass, Trumpet, French Horn: the accompaniment kept by the original author
+# The accompanied solo occupies quarter-note offsets [476, 548) of "And Then I Knew" = 18 measures of 4/4.
+SOLO_START, SOLO_END = 476, 548
 @saving.register_keras_serializable()
 class ArgMaxLayer(Layer):
     def call(self, x):
@@ -88,8 +110,15 @@ class LSTM_Jazz_Solo():
     _inference_model_path:str = None
     def __init__(self, name:str, path:str, model_path, inference_model_path:str, tx:int, hidden_dim:int, values:int, learning_rate:float, batch_size:int):
         """
+        name: used for the TensorBoard log folder.
+        path: the source MIDI file (data/original_metheny.mid).
+        model_path / inference_model_path: where the trained / inference models are saved and loaded from.
         tx: length of the sequences in the corpus. Tx LSTM cells where each cell is responsible for learning the following note based on the previous note and context.
-        ty: #time steps to generate
+        hidden_dim: n_a, the size of the LSTM hidden state (64 in the notebook).
+        values: the EXPECTED number of unique musical values. It is only used as a sanity check: the real vocabulary size is
+                whatever the data produces (87 with current music21; the notebook reports 90) and it is what sizes the
+                Reshape / Dense layers. Pass None to skip the check.
+        learning_rate / batch_size: Adam learning rate and the number of training windows m (60 in the notebook).
         """
         self._name = name
         self._path = path
@@ -97,17 +126,35 @@ class LSTM_Jazz_Solo():
         self._inference_model_path = inference_model_path
         self._Tx = tx
         self._hidden_dim = hidden_dim
-        self._N_values = values
         self._learning_rate = learning_rate
         self._batch_size = batch_size
+        # _PrepareData() parses the MIDI, extracts the abstract grammars and sets self._N_values from the data.
+        # It must run BEFORE the layers below are created, because their sizes depend on self._N_values.
         self._PrepareData()
+        if values and values != self._N_values:
+            print(f"WARNING: expected {values} unique values but the data has {self._N_values}. Using {self._N_values}.")
+        # The three shared layers. Calling the SAME layer objects at every time step (in BuildTrainModel and
+        # BuildInferenceModel) is what makes all Tx / Ty steps share one set of weights.
         self._reshaper = Reshape((1, self._N_values))                  # Used in Step 2.B of djmodel(), below
-        self._LSTM_cell = LSTM(self._hidden_dim, return_state = True)         # Used in Step 2.C
+        self._LSTM_cell = LSTM(self._hidden_dim, return_state = True)  # Used in Step 2.C
         self._densor = Dense(self._N_values, activation='softmax')     # Used in Step 2.D
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
-            self._model = load_model(self._model_path)
-        if self._inference_model_path and len(self._inference_model_path) and Path(self._inference_model_path).exists() and Path(self._inference_model_path).is_file():
+            model = load_model(self._model_path)
+            # A model saved before the grammar fix was trained on a different vocabulary (e.g. 211 per-measure chords).
+            # Its input width would not match the new data, so ignore it and train from scratch.
+            if model.inputs[0].shape[-1] != self._N_values:
+                print(f"Saved model expects {model.inputs[0].shape[-1]} values but the data has {self._N_values}: ignoring it, a new model will be trained.")
+            else:
+                self._model = model
+                # IMPORTANT: load_model() creates NEW layer objects. The self._LSTM_cell / self._densor created above are
+                # still untrained, so point them at the loaded (trained) layers. Otherwise BuildInferenceModel() would
+                # build the inference model from untrained weights and generate random notes.
+                self._LSTM_cell = next(l for l in model.layers if isinstance(l, LSTM))
+                self._densor = next(l for l in model.layers if isinstance(l, Dense))
+                self._reshaper = next(l for l in model.layers if isinstance(l, Reshape))
+        if self._model and self._inference_model_path and len(self._inference_model_path) and Path(self._inference_model_path).exists() and Path(self._inference_model_path).is_file():
+            # Only reuse a saved inference model together with its trained model; on its own it could be stale.
             print(f"Using saved model {self._inference_model_path}...")
             self._inference_model = load_model(self._inference_model_path)
         # Early stopping watches validation LOSS, for this model and the two ResNet subclasses, which inherit it. With ~490 validation images,
@@ -207,8 +254,15 @@ class LSTM_Jazz_Solo():
             expand_nested=True,
             show_layer_activations=True)
         if new_model or retrain:
+            # n_a used to be defined only inside "if not self._model:" above, so retraining a model loaded from disk
+            # (-r with an existing models/LSTM_Jazz_Solo.keras) raised NameError. Read it from the shared layer instead.
+            n_a = self._LSTM_cell.units
+            # The initial hidden and cell states are zeros for every training window.
             self._a0 = numpy.zeros((self._batch_size, n_a))
             self._c0 = numpy.zeros((self._batch_size, n_a))
+            # Remember that the shared layers changed, so BuildInferenceModel() rebuilds the inference model from them
+            # instead of reusing a stale one saved after an earlier training run.
+            self._trained = True
             tensorboard = CreateTensorBoardCallback(self._name) # Create a new folder with current timestamp
             # Halve the learning rate whenever validation loss hasn't improved for 5 epochs (early stopping waits 15), so the weights settle
             # and the late-epoch swings in validation accuracy and loss shrink. See utils/TrainingUtils.CreateLearningRateScheduleCallback.
@@ -239,9 +293,10 @@ class LSTM_Jazz_Solo():
         inference_model -- Keras model instance
         """
         print(f"\n=== {self.BuildInferenceModel.__name__} ===")
-        new_model = not self._inference_model
-        if not self._inference_model:
-            self._Ty = ty
+        self._Ty = ty
+        # Rebuild when asked to, when there is no inference model yet, or when the shared layers were (re)trained in this
+        # run: a saved inference model holds its own copy of the weights, so after retraining it would be out of date.
+        if retrain or not self._inference_model or getattr(self, '_trained', False):
             # Get the shape of input values
             n_values = self._densor.units
             # Get the number of the hidden state vector
@@ -299,91 +354,124 @@ class LSTM_Jazz_Solo():
             if self._inference_model_path:
                 self._inference_model.save(self._inference_model_path)
                 print(f"Model saved to {self._inference_model_path}.")
+        else:
+            # Reusing a saved inference model: its number of steps is fixed by how it was built, which may differ from ty.
+            self._Ty = len(self._inference_model.outputs)
 
-    def predict_and_sample(self):
+    def predict_and_sample(self, temperature: float = 0.0):
         """
         Predicts the next value of values using the inference model.
-        
-        Arguments:
-        x_initializer -- numpy array of shape (1, 1, 90), one-hot vector initializing the values generation
+
+        x_initializer -- numpy array of shape (1, 1, N_values), all zeros: the same "start" vector that X[:, 0] holds during training
         a_initializer -- numpy array of shape (1, n_a), initializing the hidden state of the LSTM_cell
-        c_initializer -- numpy array of shape (1, n_a), initializing the cell state of the LSTM_cel
-        
+        c_initializer -- numpy array of shape (1, n_a), initializing the cell state of the LSTM_cell
+
+        temperature -- 0 (default) reproduces the notebook: the inference model picks the argmax at every step. Because the
+                       inputs are always zeros, argmax produces the SAME Ty values on every call, so every measure of the
+                       generated solo is built from the same grammar (only the random note choices in _unparse_grammar differ).
+                       temperature > 0 samples each value from softmax(log(p) / temperature) instead, stepping the trained
+                       LSTM_cell / densor directly. Lower (e.g. 0.5) stays close to argmax, higher (e.g. 1.0) is more varied.
+
         Returns:
-        results -- numpy-array of shape (Ty, 90), matrix of one-hot vectors representing the values generated
+        results -- numpy-array of shape (Ty, N_values), matrix of one-hot vectors representing the values generated
         indices -- numpy-array of shape (Ty, 1), matrix of indices representing the values generated
         """
-        x_initializer = numpy.zeros((1, 1, self._N_values))
-        a_initializer = numpy.zeros((1, self._LSTM_cell.units))
-        c_initializer = numpy.zeros((1, self._LSTM_cell.units))        
-        n_values = x_initializer.shape[2]
-        
-        # Step 1: Use your inference model to predict an output sequence given x_initializer, a_initializer and c_initializer.
-        pred = self._inference_model.predict([x_initializer, a_initializer, c_initializer])
-        # Step 2: Convert "pred" into an numpy.array() of indices with the maximum probabilities
-        indices = tf.math.argmax(pred, axis=-1)
+        n_values = self._N_values
+        n_a = self._LSTM_cell.units
+        if temperature and temperature > 0:
+            # Step-by-step generation with the shared, trained layers. This is the same computation the inference model
+            # performs (LSTM step -> Dense softmax -> feed the chosen value back in), except that the next value is
+            # sampled instead of taken with argmax.
+            x = numpy.zeros((1, 1, n_values), dtype=numpy.float32)
+            a = numpy.zeros((1, n_a), dtype=numpy.float32)
+            c = numpy.zeros((1, n_a), dtype=numpy.float32)
+            chosen = []
+            for _ in range(self._Ty):
+                _, a, c = self._LSTM_cell(x, initial_state=[a, c])
+                p = self._densor(a).numpy()[0].astype(numpy.float64)
+                logp = numpy.log(p + 1e-12) / temperature      # temperature scaling in log space
+                p = numpy.exp(logp - logp.max())               # subtract max for numerical stability
+                p /= p.sum()
+                idx = int(rng.choice(n_values, p=p))
+                chosen.append(idx)
+                x = numpy.zeros((1, 1, n_values), dtype=numpy.float32)
+                x[0, 0, idx] = 1                               # one-hot of the chosen value is the next input
+            indices = numpy.array(chosen).reshape(-1, 1)
+        else:
+            x_initializer = numpy.zeros((1, 1, n_values))
+            a_initializer = numpy.zeros((1, n_a))
+            c_initializer = numpy.zeros((1, n_a))
+            # Step 1: Use your inference model to predict an output sequence given x_initializer, a_initializer and c_initializer.
+            # pred is a list of Ty arrays, each of shape (1, N_values).
+            pred = self._inference_model.predict([x_initializer, a_initializer, c_initializer], verbose=0)
+            # Step 2: Convert "pred" into a numpy.array() of indices with the maximum probabilities -> shape (Ty, 1)
+            indices = numpy.argmax(numpy.asarray(pred), axis=-1)
         # Step 3: Convert indices to one-hot vectors, the shape of the results should be (Ty, n_values)
         results = to_categorical(indices, num_classes=n_values)
         return results, indices
 
-    def generate_music(self, path:str, diversity = 0.5):
+    def generate_music(self, path:str, temperature: float = 0.0, measures: int = None, clip: bool = False):
         """
+        Improvises over the original piano chords, one measure at a time.
         Generates music using a model trained to learn musical patterns of a jazz soloist. Creates an audio stream
         to save the music and play it.
-        
+
+        For every measure of the original accompaniment, the model generates a sequence of abstract grammar values
+        (e.g. "C,0.250,<m2,P-4>": a Chord tone lasting a 16th note, within a minor 2nd up / perfect 4th down of the
+        previous note). _unparse_grammar() then turns each value into a concrete note that fits that measure's chords.
+
         Arguments:
-        model -- Keras model Instance, output of djmodel()
-        indices_tones -- a python dictionary mapping indices (0-77) into their corresponding unique tone (ex: A,0.250,< m2,P-4 >)
-        temperature -- scalar value, defines how conservative/creative the model is when generating music
-        
+        path -- output MIDI file. A .wav rendering is written next to it.
+        temperature -- see predict_and_sample(). 0 = notebook behaviour (argmax).
+        measures -- how many accompaniment measures to improvise over. None = notebook behaviour:
+                    int(len(chords) / 3) - 1 = 5 measures (~9 s at 130 bpm). The maximum is len(chords) - 1 = 18 (~33 s).
+        clip -- the notebook generates Ty = 50 values per measure, which add up to ~7-8 beats, so each "measure" spills
+                into the next one and two melodic lines overlap. clip=True keeps only what fits in the measure's 4 beats.
+
         Returns:
-        predicted_tones -- python list containing predicted tones
+        out_stream -- the music21 Stream that was written to the MIDI file
         """
         print(f"\n=== {self.generate_music.__name__} ===")
         # set up audio stream
         out_stream = stream.Stream()
-        
+
         # Initialize chord variables
         curr_offset = 0.0                                     # variable used to write sounds to the Stream.
-        num_chords = int(len(self._music_data['chords']) / 3)                     # number of different set of chords
-        
+        # self._chords is an OrderedDict {measure number: [piano Chord, ...]}. Measure 0 holds only the header objects
+        # (instrument, tempo, key, time signature) at offset 0, which is why the loop below starts at 1.
+        num_chords = (measures + 1) if measures else int(len(self._chords) / 3)   # number of different set of chords
+        num_chords = min(num_chords, len(self._chords))
+
         print("Predicting new values for different set of chords.")
-        # Loop over all 18 set of chords. At each iteration generate a sequence of tones
-        # and use the current chords to convert it into actual sounds 
+        # Loop over the sets of chords. At each iteration generate a sequence of tones
+        # and use the current chords to convert it into actual sounds
         for i in tqdm(range(1, num_chords)):
-            
+
             # Retrieve current chord from stream
             curr_chords = stream.Voice()
-            
-            # Loop over the chords of the current set of chords
-            #print(f"chords: {type(self._music_data['chords'])} {self._music_data['chords'][:10]}")
-            for j in self._music_data['chords'][i]:
-                # Add chord to the current chords with the adequate offset, no need to understand this
+
+            # Loop over the chords of the current set of chords. j.offset is the absolute offset in the song (e.g. 493.75);
+            # "% 4" makes it relative to the start of the measure (1.75) so the chords line up with the generated notes,
+            # whose offsets also start at 0 for each measure.
+            for j in self._chords[i]:
                 curr_chords.insert((j.offset % 4), j)
-                #print(type(j))
-            
-            # Generate a sequence of tones using the model
-            _, indices = self.predict_and_sample()
-            indices = indices.numpy()
-            #print(f"indices: {type(indices)} {indices.shape}")
-            indices = list(indices.squeeze())
-            #print(f"{len(indices)} indices: {type(indices[0])}")
-            #print(f"self._indices_tones: {type(self._indices_tones)}")
-            pred = [self._indices_tones[p] for p in indices] # list[<music21.chord.Chord>]
-            #print(f"pred: {type(pred)} {type(pred[0])}")
-            predicted_tones = 'C,0.25 '
-            for k in range(len(pred) - 1):
-                predicted_tones += pred[k].fullName + ' ' 
-            
-            predicted_tones +=  pred[-1].fullName
-                    
+
+            # Generate a sequence of tones using the model. indices: (Ty, 1) -> flat list of Ty ints
+            _, indices = self.predict_and_sample(temperature)
+            indices = [int(p) for p in numpy.asarray(indices).reshape(-1)]
+            # Map each index back to its abstract grammar string, e.g. 'S,0.250,<m3,P-4>'
+            pred = [self._indices_tones[p] for p in indices]
+            # The original always starts each measure with a chord tone of a 16th note, which gives _unparse_grammar
+            # a first note to compute the <lower, upper> interval ranges of the following values from.
+            predicted_tones = 'C,0.25 ' + ' '.join(pred)
+
             #### POST PROCESSING OF THE PREDICTED TONES ####
             # We will consider "A" and "X" as "C" tones. It is a common choice.
             predicted_tones = predicted_tones.replace(' A',' C').replace(' X',' C')
 
-            # Pruning #1: smoothing measure
+            # Pruning #1: smoothing measure (round durations up/down to multiples of a 16th note)
             predicted_tones = self._prune_grammar(predicted_tones)
-            
+
             # Use predicted tones and current chords to generate sounds
             sounds = self._unparse_grammar(predicted_tones, curr_chords)
 
@@ -393,9 +481,15 @@ class LSTM_Jazz_Solo():
             # Quality assurance: clean up sounds
             sounds = self._clean_up_notes(sounds)
 
+            if clip:
+                # Keep only the notes that start inside this measure and cut the last one at the bar line.
+                sounds = [s for s in sounds if s.offset < 4.0]
+                for s in sounds:
+                    s.quarterLength = min(s.quarterLength, 4.0 - s.offset)
+
             # Print number of tones/notes in sounds
             print(f'Generated {len([k for k in sounds if isinstance(k, note.Note)])} sounds using the predicted values for the set of chords ("{i}") and after pruning')
-            
+
             # Insert sounds into the output stream
             for m in sounds:
                 out_stream.insert(curr_offset + m.offset, m)
@@ -403,18 +497,20 @@ class LSTM_Jazz_Solo():
                 out_stream.insert(curr_offset + mc.offset, mc)
 
             curr_offset += 4.0
-            
+
         # Initialize tempo of the output stream with 130 bit per minute
         out_stream.insert(0.0, tempo.MetronomeMark(number=130))
 
-        # Save audio stream to fine
+        # Save audio stream to file
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         mf = midi.translate.streamToMidiFile(out_stream)
         mf.open(path, 'wb')
         mf.write()
         print(f"Your generated music is saved in {path}") # $ fluidsynth output/lstm_jazz.mid
         mf.close()
         self._mid2wav(path)
-    
+        return out_stream
+
     ''' Given a grammar string and chords for a measure, returns measure notes. '''
     def _unparse_grammar(self, m1_grammar, m1_chords):
         m1_elements = stream.Voice()
@@ -579,255 +675,169 @@ class LSTM_Jazz_Solo():
     def _PrepareData(self):
         """
         What are musical "values"?
-        You can informally think of each "value" as a note, which comprises a pitch and duration. For example, if you press down a specific piano key for 0.5 seconds, then you have just played a note. In music theory, a "value" is actually more complicated than this -- specifically, it also captures the information needed to play multiple notes at the same time. 
-        For example, when playing a music piece, you might press down two piano keys at the same time (playing multiple notes at the same time generates what's called a "chord"). But you don't need to worry about the details of music theory for this assignment. 
+        You can informally think of each "value" as a note, which comprises a pitch and duration. For example, if you press down a specific piano key for 0.5 seconds, then you have just played a note. In music theory, a "value" is actually more complicated than this -- specifically, it also captures the information needed to play multiple notes at the same time.
+        For example, when playing a music piece, you might press down two piano keys at the same time (playing multiple notes at the same time generates what's called a "chord"). But you don't need to worry about the details of music theory for this assignment.
+
+        Concretely, a value here is one token of the ABSTRACT GRAMMAR used by deepjazz (Gillick, Tang & Keller, 2009):
+            "<type>,<duration>[,<lower interval>,<upper interval>]"     e.g.  "S,0.250,<m2,P-4>"
+            type      C = chord tone, S = scale tone, A = approach tone (a half step from a chord tone), X = other, R = rest
+            duration  in quarter notes (0.250 = 16th note)
+            <..>      the pitch range, relative to the previous note, that the next note must fall in
+        A value does NOT store an absolute pitch: the pitch is chosen at generation time to fit whatever chord is playing.
+        That is what lets a model trained on 18 measures improvise over any chord progression.
 
         Music as a sequence of values
         * This python module will obtain a dataset of values, and will use an RNN model to generate sequences of values.
-        * This music generation system will use 90 unique values. 
+        * With current music21 this gives ~87 unique values (the notebook reports 90).
+
+        This replaces the earlier _extract_complex_grammar() (one chordified pitch-class set per measure). That approach could
+        not work for this model: (a) music21 Chord objects hash by identity, so set(chords) made every measure a unique
+        "value" (211 values for 211 measures, each seen exactly once: nothing to learn), and (b) generate_music() feeds the
+        values to _prune_grammar() / _unparse_grammar(), which only understand grammar strings, not Chord.fullName text.
         """
-        #self._extract_complex_grammar1()
-        self._extract_complex_grammar()
-        self._corpus = self._music_data['chords']
-        assert self._N_values == len(set(self._corpus))
-        self._tones_indices, self._indices_tones = self._get_corpus_data()
+        print(f"\n=== {self._PrepareData.__name__} ===")
+        # 1. Parse the MIDI into the solo's melody measures and the piano chords of each measure.
+        measures, self._chords = self._parse_midi()
+        # 2. Turn every melody measure into one abstract grammar string (space-separated values).
+        self._abstract_grammars = self._get_abstract_grammars(measures, self._chords)
+        # 3. The corpus is the concatenation of all values; the vocabulary is the set of unique values.
+        self._corpus, values, self._tones_indices, self._indices_tones = self._get_corpus_data(self._abstract_grammars)
+        self._N_values = len(values)
+        # 4. Cut the corpus into m = batch_size random windows of Tx values -> training X, Y.
         self._X, self._Y = self._data_processing()
-        if isinstance(self._music_data, dict):
-            print(f"Total Measures: {len(self._music_data['measures'])}")
-            print(f"Unique Grammars Found: {self._music_data['unique_grammar_count']}")
-            print("-" * 30)
-            print("Sample Vocabulary (First 15 Unique Tokens):")
-            # Print a sample of the complex names found
-            for chord_name, token in list(self._music_data['vocabulary_map'].items())[:15]:
-                print(f"{token} : {chord_name}")
-            print("-" * 30)
-            print(f"Grammar Sequence Length: {len(self._music_data['grammar_sequence'])}")
-            print("First 20 tokens of the sequence:")
-            print(self._music_data['grammar_sequence'][:20])
-        else:
-            print(self._music_data)
         """
-        number of training examples: 60
-        Tx (length of sequence): 30
-        total # of unique values: 211
-        X: (60, 30, 211)
-        Y: (30, 60, 211)
+        Expected output with current music21:
+        measures/chords: 19, abstract grammars: 18
+        corpus length: 211, total # of unique values: 87
+        X: (60, 30, 87)
+        Y: (30, 60, 87)
         """
+        print(f'measures/chords: {len(self._chords)}, abstract grammars: {len(self._abstract_grammars)}')
+        print(f'corpus length: {len(self._corpus)}')
         print(f'number of training examples: {self._X.shape[0]}')
         print(f'Tx (length of sequence): {self._X.shape[1]}')
         print(f'total # of unique values: {self._N_values}')
         print(f'X: {self._X.shape}')
         print(f'Y: {self._Y.shape}')
-        print(f"# chords: {len(self._music_data['chords'])}, type: {type(self._music_data['chords'][0])}")
-        print(f"# chord symbols: {len(self._music_data['chord_symbols'])}, type: {type(self._music_data['chord_symbols'][0])}")
+        print(f'first values of the corpus: {self._corpus[:5]}')
 
-    def _extract_complex_grammar(self):
+    def _window(self, part_flat):
         """
-        With the follup-up question to Gemini, it gives me 2 choices and this is choice-A.
+        Return a flat Part with the header objects (instrument, tempo, key, time signature) at offset 0 plus the notes,
+        chords and rests that START inside the solo window [SOLO_START, SOLO_END).
 
-        The reason you are only getting ~26 unique grammars is likely because the previous code looked only at the Guitar (Melody) track.
-        In MIDI files, melody tracks are often monophonic (one note at a time) or sparse. To capture the harmonic complexity of Pat Metheny's music (extended chords like maj7, #11, 13, etc.) and reach a vocabulary size of ~90, you must analyze the accompaniment (Piano and Bass) or the entire score simultaneously.
-        Here is the updated solution using music21. This version uses chordify() to squash all instruments into a single timeline, creating a full harmonic analysis for every measure. It also uses Pitch Class Sets (Normal Order) instead of simple names to distinguish complex jazz voicings (e.g., distinguishing a Cmaj7 from a Cmaj9).
-
-        Key Changes Made
-        score.chordify(): Instead of isolating the guitar part, this function collapses the Piano, Bass, Strings, and Guitar into a single stream. This ensures that if the Bass plays a 'C' and the Piano plays 'E G B', the code recognizes a C Major 7 chord, rather than just isolated notes.
-        measure_chord.normalOrder: Instead of looking for generic names like "C Major" (which groups many variations together), this looks at the exact Pitch Class Set (e.g., (0, 4, 7, 10)). This is far more granular and will significantly increase the number of unique grammars found, likely hitting your target of ~90.    
+        The end boundary is excluded (the original used includeEndBoundary=True and then deleted the comp's extra last
+        measure). With modern quantisation the melody's last note is snapped onto beat 548 too, so excluding the
+        boundary is the clean way to get the same 18 musical measures for both melody and accompaniment.
         """
-        print(f"\n=== {self._extract_complex_grammar.__name__} ===")
-        # 1. Load the MIDI file
-        try:
-            score = converter.parse(self._path)
-        except Exception as e:
-            return f"Error loading file: {e}"
+        out = stream.Part()
+        for cls in (instrument.Instrument, tempo.MetronomeMark, key.KeySignature, meter.TimeSignature):
+            for el in part_flat.getElementsByClass(cls):
+                out.insert(0, el)
+        for el in part_flat.getElementsByOffset(SOLO_START, SOLO_END, includeEndBoundary=False, mustBeginInSpan=True).notesAndRests:
+            out.insert(el.offset, el)
+        return out
 
-        # 2. 'Chordify' the Score
-        # This compresses all tracks (Guitar, Piano, Bass, Strings) into one 
-        # vertical harmonic structure. This captures the full chord voicing.
-        print("Chordifying score (analyzing all instruments)...")
-        chordified_score = score.chordify()
-
-        extracted_chords = []
-        extracted_measures = []
-        extracted_grammars = []
-        
-        # 3. Iterate through measures
-        # We use the chordified score to ensure we capture the harmony of the measure
-        measures = chordified_score.makeMeasures()
-        
-        for m in measures.getElementsByClass('Measure'):
-            for voice in m.getElementsByClass('Voice'):
-                #print(el.offset, el, el.activeSite)
-                if voice.quarterLength == 0.0:
-                    voice.quarterLength = 0.25
-            extracted_measures.append(m.number)
-            
-            # Flatten the measure to get all simultaneous notes played by all instruments
-            notes = m.flatten().notes
-            
-            if len(notes) > 0:
-                # Create a chord object from all notes in this measure
-                measure_chord = chord.Chord(notes)
-                
-                # 4. Generate Abstract Grammar Token
-                # To get a high count (90+), we use 'normalOrder'.
-                # This is a tuple of integers representing the Pitch Classes.
-                # Example: C Major = (0, 4, 7). C Major 7 = (0, 4, 7, 11).
-                # This distinguishes specific harmonic colors (7ths, 9ths, etc.)
-                grammar_token = tuple(measure_chord.normalOrder)
-                extracted_grammars.append(grammar_token)
-                extracted_chords.append(measure_chord)
-            #else:
-            #    extracted_grammars.append("Rest")
-
-        # 5. Create Abstract Grammar Mapping
-        # Identify unique chord structures
-        #unique_vocabulary = sorted(list(set(extracted_grammars)), key=lambda x: str(x))
-        unique_symbols = list(set(extracted_grammars))
-        unique_vocabulary = list(set(extracted_chords))
-        
-        # Map each unique pitch set to an ID (0, 1, 2...)
-        symbols_map = {token: i for i, token in enumerate(unique_symbols)}
-        grammar_map = {token: i for i, token in enumerate(unique_vocabulary)}
-        
-        # Convert sequence to IDs
-        grammar_sequence = [grammar_map[g] for g in extracted_chords]
-        assert self._N_values == len(unique_vocabulary), f"Unique grammar count mismatch. Expects: {self._N_values}, gets: {len(unique_vocabulary)}"
-        self._music_data = {
-            "measures": extracted_measures,
-            "chords": extracted_chords,
-            "chord_symbols": extracted_grammars,
-            "unique_grammar_count": len(unique_vocabulary),
-            "unique_vocabulary": unique_vocabulary,
-            "vocabulary_map": grammar_map,
-            "symbols_map": symbols_map,
-            "grammar_sequence": grammar_sequence
-        }
-
-    def _extract_complex_grammar1(self):
+    def _parse_midi(self):
         """
-        To increase the number of unique abstract grammars from 26 to roughly 90, we must change how the chords are identified.
-        The previous code reduced chords to their simplest triads (Root + Major/Minor). Since this is a Pat Metheny track ("And Then I Knew"), the music relies on Jazz Harmony (7ths, 9ths, 11ths, suspensions, and slash chords). "C Major", "C Major 7", and "C Major 9" were previously lumped into a single "C Major" token.
-        Here is the updated code. It uses music21.harmony to analyze chord extensions and bass notes, which will drastically increase the vocabulary size.
+        Port of deepjazz's preprocess.__parse_midi() to current music21 (see the NOTE ON MUSIC21 VERSIONS at the top).
 
-        Key Changes Made
-        Multi-Track Aggregation: The code now looks for 'Piano', 'String', 'Pad', and 'Organ' tracks in addition to 'Guitar'. Identifying chords from a single melody line (monophonic) is mathematically impossible to yield 90 chords; the harmony comes from the interaction of the instruments.
-        Harmonic Analysis (harmony.chordSymbolFigureFromChord): Instead of simple root/quality, we now use Music21's jazz harmony analyzer.
-        Old result: C-major
-        New result: Cmaj7, C7b9, Csus4, C/E (Slash chords).
-        Pitched Common Name Fallback: If the chord is too complex for a standard symbol (common in fusion jazz), it falls back to names like "f-minor seventh chord" or "dominant ninth chord", ensuring distinct tokens for distinct sounds.
-        This approach should significantly widen the vocabulary to meet your expectation of ~90 unique grammars.
-
-        The perceived difference in vocabulary format (tuples of integers vs. tuples of strings) likely stems from the analytic step immediately following chord identification, which is often called Abstract Pitch Class Set (APCS) analysis or Grammatical Rule extraction.Here is a breakdown of the differences and a recommendation for which one to use.
-        1. Why the Difference in Vocabulary Format? The difference lies not just in the data type, but in the level of abstraction required for the analysis.
-        Feature	                Choice A (Simple Grammar)	                    Choice B (Complex Grammar)
-        Analysis Focus	        Triads and Functional Harmony (Major/Minor).	Extended Harmony and Jazz Voicings (7ths, 9ths, alterations).
-        Primary Vocabulary	    Strings (e.g., 'C-major').	                    Strings (e.g., 'Cmaj7#11').
-        Why Tuples of Integers?	This often occurs if the string chords (e.g., 'C-major') are converted to their Abstract Pitch Class Sets (APCS). C-Major → {0,4,7}. This set is then standardized, possibly resulting in an integer tuple like (0,3,7) (the standard minor trichord, if transposed).	
-        Why Tuples of Strings?	This often occurs when analyzing transitional grammar or Markov Chains. The "vocabulary" here represents the rules or states of movement, e.g., (’Cmaj7’,’Fmaj7’), representing the move from the I to the IV.
-
-        In short, the two versions of the function I provided both produce a vocabulary of chord name strings, which are then typically converted to integers for the sequence.
-        If you are seeing tuples:
-        Tuples of Integers relate to pitch content analysis (like APCS).
-        Tuples of Strings relate to sequence transition analysis (like a Markov model).
-
-        2. Which One Is the Right One to Use? The "right" choice depends entirely on your analytic goal.Since your source material is a piece by Pat Metheny, a master of Jazz Fusion, the harmonic detail captured by Choice B is vastly superior and more appropriate for a meaningful analysis of his unique style.
-        Choice	    Best Used For...	                                                                Why?
-        Choice A	Tonal Function Analysis (I→V→vi), or analyzing simple Folk/Pop music.	            It ignores all the color tones (7ths, 9ths, etc.), focusing only on the basic major/minor scaffolding. This loses the core sound of the piece.
-        Choice B	Extended Harmonic Analysis and Style Characterization (Jazz, Fusion, Contemporary).	It captures the specific harmonic quality (e.g., Cmaj7#11 vs. Cmaj7) that defines Pat Metheny's complex voice-leading and chord vocabulary. This high level of detail is necessary to achieve the expected ∼90 unique grammars.    
-        
-        Conclusion: For analyzing Pat Metheny's music, Choice B (Complex Grammar) is the correct choice, as it preserves the rich harmonic extensions that define the genre.
+        Returns:
+        measures -- OrderedDict {measure number: [Note / Rest, ...]} of the guitar solo, offsets absolute (476.0, ...)
+        chords   -- OrderedDict {measure number: [Chord, ...]} of the piano part, same measure numbering
+        Measure 0 of both holds only the header objects at offset 0.0; measures 1..18 hold the music.
         """
-        print(f"\n=== {self._extract_complex_grammar1.__name__} ===")
-        try:
-            score = converter.parse(self._path)
-            # 1. TIME SIGNATURE FIX (Necessary for makeMeasures stability)
-            ts = score.getTimeSignatures()
-            if not ts:
-                score.insert(0, meter.TimeSignature('4/4'))
-            
-            # 2. MANUALLY QUANTIZE THE SCORE (Fixes division-by-zero)
-            score_flat = score.flatten()
-            for element in score_flat.notesAndRests:
-                element.offset = round(element.offset * 2.0) / 2.0
-                element.duration.quarterLength = round(element.duration.quarterLength * 2.0) / 2.0
+        score = converter.parse(self._path)
+        # Fix #1: score.parts contains only the Parts. score[0] would be the Metadata object.
+        parts = list(score.parts)
+        print(f"Parts: {[p.partName for p in parts]}")
 
-            # 3. Aggregate and Analyze
-            analyzed_stream = score_flat 
-            extracted_chords = []
-            extracted_chord_symbols = []
-            extracted_measures = []
-            measure_stream = analyzed_stream.makeMeasures()
+        # Fix #2: flattening the guitar Part merges the notes of every per-measure Voice into one timeline, which is what
+        # the original "insert melody2 into melody1" loop did with the two Part-level Voices of old music21.
+        melody_voice = stream.Voice()
+        for el in parts[MELODY_PART].flatten().notesAndRests:
+            if el.quarterLength == 0.0:
+                el.quarterLength = 0.25          # zero-length grace notes would break the grammar durations
+            melody_voice.insert(el.offset, el)
+        # Change key signature to adhere to comp_stream (1 sharp, mode = major). Also add Electric Guitar.
+        melody_voice.insert(0, instrument.ElectricGuitar())
+        melody_voice.insert(0, key.KeySignature(sharps=1))
 
-            for m in measure_stream.getElementsByClass('Measure'):
-                for voice in m.getElementsByClass('Voice'):
-                    #print(el.offset, el, el.activeSite)
-                    if voice.quarterLength == 0.0:
-                        voice.quarterLength = 0.25
+        # The accompaniment parts (Piano, Bass, Trumpet, French Horn) followed by the melody, each cut to the solo window.
+        # Only solo_stream[0] (piano) and solo_stream[-1] (melody) are used below; the others are kept for parity with
+        # the original code and for anyone who wants to add more accompaniment to the output.
+        full_stream = [parts[i].flatten() for i in COMP_PARTS] + [melody_voice]
+        solo_stream = [self._window(p) for p in full_stream]
 
-                extracted_measures.append(m.number)
-                notes_and_chords = m.flatten().getElementsByClass(['Note', 'Chord'])
-                
-                # CRITICAL FIX: Use Pitch Class (0-11) for deterministic analysis
-                unique_pitch_classes = set()
-                for element in notes_and_chords:
-                    if isinstance(element, note.Note):
-                        unique_pitch_classes.add(element.pitch.pitchClass)
-                    elif isinstance(element, chord.Chord):
-                        for p in element.pitches:
-                            unique_pitch_classes.add(p.pitchClass)
+        # Group the melody by measure: offset // 4 in 4/4 time. groupby() only groups CONSECUTIVE items, which works
+        # because the stream is sorted by offset. Measures are renumbered 0, 1, 2, ... (0 = header objects).
+        melody_stream = solo_stream[-1]
+        measures = OrderedDict()
+        offsetTuples = [(int(n.offset / 4), n) for n in melody_stream]
+        for measureNum, (_, group) in enumerate(groupby(offsetTuples, lambda x: x[0])):
+            measures[measureNum] = [n[1] for n in group]
 
-                if len(unique_pitch_classes) > 0:
-                    # Enforce Canonical Order: Sort the pitch classes (e.g., {0, 4, 7})
-                    canonical_pitch_set = sorted(list(unique_pitch_classes))
+        # Get the stream of chords: use just the piano, the only instrument that plays chords. Remove its single notes
+        # and rests so only Chord objects (plus the header objects in measure 0) remain.
+        chordStream = solo_stream[0]
+        chordStream.removeByClass(note.Rest)
+        chordStream.removeByClass(note.Note)
+        offsetTuples_chords = [(int(n.offset / 4), n) for n in chordStream]
+        chords = OrderedDict()
+        for measureNum, (_, group) in enumerate(groupby(offsetTuples_chords, lambda x: x[0])):
+            chords[measureNum] = [n[1] for n in group]
 
-                    # Create the aggregate chord from the deterministic pitch classes
-                    aggregate_chord = chord.Chord(canonical_pitch_set) 
-                    
-                    # Use complex jazz analysis
-                    try:
-                        symbol = harmony.chordSymbolFigureFromChord(aggregate_chord, includeChordType=True)
-                        if symbol == 'Chord Symbol Cannot Be Identified' or 'Unnamed Triad' in symbol:
-                            symbol = aggregate_chord.pitchedCommonName
-                    except:
-                        symbol = aggregate_chord.pitchedCommonName
-                    extracted_chord_symbols.append(symbol)
-                    extracted_chords.append(aggregate_chord)
-                #else:
-                #    extracted_chords.append("Rest")
-            # --- GRAMMAR GENERATION ---
-            #print(f"{len(extracted_chords)} extracted_chords: {extracted_chords}")
-            #unique_vocabulary = sorted(list(set(extracted_chords))) This list consists of str and tuple. Sorting it will hit an error wit this mixed types.
-            unique_symbols = list(set(extracted_chord_symbols))
-            unique_vocabulary = list(set(extracted_chords))
-            symbols_map = {chord_name: i for i, chord_name in enumerate(unique_symbols)}
-            grammar_map = {chord_name: i for i, chord_name in enumerate(unique_vocabulary)}
-            grammar_sequence = [grammar_map[c] for c in extracted_chords]
-            self._music_data = {
-                "measures": extracted_measures,
-                "chords": extracted_chords,
-                "chord_symbols": extracted_chord_symbols,
-                "vocabulary_map": grammar_map,
-                "symbols_map": symbols_map,
-                "grammar_sequence": grammar_sequence,
-                "unique_grammar_count": len(unique_vocabulary),
-                "unique_vocabulary": unique_vocabulary
-            }
-        except Exception as e:
-            print(f"Exception: {e}")
-            print(traceback.format_exc())
+        # Every melody measure needs the chords of the same measure. If this fails, the window or part indices are wrong.
+        assert len(chords) == len(measures), f"{len(chords)} chords vs {len(measures)} measures"
+        return measures, chords
 
-    ''' Get corpus data from grammatical data '''
-    def _get_corpus_data(self):
-        val_indices = dict((v, i) for i, v in enumerate(self._music_data['vocabulary_map']))
-        indices_val = dict((i, v) for i, v in enumerate(self._music_data['vocabulary_map']))
-        return val_indices, indices_val
+    def _get_abstract_grammars(self, measures, chords):
+        """
+        Convert each melody measure (with the chords of the same measure) into one abstract grammar string using
+        _parse_melody(). Measure 0 (header objects only) is skipped, so 19 measures give 18 grammars.
+        """
+        abstract_grammars = []
+        for ix in range(1, len(measures)):
+            m = stream.Voice()
+            for i in measures[ix]:
+                m.insert(i.offset, i)
+            c = stream.Voice()
+            for j in chords[ix]:
+                c.insert(j.offset, j)
+            abstract_grammars.append(self._parse_melody(m, c))
+        return abstract_grammars
+
+    def _get_corpus_data(self, abstract_grammars):
+        """
+        Get corpus data from grammatical data.
+
+        corpus      -- every value of every measure in order, e.g. ['C,0.667', 'C,0.333,<P1,d-5>', 'R,0.333', ...]
+        values      -- the unique values, SORTED so that the value <-> index mapping is the same on every run. The original
+                       used an unordered set(), so the indices changed between runs and a saved model could not be reused
+                       with a freshly rebuilt mapping.
+        val_indices -- {value: index}  used to one-hot encode the training data
+        indices_val -- {index: value}  used to decode the model's predictions in generate_music()
+        """
+        corpus = [x for sublist in abstract_grammars for x in sublist.split(' ')]
+        values = sorted(set(corpus))
+        val_indices = {v: i for i, v in enumerate(values)}
+        indices_val = {i: v for i, v in enumerate(values)}
+        return corpus, values, val_indices, indices_val
 
     def _data_processing(self):
-        # cut the corpus into semi-redundant sequences of Tx values
-        X = numpy.zeros((self._batch_size, self._Tx, self._N_values), dtype=numpy.bool)
-        Y = numpy.zeros((self._batch_size, self._Tx, self._N_values), dtype=numpy.bool)
+        """
+        Cut the corpus into m = batch_size semi-redundant (randomly placed, possibly overlapping) windows of Tx values.
+
+        X[i, t] is the one-hot of the t-th value of window i, EXCEPT X[i, 0], which stays all zeros: it is the "start"
+        input, the same zero vector predict_and_sample() starts generation from.
+        Y[i, t] is the one-hot of the value the model should predict at step t, i.e. X shifted left by one step
+        (Y[i, t] = X[i, t + 1]). The last step's target stays zero.
+        Y is returned as (Tx, m, N_values): the training model has Tx separate outputs (one Dense per step), and
+        model.fit() expects one target array per output, so list(Y) gives Tx arrays of shape (m, N_values).
+        """
+        X = numpy.zeros((self._batch_size, self._Tx, self._N_values), dtype=numpy.float32)
+        Y = numpy.zeros((self._batch_size, self._Tx, self._N_values), dtype=numpy.float32)
         for i in range(self._batch_size):
-    #         for t in range(1, Tx):
             random_idx = rng.choice(len(self._corpus) - self._Tx)
             corp_data = self._corpus[random_idx:(random_idx + self._Tx)]
             for j in range(self._Tx):
@@ -836,8 +846,7 @@ class LSTM_Jazz_Solo():
                     X[i, j, idx] = 1
                     Y[i, j-1, idx] = 1
         Y = numpy.swapaxes(Y,0,1)
-        Y = Y.tolist()
-        return numpy.asarray(X), numpy.asarray(Y)
+        return X, Y
 
     def _parse_melody(self, fullMeasureNotes, fullMeasureChords):
         # Remove extraneous elements.x
@@ -1025,56 +1034,126 @@ class LSTM_Jazz_Solo():
         return curr_notes
     
     def _mid2wav(self, path):
-        mid = MidiFile(path)
-        output = AudioSegment.silent(mid.length * 1000.0)
-        tempo = 130 # bpm
-        for track in mid.tracks:
-            # position of rendering in ms
-            current_pos = 0.0
-            current_notes = defaultdict(dict)
-            for msg in track:
-                current_pos += self._ticks_to_ms(msg.time, tempo, mid)
-                if msg.type == 'note_on':
-                    if msg.note in current_notes[msg.channel]:
-                        current_notes[msg.channel][msg.note].append((current_pos, msg))
-                    else:
-                        current_notes[msg.channel][msg.note] = [(current_pos, msg)]
-                if msg.type == 'note_off':
-                    start_pos, start_msg = current_notes[msg.channel][msg.note].pop()
-                    duration = math.ceil(current_pos - start_pos)
-                    signal_generator = Sine(self._note_to_freq(msg.note, 500))
-                    #print(duration)
-                    rendered = signal_generator.to_audio_segment(duration=duration-50, volume=-20).fade_out(100).fade_in(30)
-                    output = output.overlay(rendered, start_pos)
+        """
+        Render the generated MIDI file to <path without extension>.wav so it can be listened to.
+
+        Why the notebook's mid2wav() (which this method used to copy) sounds so bad:
+        * Its _ticks_to_ms() did math.ceil((60000 / tempo) / ticks_per_beat). music21 writes 10080 ticks per quarter note,
+          so that is ceil(461.5 / 10080) = 1 ms per tick instead of 0.0458 ms. Every note started and lasted ~22x too long,
+          while the output buffer was sized from the real length (mid.length), so only the first second or two of notes
+          survived, smeared into long overlapping drones.
+        * note_to_freq(msg.note, 500) tuned A4 to 500 Hz instead of 440 Hz (~2.2 semitones sharp).
+        * Pure sine waves. The notebook itself calls that parser "very limited"; its reference clip
+          data/30s_trained_model.wav was rendered with a real MIDI synthesizer, not with mid2wav().
+
+        This method uses FluidSynth with a General MIDI soundfont when both are available (real piano / guitar sounds,
+        comparable to the notebook's reference clip). Install e.g. `sudo apt install fluidsynth fluid-soundfont-gm`, or set
+        the SOUNDFONT environment variable to any .sf2 file. Otherwise it falls back to a small additive synthesizer with
+        CORRECT timing, which is enough to judge the melody and rhythm.
+        """
         wav_path = f"{Path(path).with_suffix('')}.wav"
-        output.export(wav_path, format="wav")
-        print(f"Your generated music is saved in {wav_path}") # $ aplay output/lstm_jazz.wav
+        if self._fluidsynth(path, wav_path):
+            print(f"Your generated music is rendered with fluidsynth to {wav_path}") # $ aplay output/lstm_jazz.wav
+            return
+        mid = MidiFile(path)
+        # 1. Collect (start seconds, duration seconds, MIDI pitch, velocity) for every note.
+        #    Iterating over a mido MidiFile (rather than its tracks) yields messages from all tracks merged in time order,
+        #    with msg.time already converted to SECONDS using the file's own set_tempo events (130 bpm here), so no manual
+        #    tick conversion (and no rounding error) is needed.
+        notes, active, now = [], {}, 0.0
+        for msg in mid:
+            now += msg.time
+            if msg.type == 'note_on' and msg.velocity > 0:
+                # A note may be re-struck before it is released, so keep a FIFO list per (channel, pitch).
+                active.setdefault((msg.channel, msg.note), []).append((now, msg.velocity))
+            elif msg.type in ('note_off', 'note_on'):
+                # 'note_on' with velocity 0 is the standard shorthand for 'note_off'.
+                started = active.get((msg.channel, msg.note))
+                if started:
+                    start, velocity = started.pop(0)
+                    notes.append((start, max(now - start, 0.03), msg.note, velocity))
+        # 2. Mix every note into one mono buffer.
+        sample_rate = 44100
+        total = max((s + d for s, d, _, _ in notes), default=0) + 1.0   # +1 s for the release tails
+        output = numpy.zeros(int(total * sample_rate))
+        for start, duration, pitch, velocity in notes:
+            tone = self._tone(self._note_to_freq(pitch), duration, velocity, sample_rate)
+            i = int(start * sample_rate)
+            output[i:i + len(tone)] += tone[:len(output) - i]
+        # 3. Normalise to 80% of full scale (avoids clipping when many notes overlap) and write 16-bit PCM.
+        output /= (numpy.max(numpy.abs(output)) + 1e-9) / 0.8
+        with wave.open(wav_path, 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sample_rate)
+            w.writeframes((output * 32767).astype(numpy.int16).tobytes())
+        print(f"Your generated music is saved in {wav_path} (built-in synthesizer; install fluidsynth + a GM soundfont for real instruments)") # $ aplay output/lstm_jazz.wav
+
+    def _fluidsynth(self, mid_path, wav_path) -> bool:
+        """
+        Render with the fluidsynth command line tool if it and a soundfont exist. Returns False if not available.
+        -ni: no shell, no MIDI input; -F: write the audio to a file; -r: sample rate.
+        """
+        fluidsynth = shutil.which('fluidsynth')
+        candidates = [os.environ.get('SOUNDFONT', ''), '/usr/share/sounds/sf2/FluidR3_GM.sf2',
+                      '/usr/share/soundfonts/FluidR3_GM.sf2', '/usr/share/sounds/sf2/default-GM.sf2']
+        soundfont = next((p for p in candidates if p and Path(p).is_file()), None)
+        if not (fluidsynth and soundfont):
+            return False
+        subprocess.run([fluidsynth, '-ni', '-F', wav_path, '-r', '44100', soundfont, mid_path], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+
+    def _tone(self, freq: float, duration: float, velocity: int, sample_rate: int):
+        """
+        One note of the fallback synthesizer: an electric-piano-like tone.
+        * 4 harmonics (1x, 2x, 3x, 4x the frequency) with falling amplitudes give a fuller sound than a pure sine.
+        * Exponential decay, faster for higher notes, like a struck or plucked string.
+        * 5 ms attack and a 250 ms release after the note ends, to avoid clicks.
+        * Loudness scales with the MIDI velocity (0-127).
+        """
+        release = 0.25
+        t = numpy.arange(int((duration + release) * sample_rate)) / sample_rate
+        tone = (numpy.sin(2 * numpy.pi * freq * t) + 0.45 * numpy.sin(2 * numpy.pi * 2 * freq * t)
+                + 0.2 * numpy.sin(2 * numpy.pi * 3 * freq * t) + 0.08 * numpy.sin(2 * numpy.pi * 4 * freq * t))
+        envelope = numpy.exp(-t * (2.5 + freq / 400.0))                          # decay
+        envelope *= numpy.minimum(1.0, t / 0.005)                                # attack
+        envelope *= numpy.where(t > duration, numpy.clip((duration + release - t) / release, 0, 1), 1.0)  # release
+        return (velocity / 127.0) * tone * envelope
 
     def _note_to_freq(self, note, concert_A=440.0):
         '''
+        MIDI note number -> frequency in Hz. MIDI note 69 is A4 = concert_A (440 Hz standard tuning).
         from wikipedia: http://en.wikipedia.org/wiki/MIDI_Tuning_Standard#Frequency_values
         '''
         return (2.0 ** ((note - 69) / 12.0)) * concert_A
-
-    def _ticks_to_ms(self, ticks, tempo, mid):
-        tick_ms = math.ceil((60000.0 / tempo) / mid.ticks_per_beat)
-        return ticks * tick_ms
 
 if __name__ == "__main__":
     """
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
+
+    Examples (run from the repository root, so that data/, models/, output/ and utils/ resolve):
+        python -m Sequence.LSTM_Jazz_Solo -r                                 # retrain, notebook settings (5 measures)
+        python -m Sequence.LSTM_Jazz_Solo -m 18 -t 0.7 -c                    # whole 18-measure progression, sampled, clipped
     """
     parser = argparse.ArgumentParser(description='LSTM Jazz Solo Music Generation')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
+    parser.add_argument('-e', '--epochs', type=int, default=100, help='Training epochs (the notebook uses 100)')
+    parser.add_argument('-t', '--temperature', type=float, default=0.75, help='0 = argmax like the notebook; >0 samples (e.g. 0.7) for more varied measures')
+    parser.add_argument('-m', '--measures', type=int, default=18, help='Accompaniment measures to improvise over (default: notebook = 5, max 18)')
+    parser.add_argument('-c', '--clip', action='store_true', help='Trim each generated measure to 4 beats so measures do not overlap')
     args = parser.parse_args()
 
-    # def self. __init__(self, path:str, tx:int, hidden_dim:int, values:int, learning_rate:float):
-    jazz = LSTM_Jazz_Solo("LSTM_Jazz_Solo", "data/original_metheny.mid", "models/LSTM_Jazz_Solo.keras", "models/LSTM_Jazz_Solo_Inference.keras", 30, 64, 211, 0.01, 60)
-    jazz.BuildTrainModel(300, args.retrain)
-    jazz.BuildInferenceModel(100, args.retrain)
+    # LSTM_Jazz_Solo(name, path, model_path, inference_model_path, tx, hidden_dim, values, learning_rate, batch_size)
+    # values=90 is what the notebook reports; it is only checked, the real size comes from the data (87 with current music21).
+    jazz = LSTM_Jazz_Solo("LSTM_Jazz_Solo", "data/original_metheny.mid", "models/LSTM_Jazz_Solo.keras", "models/LSTM_Jazz_Solo_Inference.keras", 30, 64, 90, 0.01, 60)
+    # Previously BuildTrainModel(300, args.retrain): the flag landed in the `verbose` parameter, so -r never retrained.
+    jazz.BuildTrainModel(args.epochs, retrain=args.retrain)
+    # Ty = 50 values per measure, as in the notebook (100 made every measure spill ~15 beats into the following ones).
+    jazz.BuildInferenceModel(50, args.retrain)
     results, indices = jazz.predict_and_sample()
     print(f"numpy.argmax(results[12]): {numpy.argmax(results[12])}")
     print(f"numpy.argmax(results[17]): {numpy.argmax(results[17])}")
-    print(f"list(indices[12:18]): {list(indices[12:18])}")
-    jazz.generate_music("output/lstm_jazz.midi")
+    print(f"list(indices[12:18]): {list(indices[12:18].reshape(-1))}")
+    jazz.generate_music("output/lstm_jazz.midi", temperature=args.temperature, measures=args.measures, clip=args.clip)
