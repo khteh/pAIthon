@@ -49,19 +49,52 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
 - Interaction Plot:
   ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+- ROC Curve:
+  ![NHANES / epidemiology Random Forest ROC Curve](images/NHANESEpidemiologyDeathFactors_RandomForest_roc.png?raw=true "NHANES / epidemiology Random Forest ROC Curve")
 
-### XG Boost
+### XGBoost
 
-- Dependence Plot:
-  ![NHANES / epidemiology risk age-sex dependence plot](images/NHANESEpidemiologyDeathFactors_age_sex.png?raw=true "NHANES / epidemiology risk age-sex dependence plot")
-
+- Force Plot:
+  ![NHANES / epidemiology XGBoost risk force plot](images/NHANESEpidemiologyDeathFactors_XGBoost_force.png?raw=true "NHANES / epidemiology XGBoost risk force plot")
 - Summary Plot:
-  ![NHANES / epidemiology risk summary plot](images/NHANESEpidemiologyDeathFactors_summary_plot.png?raw=true "NHANES / epidemiology risk summary plot")
+  ![NHANES / epidemiology XGBoost risk summary plot](images/NHANESEpidemiologyDeathFactors_XGBoost_summary.png?raw=true "NHANES / epidemiology XGBoost risk summary plot")
+- Dependence Plot:
+  ![NHANES / epidemiology XGBoost age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Age_Gender.png?raw=true "NHANES / epidemiology XGBoost risk age-gender dependence plot")
+  ![NHANES / epidemiology XGBoost poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology XGBoost poverty index-age dependence plot")
+- Interaction Plot:
+  ![NHANES / epidemiology XGBoost risk summary plot](images/NHANESEpidemiologyDeathFactors_XGBoost_interaction.png?raw=true "NHANES / epidemiology XGBoost risk summary plot")
+- ROC Curve:
+  ![NHANES / epidemiology XGBoost ROC Curve](images/NHANESEpidemiologyDeathFactors_XGBoost_roc.png?raw=true "NHANES / epidemiology XGBoost ROC Curve")
+
+### Comparisons
+
+| Model         | C-Index (AUC) | Recall (Died) | Accuracy |
+| :------------ | ------------: | ------------: | -------: |
+| Random Forest |        0.8550 |        0.2596 |   0.8857 |
+| XGBoost       |        0.8584 |        0.3404 |   0.8838 |
+
+- Recall (Died): of the people who really died within 10 years, the share the model warned about.
+- Recall and accuracy use the default 0.5 probability cutoff; C-Index (AUC) uses no cutoff.
+- Survivors make up 86.43% of the test set, so a model that always answered "survived" would score 0.8643 accuracy.
 
 ## Heart Disease Decision Tree Model
 
 - Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
-  ![Heart Disease Decision Tree Model](images/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
+
+### Decision Tree
+
+![Heart Disease Decision Tree Model](images/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
+
+- Force Plot:
+  ![Heart Disease Decision Tree force plot](images/HeartDisease_DecisionTree_force.png?raw=true "Heart Disease Decision Tree force plot")
+- Summary Plot:
+  ![Heart Disease Decision Tree summary plot](images/HeartDisease_DecisionTree_summary.png?raw=true "Heart Disease Decision Tree summary plot")
+- Dependence Plot (Age vs Gender):
+  ![Heart Disease Decision Tree dependence plot](images/HeartDisease_DecisionTree_dependence_Age_Gender.png?raw=true "Heart Disease Decision Tree dependence plot")
+- Interaction Plot:
+  ![Heart Disease Decision Tree interaction plot](images/HeartDisease_DecisionTree_interaction.png?raw=true "Heart Disease Decision Tree interaction plot")
+- ROC Curve:
+  ![Heart Disease Decision Tree ROC Curve](images/HeartDisease_DecisionTree_roc.png?raw=true "Heart Disease Decision Tree ROC Curve")
 
 ### Random Forest
 
@@ -91,10 +124,16 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 ### Comparisons
 
-| Model         | Accuracy | AUC Score |
-| :------------ | -------: | --------: |
-| Random Forest |   0.9130 |    0.9495 |
-| XGBoost       |   0.9022 |    0.9667 |
+| Model         | Accuracy | AUC Score | Recall (Disease) |
+| :------------ | -------: | --------: | ---------------: |
+| Decision Tree |   0.8587 |    0.9380 |           0.8667 |
+| Random Forest |   0.9130 |    0.9495 |           0.9500 |
+| XGBoost       |   0.9022 |    0.9667 |           0.9167 |
+
+- Recall (Disease): of the patients who really have heart disease, the share the model flagged.
+- Accuracy and recall use the default 0.5 probability cutoff; AUC uses no cutoff.
+- 60 of the 92 test patients (65.2%) have heart disease, so a model that always answered "disease" would score 0.6522 accuracy.
+- With 92 test patients, one patient is ~1.1% accuracy; small differences between the models are within noise.
 
 ## Machine Translation
 
