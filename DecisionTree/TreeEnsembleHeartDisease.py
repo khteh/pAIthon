@@ -97,7 +97,7 @@ class HeartDisease(DecisionTree):
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_train), self._Y_train):.4f}")
         print(f"Metrics validation:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_val), self._Y_val):.4f}")
         PlotDecisionTree(self._dt, self._features, ['neg', 'pos'], "Heart Disease Prediction (Decision Tree)", path=self._PlotPath("DecisionTree", "tree")) # Matches with self._dt.classes_
-        KFoldCrossValidation(self._dt, self._X_val, self._Y_val, 5, "Heart Disease model scores", path=self._PlotPath("DecisionTree", "cross_validation_scores"))
+        KFoldCrossValidation(self._dt, self._X_val, self._Y_val, 5, "Heart Disease model scores (Decision Tree)", path=self._PlotPath("DecisionTree", "cross_validation_scores"))
         self._EvaluateTest(self._dt)
 
     def BuildRandomForestModel(self, model_path:str, retrain:bool = False):
@@ -147,7 +147,7 @@ class HeartDisease(DecisionTree):
         # NOTE (Dec 2026): was [("Age", "Sex_F"), ("Age", "Sex_M")]. Sex_F and Sex_M are the two one-hot columns of Sex: Sex_F = 1 - Sex_M for
         # every patient, so both plots split the patients into the same two groups and were identical apart from swapped colours. One is enough.
         self._ExplainRandomForestPrediction([("Age", "Sex_M")])
-        KFoldCrossValidation(self._rf, self._X_val, self._Y_val, 5, "Heart Disease model scores", path=self._PlotPath("RandomForest", "cross_validation_scores"))
+        KFoldCrossValidation(self._rf, self._X_val, self._Y_val, 5, "Heart Disease model scores (Random Forest)", path=self._PlotPath("RandomForest", "cross_validation_scores"))
         self._EvaluateTest(self._rf)
 
     def BuildXGBoost(self, model_path:str, retrain:bool = False):
@@ -169,7 +169,7 @@ class HeartDisease(DecisionTree):
         Note some of the .fit() parameters:
 
         eval_set = [(X_train_eval,y_train_eval)]:Here we must pass a list to the eval_set, because you can have several different tuples ov eval sets.
-        early_stopping_rounds: This parameter helps to stop the model training if its evaluation metric is no longer improving on the validation set. It's set to 10.
+        early_stopping_rounds: This parameter helps to stop the model training if its evaluation metric is no longer improving on the validation set.
         The model keeps track of the round with the best performance (lowest evaluation metric). For example, let's say round 16 has the lowest evaluation metric so far.
         Each successive round's evaluation metric is compared to the best metric. If the model goes 10 rounds where none have a better metric than the best one, then the model stops training.
         The model is returned at its last state when training terminated, not its state during the best round. For example, if the model stops at round 26, but the best round was 16, the model's training state at round 26 is returned, not round 16.
@@ -182,36 +182,44 @@ class HeartDisease(DecisionTree):
         #n = int(len(self._X_train)*0.8) ## Let's use 80% to train and 20% to eval
         #X_train_fit, X_train_eval, y_train_fit, y_train_eval = self._X_train[:n], self._X_train[n:], self._Y_train[:n], self._Y_train[n:]
         if not self._xgb or retrain:
+            # NOTE (Dec 2026): This grid was copied from the random forest and did not fit XGBoost:
+            # - min_samples_leaf is a scikit-learn parameter. XGBoost ignored it ("Parameters: { "min_samples_leaf" } are not used."), so its 4 values trained 4 identical models.
+            # - max_depth=None is NOT "unlimited depth" in XGBoost; it means XGBoost's default depth of 6.
+            # - Boosting builds many shallow trees that each correct the previous ones; depths of 11-15 suit a random forest's independent deep trees but overfit when boosting.
+            # - n_estimators is only an upper limit when early stopping picks the number of trees, so tuning it mostly repeated identical fits. It is now fixed and large.
             hyperparams = {
-                
-                # how many trees should be in the forest (int)
-                'n_estimators': [456, 789],
+                # Maximum depth of each tree. Shallow trees are typical for boosting. (None would mean XGBoost's default of 6.)
+                'max_depth': [3, 4, 6, 8, 10],
 
-                # the maximum depth of trees in the forest (int). If None, then nodes are expanded until all leaves are pure or until all leaves contain less than min_samples_split samples.
-                'max_depth': [11,13,15, None],
-                
-                # the minimum number of samples in a leaf as a fraction
-                # of the total number of samples in the training set
-                # Can be int (in which case that is the minimum number)
-                # or float (in which case the minimum is that fraction of the
-                # number of training set samples)
-                'min_samples_leaf': [3,5,7,9],
+                # XGBoost's counterpart to min_samples_leaf: the minimum sum of instance weights (hessians) in a leaf. For binary log-loss each sample contributes p(1-p) <= 0.25,
+                # so this is not a sample count: min_child_weight=1 needs at least 4 samples in a leaf when p = 0.5 and more when the predictions are confident. Larger = more conservative.
+                'min_child_weight': [1, 3, 5, 7, 9],
+
+                # Shrinkage applied to each new tree. Smaller values need more trees but usually generalise better.
+                'learning_rate': [0.025, 0.05, 0.1, 0.3],
             }
             fixed_hyperparams = {
                 'random_state': 11,
-                "early_stopping_rounds": 10
+                'n_estimators': 1000, # Upper limit only; early stopping chooses the actual number of trees (best_iteration + 1)
+                "early_stopping_rounds": 20 # NOTE (Dec 2026): was 10. With learning_rate as low as 0.025 each round improves the validation score only a little, so allow more rounds without improvement before stopping.
             }
-            self._xgb = self._random_forest_grid_search(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
+            # NOTE (Dec 2026): early_stopping_cv_folds=5: the validation set has only ~92 patients, so early stopping on it picks a noisy number of trees.
+            # The number of trees is now chosen by 5-fold early stopping on the ~734 training patients, and the grid candidates are ranked by their 5-fold
+            # cross-validation score on the training patients instead of by the validation patients (whose score is only printed).
+            # Cost: 6 fits per grid candidate instead of 1.
+            self._xgb = self._random_forest_grid_search(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams, early_stopping_cv_folds=5)
             print(f"Best hyperparameters:\n{self._best_hyperparams}")
         self._shap = shap.TreeExplainer(self._xgb)
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}")
-        print(f"Best iteration with lowest evaluation metric: {self._xgb.best_iteration}")
+        # NOTE (Dec 2026): was self._xgb.best_iteration, which raises AttributeError for a model trained without early stopping (early_stopping_cv_folds above).
+        best_iteration = getattr(self._xgb, "best_iteration", None)
+        print(f"Number of trees used: {best_iteration + 1 if best_iteration is not None else self._xgb.get_booster().num_boosted_rounds()}")
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._xgb.predict(self._X_train), self._Y_train):.4f}\nMetrics test:\n\tAccuracy score: {accuracy_score(self._xgb.predict(self._X_val), self._Y_val):.4f}")
         #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "Heart Disease (XGBoost)") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
         # NOTE (Dec 2026): was [("Age", "Sex_F"), ("Age", "Sex_M")]. Sex_F and Sex_M are the two one-hot columns of Sex: Sex_F = 1 - Sex_M for
         # every patient, so both plots split the patients into the same two groups and were identical apart from swapped colours. One is enough.
         self._ExplainXGBoostPrediction([("Age", "Sex_M")])
-        KFoldCrossValidation(self._xgb, self._X_val, self._Y_val, 5, "Heart Disease model scores", path=self._PlotPath("XGBoost", "cross_validation_scores"))
+        KFoldCrossValidation(self._xgb, self._X_val, self._Y_val, 5, "Heart Disease model scores (XGBoost)", path=self._PlotPath("XGBoost", "cross_validation_scores"))
         self._EvaluateTest(self._xgb)
 
     def _PrepareData(self):
