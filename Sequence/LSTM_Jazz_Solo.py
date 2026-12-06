@@ -381,7 +381,7 @@ class LSTM_Jazz_Solo():
             self._trained = True
             # Weights before any training: phase 2 restarts from exactly these, so it repeats phase 1's starting point.
             initial_weights = self._model.get_weights()
-            tensorboard = CreateTensorBoardCallback(self._name) # Create a new folder with current timestamp
+            tensorboard = CreateTensorBoardCallback(f"{self._name}_phase1") # Create a new folder with current timestamp
             # TerminateOnNaN: stop at the first batch whose loss is NaN. A random NaN late in ResNet-50 training otherwise wasted another 10 epochs
             # (until early stopping) with useless NaN weights. Early stopping still restores the best epoch's weights when training ends, so the
             # saved model is the last good one.
@@ -390,6 +390,12 @@ class LSTM_Jazz_Solo():
             # dense_accuracy_27,dense_accuracy_28,dense_accuracy_29,dense_accuracy_3,dense_accuracy_4,dense_accuracy_5,dense_accuracy_6,dense_accuracy_7,dense_accuracy_8,dense_accuracy_9,
             # dense_loss,loss,learning_rate.
             if early_stopping and self._X_val is not None:
+                # What the two phases do:
+
+                # Phase 1 trains on about 85% of the measures and keeps the other 15% aside. After every epoch, CoarseValidation scores the model on that held-out 15%, and early stopping finds the epoch where the score was best. Phase 1's real output is that number: self._best_epoch.
+                # Phase 2 starts again from the same initial weights and trains on all the measures, including the held-out 15%, for exactly self._best_epoch epochs. 
+                # The idea is to use phase 1 only to choose the number of epochs, then build the final model from all the data, because more music to learn from usually gives a better model.                
+
                 # ---- Phase 1: find the optimal number of epochs on the held-out measures ----
                 # Monitor the type-and-duration score (CoarseValidation), NOT val_loss: see NUMBER OF EPOCHS at the top.
                 # val_loss is still computed (validation_data) and plotted, which shows it rising from the first epochs.
@@ -413,7 +419,9 @@ class LSTM_Jazz_Solo():
                     self._model.set_weights(initial_weights)
                     self._compile()
                     print(f"Phase 2: retraining on all {self._X_all.shape[0]} windows for {self._best_epoch} epochs")
-                    self._fit(self._X_all, self._Y_all, self._best_epoch, [TerminateOnNaN()], verbose)
+                    # NOTE (Dec 2026): phase 2 is now logged to TensorBoard too, in its own run folder (<name>_phase2), so its epochs,
+                    # which restart from 1, don't overwrite phase 1's curves. (Was [TerminateOnNaN()] only: phase 2 wasn't monitored.)
+                    self._fit(self._X_all, self._Y_all, self._best_epoch, [CreateTensorBoardCallback(f"{self._name}_phase2"), TerminateOnNaN()], verbose)
                 # else: keep phase 1's restored best weights (trained on ~85% of the measures)
             else:
                 # Default: a fixed number of epochs on all measures (DEFAULT_EPOCHS, tuned for the default sections).
@@ -423,9 +431,18 @@ class LSTM_Jazz_Solo():
                 print(f"Training on all {self._X_all.shape[0]} windows for {self._best_epoch} epochs")
                 history = self._fit(self._X_all, self._Y_all, self._best_epoch, [tensorboard, TerminateOnNaN()], verbose)
                 PlotModelHistory("LSTM Jazz Solo", history)
-            if self._model_path:
+            # NOTE (Dec 2026): phase 2 and the no-validation branch have TerminateOnNaN but no early stopping, so nothing restores good
+            # weights after a NaN: the training stops, but the model's weights are NaN. Don't save such a model: it would overwrite the
+            # previous good one with a model that only produces NaN. (Phase 1 is covered by early stopping's restore_best_weights.)
+            if not self._WeightsAreFinite():
+                print(f"Training produced NaN/inf weights: model NOT saved{f', keeping {self._model_path}' if self._model_path and Path(self._model_path).exists() else ''}. Retrain.")
+            elif self._model_path:
                 self._model.save(self._model_path)
                 print(f"Model saved to {self._model_path}.")
+
+    def _WeightsAreFinite(self) -> bool:
+        """True if every weight of the model is a finite number: no NaN or inf, e.g. after training was stopped by TerminateOnNaN."""
+        return all(numpy.isfinite(w).all() for w in self._model.get_weights())
 
     def _compile(self):
         """(Re)compile the training model with a fresh Adam optimizer (used at build time and before phase 2)."""
