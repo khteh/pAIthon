@@ -79,9 +79,22 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ### XGBoost
 
 - Force Plot:
-  ![Heart Disease force plot](images/XGBoostHeartDisease_force_plot.png?raw=true "Heart Disease force plot")
+  ![Heart Disease XGBoost force plot](images/HeartDisease_XGBoost_force.png?raw=true "Heart Disease XGBoost force plot")
 - Summary Plot:
-  ![Heart Disease summary plot](images/XGBoostHeartDisease_summary_plot.png?raw=true "Heart Disease summary plot")
+  ![Heart Disease XGBoost summary plot](images/HeartDisease_XGBoost_summary.png?raw=true "Heart Disease XGBoost summary plot")
+- Dependence Plot (Age vs Gender):
+  ![Heart Disease XGBoost dependence plot](images/HeartDisease_XGBoost_dependence_Age_Gender.png?raw=true "Heart Disease XGBoost dependence plot")
+- Interaction Plot:
+  ![Heart Disease XGBoost interaction plot](images/HeartDisease_XGBoost_interaction.png?raw=true "Heart Disease XGBoost interaction plot")
+- ROC Curve:
+  ![Heart Disease XGBoost ROC Curve](images/HeartDisease_XGBoost_roc.png?raw=true "Heart Disease XGBoost ROC Curve")
+
+### Comparisons
+
+| Model         | Accuracy | AUC Score |
+| :------------ | -------: | --------: |
+| Random Forest |   0.9130 |    0.9495 |
+| XGBoost       |   0.9022 |    0.9667 |
 
 ## Machine Translation
 

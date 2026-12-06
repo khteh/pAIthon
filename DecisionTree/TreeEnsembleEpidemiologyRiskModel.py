@@ -144,7 +144,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         Note some of the .fit() parameters:
 
         eval_set = [(X_train_eval,y_train_eval)]:Here we must pass a list to the eval_set, because you can have several different tuples ov eval sets.
-        early_stopping_rounds: This parameter helps to stop the model training if its evaluation metric is no longer improving on the validation set. It's set to 10.
+        early_stopping_rounds: This parameter helps to stop the model training if its evaluation metric is no longer improving on the validation set.
         The model keeps track of the round with the best performance (lowest evaluation metric). For example, let's say round 16 has the lowest evaluation metric so far.
         Each successive round's evaluation metric is compared to the best metric. If the model goes 10 rounds where none have a better metric than the best one, then the model stops training.
         The model is returned at its last state when training terminated, not its state during the best round. For example, if the model stops at round 26, but the best round was 16, the model's training state at round 26 is returned, not round 16.
@@ -157,33 +157,34 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         #n = int(len(self._X_train)*0.8) ## Let's use 80% to train and 20% to eval
         #X_train_fit, X_train_eval, y_train_fit, y_train_eval = self._X_train[:n], self._X_train[n:], self._Y_train[:n], self._Y_train[n:]
         if not self._xgb or retrain:
+            # - min_samples_leaf is a scikit-learn parameter. XGBoost ignored it ("Parameters: { "min_samples_leaf" } are not used."), so its 4 values trained 4 identical models.
+            # - max_depth=None is NOT "unlimited depth" in XGBoost; it means XGBoost's default depth of 6.
+            # - Boosting builds many shallow trees that each correct the previous ones; depths of 11-15 suit a random forest's independent deep trees but overfit when boosting.
+            # - n_estimators is only an upper limit when early stopping picks the number of trees, so tuning it mostly repeated identical fits. It is now fixed and large.
             hyperparams = {
-                
-                # how many trees should be in the forest (int)
-                'n_estimators': [456, 789],
+                # Maximum depth of each tree. Shallow trees are typical for boosting. (None would mean XGBoost's default of 6.)
+                'max_depth': [3, 4, 6, 8, 10],
 
-                # the maximum depth of trees in the forest (int). If None, then nodes are expanded until all leaves are pure or until all leaves contain less than min_samples_split samples.
-                'max_depth': [11,13,15, None],
-                
-                # the minimum number of samples in a leaf as a fraction
-                # of the total number of samples in the training set
-                # Can be int (in which case that is the minimum number)
-                # or float (in which case the minimum is that fraction of the
-                # number of training set samples)
-                'min_samples_leaf': [3,5,7,9],
+                # XGBoost's counterpart to min_samples_leaf: the minimum sum of instance weights (hessians) in a leaf. For binary log-loss each sample contributes p(1-p) <= 0.25,
+                # so this is not a sample count: min_child_weight=1 needs at least 4 samples in a leaf when p = 0.5 and more when the predictions are confident. Larger = more conservative.
+                'min_child_weight': [1, 3, 5, 7, 9],
+
+                # Shrinkage applied to each new tree. Smaller values need more trees but usually generalise better.
+                'learning_rate': [0.025, 0.05, 0.1, 0.3],
             }
             fixed_hyperparams = {
                 'random_state': 11,
-                "early_stopping_rounds": 10
+                'n_estimators': 1000, # Upper limit only; early stopping chooses the actual number of trees (best_iteration + 1)
+                "early_stopping_rounds": 20 # NOTE (Dec 2026): was 10. With learning_rate as low as 0.025 each round improves the validation score only a little, so allow more rounds without improvement before stopping.
             }
-            self._xgb = self._random_forest_grid_search(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_test, hyperparams, fixed_hyperparams)
+            self._xgb = self._random_forest_grid_search(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
             print(f"Best hyperparameters:\n{self._best_hyperparams}")
         self._shap = shap.TreeExplainer(self._xgb)
         y_train_best = self._xgb.predict_proba(self._X_train)[:, 1]
         print(f"Train C-Index: {CIndex(self._Y_train, y_train_best)}")
 
         y_val_best = self._xgb.predict_proba(self._X_val)[:, 1]
-        print(f"Val C-Index: {CIndex(self._Y_test, y_val_best)}")
+        print(f"Val C-Index: {CIndex(self._Y_val, y_val_best)}")
         print(f"classes: {self._xgb.classes_}") # classes: [False  True]
         cindex, subgroup = self._bad_subset(self._xgb, self._X_train, self._Y_train)
         print(f"Train dataset Subgroup size: {subgroup}, C-Index: {cindex}")

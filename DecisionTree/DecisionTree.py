@@ -5,8 +5,16 @@ from abc import ABC
 from tqdm import tqdm
 from pathlib import Path
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import StratifiedKFold
 from xgboost import XGBClassifier, DMatrix
 class DecisionTree(ABC):
+    """
+    A single decision tree has no tree count. It's grown in one fit() call, and its size is limited by settings you choose beforehand (max_depth, min_samples_leaf). There's nothing to stop early.
+    A random forest: n_estimators is a setting you choose beforehand. The trees are independent and their votes are averaged, so adding more trees doesn't make the forest overfit; the score just levels off. 
+                    More trees only costs time, so there's no reason to stop early. That's also why it never needed a validation set inside fit().
+    Boosting (XGBoost, LightGBM, sklearn's gradient boosting): each tree corrects the previous ones. Too few trees underfit, and too many start to fit noise in the training data. 
+                    So the number of trees acts like how long you train, and it's chosen during training by watching validation data.    
+    """
     _model_path:str = None
     _X_train = None
     _X_val = None
@@ -63,13 +71,15 @@ class DecisionTree(ABC):
             with open(self._model_path, 'rb') as file:
                 return pickle.load(file)
 
-    def _random_forest_grid_search(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, model_path:str = None):
+    def _random_forest_grid_search(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, model_path:str = None, early_stopping_cv_folds:int = 0):
         print(f"\n=== {self._random_forest_grid_search.__name__} ===")
         # Define ranges for the chosen random forest hyperparameters 
-        best_model, self._best_hyperparams = self._holdout_grid_search(model, X_train, Y_train, X_val, Y_val, hyperparams, fixed_hyperparams)
+        best_model, self._best_hyperparams = self._holdout_grid_search(model, X_train, Y_train, X_val, Y_val, hyperparams, fixed_hyperparams, early_stopping_cv_folds)
                
         # add fixed hyperparamters to best combination of variable hyperparameters
-        self._best_hyperparams.update(fixed_hyperparams)
+        # NOTE (Dec 2026): was self._best_hyperparams.update(fixed_hyperparams), which overwrote the n_estimators and early_stopping_rounds that
+        # early_stopping_cv_folds actually used with the fixed values (1000 and 50). Values in _best_hyperparams now win.
+        self._best_hyperparams = {**fixed_hyperparams, **self._best_hyperparams}
         if model_path:
             self._model_path = model_path
         if self._model_path:
@@ -78,7 +88,7 @@ class DecisionTree(ABC):
             print(f"Model saved to {self._model_path}.")
         return best_model
 
-    def _holdout_grid_search(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict):
+    def _holdout_grid_search(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, early_stopping_cv_folds:int = 0):
         '''
         Conduct hyperparameter grid search on hold out validation set. Use holdout validation.
         Hyperparameters are input as a dictionary mapping each hyperparameter name to the
@@ -95,6 +105,12 @@ class DecisionTree(ABC):
                                 names to range of values for grid search
             fixed_hyperparams (dict): dictionary of fixed hyperparameters that
                                     are not included in the grid search
+            early_stopping_cv_folds (int): only used when fixed_hyperparams has early_stopping_rounds (XGBoost).
+                                    0 or 1: early stopping watches X_val/Y_val (the original behaviour).
+                                    k >= 2: the number of trees is chosen by k-fold cross-validated early stopping on X_train only
+                                    (see _CVEarlyStopping), and the final model is trained on all of X_train with that many trees and
+                                    no early stopping. The grid candidates are ranked by their k-fold cross-validation score, not by X_val/Y_val,
+                                    whose score is only printed. X_val/Y_val is then not used to choose anything.
 
         Output:
             best_estimator (sklearn classifier): fitted sklearn classifier with best performance on
@@ -126,7 +142,15 @@ class DecisionTree(ABC):
             estimator = model(**param_dict, **fixed_hyperparams)
 
             # fit estimator
-            if "early_stopping_rounds" in fixed_hyperparams:
+            cv_score = None
+            if "early_stopping_rounds" in fixed_hyperparams and early_stopping_cv_folds > 1:
+                # NOTE (Dec 2026): With a small validation set (Heart Disease: ~92 patients) the round at which the validation score peaks is noisy, so early stopping
+                # on X_val picks a noisy number of trees. Choose it from k folds of the larger training set instead. See _CVEarlyStopping.
+                n_trees, cv_score = self._CVEarlyStopping(model, param_dict, fixed_hyperparams, X_train, Y_train, early_stopping_cv_folds)
+                estimator = model(**param_dict, **{**fixed_hyperparams, "n_estimators": n_trees, "early_stopping_rounds": None})
+                estimator.fit(X_train, Y_train)
+                param_dict = {**param_dict, "n_estimators": n_trees, "early_stopping_rounds": None} # Record what was actually used
+            elif "early_stopping_rounds" in fixed_hyperparams:
                 estimator.fit(X_train, Y_train, eval_set = [(X_val, Y_val)])
             else:
                 estimator.fit(X_train, Y_train)
@@ -139,6 +163,11 @@ class DecisionTree(ABC):
 
             print(f'[{i}/{total_param_combinations}] {param_dict}')
             print(f'Val score: {estimator_score}\n')
+            if cv_score is not None:
+                # NOTE (Dec 2026): Rank the candidates by the k-fold cross-validation score on the training set (all of X_train is scored, once each) instead of the
+                # small validation set. With ~92 validation patients, accuracy moves in steps of ~1.1% and comparing 100 candidates on it mostly picks the luckiest one.
+                print(f'{early_stopping_cv_folds}-fold CV score (used to rank the candidates): {cv_score}\n')
+                estimator_score = cv_score
 
             # if new high score, update high score, best estimator
             # and best params 
@@ -148,8 +177,30 @@ class DecisionTree(ABC):
                     best_hyperparams = param_dict
 
         # add fixed hyperparamters to best combination of variable hyperparameters
-        best_hyperparams.update(fixed_hyperparams)
+        best_hyperparams = {**fixed_hyperparams, **best_hyperparams} # NOTE (Dec 2026): was best_hyperparams.update(fixed_hyperparams); see _random_forest_grid_search
         return best_estimator, best_hyperparams
+
+    def _CVEarlyStopping(self, model, param_dict:dict, fixed_hyperparams:dict, X_train, Y_train, folds:int) -> tuple[int, float]:
+        """
+        NOTE (Dec 2026): k-fold cross-validated early stopping, used by _holdout_grid_search when early_stopping_cv_folds >= 2.
+        Split the TRAINING set into k stratified folds. For each fold, train on the other k-1 folds and early-stop on this fold, which gives that fold's best number
+        of trees (best_iteration + 1) and that fold's score from self._Evaluate() on its held-out part. Return the average number of trees and the average score over the k folds. This is what xgboost.cv() does, written with XGBClassifier so the scikit-learn style
+        hyperparameter names (n_estimators, random_state, ...) and the pandas categorical columns work unchanged.
+        The fold models are thrown away. The validation and test sets are not touched.
+        Each fold's score is measured on the same held-out part that its early stopping watched, so it is slightly optimistic. Every candidate gets the same treatment,
+        so the scores are still fair for ranking the candidates against each other, but they are not an unbiased estimate of performance; use the test set for that.
+        Each fold model trains on (k-1)/k of X_train while the final model trains on all of it; the average is used as is, which may be slightly fewer trees than optimal.
+        """
+        splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=fixed_hyperparams.get("random_state"))
+        rows = lambda data, index: data.iloc[index] if hasattr(data, "iloc") else data[index]
+        n_trees, scores = [], []
+        for fold_train, fold_val in splitter.split(X_train, Y_train):
+            fold_model = model(**param_dict, **fixed_hyperparams)
+            fold_model.fit(rows(X_train, fold_train), rows(Y_train, fold_train), eval_set=[(rows(X_train, fold_val), rows(Y_train, fold_val))], verbose=False)
+            n_trees.append(fold_model.best_iteration + 1)
+            scores.append(self._Evaluate(rows(Y_train, fold_val), fold_model.predict_proba(rows(X_train, fold_val)))) # predict_proba() uses only the best_iteration trees
+        print(f"{folds}-fold early stopping number of trees: {n_trees} -> {int(round(numpy.mean(n_trees)))}, scores: {numpy.round(scores, 4).tolist()} -> {numpy.mean(scores):.4f}")
+        return max(1, int(round(numpy.mean(n_trees)))), float(numpy.mean(scores))
 
     def _Evaluate(self, predictions):
         pass
@@ -205,7 +256,14 @@ class DecisionTree(ABC):
         # When set to False, you are responsible for converting categorical data into numeric formats (such as one-hot encoding or label encoding) before passing the data into the DMatrix.
         dmatrix = DMatrix(data=X, label=Y, enable_categorical=True) # This also works.
         dmatrix = DMatrix(data=X, enable_categorical=True) # (#samples, #features) This also works
-        raw_margin = self._xgb.get_booster().predict(dmatrix, output_margin=True) # shape (92,) — one log-odds scalar per sample
+        # NOTE (Dec 2026): The model is trained with early_stopping_rounds, so the booster keeps ALL the trees it built (best_iteration + early_stopping_rounds + 1)
+        # but the model predicts with only the first best_iteration + 1 of them. A raw get_booster().predict() uses all trees, while shap.TreeExplainer explains the
+        # best_iteration model, so the additivity assertion below failed (e.g. all 22 trees: -5.7452 vs SHAP sum + expected_value: -4.6625 = the best-iteration margin).
+        # This is NOT shap PR #4499 (expected_value is already corrected by the time the assertion runs, because shap_values() is called first).
+        # Restrict the margin to the trees the model actually uses. best_iteration raises AttributeError when the model was trained without early stopping -> use all trees.
+        best_iteration = getattr(self._xgb, "best_iteration", None)
+        iteration_range = (0, best_iteration + 1) if best_iteration is not None else (0, 0) # (0, 0) = all trees
+        raw_margin = self._xgb.get_booster().predict(dmatrix, output_margin=True, iteration_range=iteration_range) # shape (1,) — one log-odds scalar per sample
         print(f"raw_margin: {raw_margin.shape} {raw_margin}")
         print(f"dmatrix: ({dmatrix.num_row()}, {dmatrix.num_col()})") # (1, 20) calculate the SHAP values for that single highest-risk patient X
         # https://github.com/shap/shap/issues/4414
@@ -219,16 +277,17 @@ class DecisionTree(ABC):
         print(f"shap_value: {shap_value.shape}, {shap_value}") # shap_value: (20,)
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}") # expected_value: scalar. It's calculated during shap.TreeExplainer(model) initialization from the model's internal structure
         # https://github.com/shap/shap/issues/4414
-        assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
+        # NOTE (Dec 2026): atol=1e-4 because both sides are float32 sums over many trees; with ~200 trees the rounding error reaches ~1e-5, above numpy's default tolerance.
+        assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i], atol=1e-4), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         # shap.plots.force(base_value, shap_values=None, features=None, feature_names=None, out_names=None, link='identity', plot_cmap='RdBu', matplotlib=False, show=True, figsize=(20, 3), ordering_keys=None, ordering_keys_time_format=None, text_rotation=0, contribution_threshold=0.05)
         print(f"\nForce Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
         SHAPForcePlot(self._shap.expected_value, shap_value, X_test_sorted.columns, f"Highest-Risk Test Sample (XGBoost)", path=self._PlotPath("XGBoost", "force"))
         test_data_dm = DMatrix(data = X_test_sorted, label = Y_test_sorted, enable_categorical=True)
         shap_values = self._shap.shap_values(test_data_dm) # shap_values: (92, 20)
-        raw_margin = self._xgb.get_booster().predict(test_data_dm, output_margin=True) # shape (92,) — one log-odds scalar per sample
+        raw_margin = self._xgb.get_booster().predict(test_data_dm, output_margin=True, iteration_range=iteration_range) # shape (92,) — one log-odds scalar per sample. NOTE (Dec 2026): Same best_iteration trees as above.
         print(f"raw_margin: {raw_margin.shape}")
         print(f"shap_values: {shap_values.shape}, {shap_values}") # shap_values: (92, 20)
-        assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i]), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
+        assert numpy.allclose(shap_values[i, :].sum() + self._shap.expected_value, raw_margin[i], atol=1e-4), f"{bcolors.FAIL}{shap_values[i, :].sum()} + {self._shap.expected_value} = {shap_values[i, :].sum() + self._shap.expected_value} != {raw_margin[i]}{bcolors.DEFAULT}"
         print(f"\nSummary Plot shap_values: {shap_values.shape}, {shap_values}") # (92, 20)
         SHAPSummaryPlot(shap_values, X_test_sorted, f"log-odds of {self._positive_class} (XGBoost)", path=self._PlotPath("XGBoost", "summary"))
         if dependencies is not None and len(dependencies) > 0:
