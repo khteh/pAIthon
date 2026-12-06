@@ -397,6 +397,7 @@ class LSTM_Jazz_Solo():
                 max_epochs = epochs or MAX_EPOCHS
                 n_a = self._LSTM_cell.units
                 val_inputs = [self._X_val, numpy.zeros((self._X_val.shape[0], n_a)), numpy.zeros((self._X_val.shape[0], n_a))]
+                # The CoarseValidation callback must come BEFORE everything else that depends on the value and Keras runs the callbacks in the fixed order of the list from left to right.
                 callbacks = [CoarseValidation(val_inputs, self._Y_val, self._indices_tones), tensorboard, TerminateOnNaN(), self._circuit_breaker]
                 history = self._fit(self._X, self._Y, max_epochs, callbacks, verbose, validation=(self._X_val, self._Y_val))
                 scores = history.history["val_coarse_nll"]
