@@ -89,7 +89,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   ![Heart Disease Decision Tree force plot](images/HeartDisease_DecisionTree_force.png?raw=true "Heart Disease Decision Tree force plot")
 - Summary Plot:
   ![Heart Disease Decision Tree summary plot](images/HeartDisease_DecisionTree_summary.png?raw=true "Heart Disease Decision Tree summary plot")
-- Dependence Plot (MAXHR vs Gender):
+- Dependence Plot (MaxHR vs Gender):
   ![Heart Disease Decision Tree dependence plot](images/HeartDisease_DecisionTree_dependence_MaxHR_Gender.png?raw=true "Heart Disease Decision Tree dependence plot")
 - Interaction Plot:
   ![Heart Disease Decision Tree interaction plot](images/HeartDisease_DecisionTree_interaction.png?raw=true "Heart Disease Decision Tree interaction plot")
