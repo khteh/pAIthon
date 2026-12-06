@@ -23,7 +23,11 @@ from numpy.random import Generator, PCG64DXSM
 from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback, CreateTensorBoardCallback
 rng = Generator(PCG64DXSM())
 # https://towardsdatascience.com/generating-music-using-deep-learning-cb5843a9d55e/
+# https://github.com/evancchow/jazzml
 # https://github.com/thamsuppp/MusicGenDL
+# https://github.com/cuthbertLab/music21/issues/1813
+# https://github.com/jisungk/deepjazz/issues/26
+# https://github.com/thamsuppp/MusicGenDL/issues/4
 @saving.register_keras_serializable()
 class ArgMaxLayer(Layer):
     def call(self, x):
