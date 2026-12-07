@@ -370,6 +370,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         Accuracy: only ~13% of the kept participants died within 10 years, so a model that predicts "survived" for everyone is already ~87%
         accurate. The majority-class baseline is printed next to the accuracy for that reason. Accuracy, the confusion matrix and the report
         use the default 0.5 probability cutoff (model.predict()); the C-Index / AUC and the ROC curve use no cutoff.
+        NOTE (Dec 2026): Step 6 repeats accuracy, Recall (Died), the confusion matrix and the report at a cutoff tuned on the validation set (_TuneCutoff).
         """
         print(f"\n=== {self._EvaluateTest.__name__} {type(model).__name__} ===")
         model_name = self._ModelName(model) # e.g. RandomForest, for the file names: output/<name>_<model>_<plot>.png
@@ -407,10 +408,72 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         print("Classification Report:")
         print(classification_report(self._Y_test, predictions, target_names=["Survived", "Died"]))
 
+        # 6. NOTE (Dec 2026): The same measures at a cutoff tuned on the VALIDATION set, instead of 0.5.
+        # Only ~13% of people die within 10 years, so few predicted risks reach 0.5 and the 0.5 cutoff misses most deaths (Recall (Died) ~0.26-0.34).
+        # See _TuneCutoff. The C-Index / AUC and the ROC curve above don't change: they use no cutoff.
+        cutoff = self._TuneCutoff(model)
+        tuned_predictions = probabilities >= cutoff
+        print(f"Accuracy at tuned cutoff {cutoff:.4f}: {accuracy_score(self._Y_test, tuned_predictions)}")
+        print(f"Recall (Died) at tuned cutoff {cutoff:.4f}: {recall_score(self._Y_test, tuned_predictions)}")
+        ConfusionMatrix(self._Y_test, tuned_predictions, f"{title} Confusion Matrix (cutoff {cutoff:.2f})", ["Survived", "Died"], path=self._PlotPath(model_name, "confusion_matrix_tuned"))
+        print(f"Classification Report at tuned cutoff {cutoff:.4f}:")
+        print(classification_report(self._Y_test, tuned_predictions, target_names=["Survived", "Died"]))
+
+    def _TuneCutoff(self, model) -> float:
+        """
+        3 types of rules to determin the cutoff:
+        1. Youden's J: maximise recall minus false-alarm rate, a common neutral choice.
+        2. Target recall: the lowest-false-alarm cutoff that catches, say, 80% of deaths.
+        3. Best F1: balances precision and recall.
+
+        NOTE (Dec 2026): Choose the probability cutoff for "Died" on the VALIDATION set with Youden's J statistic, then use it unchanged on the test set.
+        Youden's J = true-positive rate - false-positive rate = Recall (Died) - share of survivors wrongly flagged. Each point on the validation ROC curve is one
+        possible cutoff; J picks the one furthest above the diagonal, i.e. the best balance between catching deaths and raising false alarms, weighting both equally.
+        Why the validation set: choosing the cutoff on the test set's own ROC curve would make the test numbers optimistic. The validation set (~2,100 people,
+        ~285 deaths) is large enough for a stable cutoff.
+        Each model gets its own cutoff: the models' probabilities are on different scales (a decision tree has one value per leaf, a random forest averages votes,
+        XGBoost minimises log-loss), so the same rule lands on a different number for each.
+        Expect a cutoff well below 0.5: more deaths caught (higher Recall (Died)), more survivors flagged, and lower accuracy, possibly below the baseline.
+
+        The SHAP plots don't change.
+
+        Why: SHAP explains the model's predicted probability, before any cutoff is applied. A force plot that shows a predicted risk of 0.32 shows the same 0.32 and the same feature pushes whether the cutoff is 0.5 or 0.1453. The cutoff only decides what happens after that probability: whether it counts as "Died". SHAP plots never draw that line.
+        What the tuning does affect: only the outputs that turn probabilities into yes/no predictions, all in _EvaluateTest:
+            - New outputs at the tuned cutoff: accuracy, Recall (Died), the classification report, and the new ..._confusion_matrix_tuned.png.
+
+        Unchanged:
+        - The SHAP plots: force, summary, dependence and interaction.
+        - The ROC curve and the C-Index / AUC: they cover every cutoff at once.
+        - Everything at 0.5: accuracy, recall, the original confusion matrix and the report.        
+        """
+        fpr, tpr, thresholds = roc_curve(self._Y_val, model.predict_proba(self._X_val)[:, 1])
+        best = numpy.argmax(tpr - fpr) # thresholds[0] is +inf (nobody flagged, J = 0), so it is never chosen unless the model is useless
+        print(f"Tuned cutoff (Youden's J on the validation set): {thresholds[best]:.4f}, validation Recall (Died): {tpr[best]:.4f}, survivors flagged: {fpr[best]:.4f}, J: {tpr[best] - fpr[best]:.4f}")
+        return float(thresholds[best])
+
     def _Evaluate(self, Y, probabilities):
         """
         Method used by the DecisionTree base class to score the model selection process.
         Evaluate the model's performance using the regular concordance index
+
+        NOTE (Dec 2026): How the C-Index (concordance index) works.
+        It measures how well the model ORDERS people by risk, not whether any single prediction is right.
+        1. The model gives every person a predicted risk of death within the threshold, e.g. 0.62 or 0.08.
+        2. Take every pair of one person who died and one who survived. With 285 deaths and 1,815 survivors that is 285 x 1,815 = ~517,000 pairs.
+        3. A pair is concordant (correctly ordered) if the person who died got the HIGHER predicted risk, discordant if they got the lower one.
+           A tie (both got the same risk) counts as half. Pairs where both people died, or both survived, are not used.
+        4. C-Index = (concordant pairs + 0.5 x tied pairs) / all pairs used.
+        So it is the probability that, for a randomly chosen person who died and one who survived, the model gives the higher risk to the one who died.
+
+        What the values mean:
+        - 1.0: perfect ordering. Every person who died was given a higher risk than every survivor.
+        - 0.5: no better than a coin flip. The risks carry no information about who dies; a model that gives everyone the same risk scores exactly 0.5.
+        - Below 0.5: worse than chance. The model ranks backwards (survivors get the higher risks); flipping its predictions would score 1 - C-Index.
+        - Rough guide for medical risk models: 0.7-0.8 acceptable, 0.8-0.9 good, above 0.9 excellent. The models here score ~0.82-0.86 on the test set.
+        - The C-Index uses no probability cutoff, so it says nothing about how many deaths a given cutoff catches (Recall (Died)); see _EvaluateTest.
+          It also ignores how far apart the risks are: 0.51 vs 0.50 counts the same as 0.99 vs 0.01.
+        - For this yes/no outcome it is the same number as the ROC AUC (roc_auc_score). Harrell's C-Index was designed for survival times with censoring;
+          _PrepareData removes the censored people (alive but followed for less than the threshold), which is why the two agree here.
         Args:
             Y: Y_val
             probabilities: the predicted probabilities of the classes

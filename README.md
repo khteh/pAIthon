@@ -88,14 +88,21 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 ### Comparisons
 
-| Model         | C-Index (AUC) | Recall (Died) | Accuracy |
-| :------------ | ------------: | ------------: | -------: |
-| Decision Tree |        0.8223 |        0.2807 |   0.8781 |
-| Random Forest |        0.8550 |        0.2596 |   0.8857 |
-| XGBoost       |        0.8584 |        0.3404 |   0.8838 |
+| Model                | Cutoff | C-Index (AUC) | Recall (Died) | Survivors flagged | Accuracy |
+| :------------------- | -----: | ------------: | ------------: | ----------------: | -------: |
+| Decision Tree        | 0.5000 |        0.8223 |        0.2807 |            0.0284 |   0.8781 |
+| Decision Tree, tuned | 0.1184 |        0.8223 |        0.7930 |            0.3273 |   0.6890 |
+| Random Forest        | 0.5000 |        0.8550 |        0.2596 |            0.0110 |   0.8857 |
+| Random Forest, tuned | 0.1596 |        0.8550 |        0.7754 |            0.2099 |   0.7881 |
+| XGBoost              | 0.5000 |        0.8584 |        0.3404 |            0.0204 |   0.8838 |
+| XGBoost, tuned       | 0.1453 |        0.8584 |        0.7439 |            0.1950 |   0.7967 |
 
+- Cutoff: the predicted risk above which a person counts as "Died". "tuned" cutoffs are chosen on the validation set with Youden's J (Recall (Died) − Survivors flagged).
+- Survivors flagged: of the people who survived 10 years, the share the model wrongly warned about.
+- C-Index (AUC) uses no cutoff, so it is the same in both rows of each model.
 - Recall (Died): of the people who really died within 10 years, the share the model warned about.
-- Recall and accuracy use the default 0.5 probability cutoff; C-Index (AUC) uses no cutoff.
+- Recall and accuracy use the default 0.5 or tuned (Youden's J on the validation set) probability cutoff.
+- The C-Index (AUC) and ROC curve don't change, since they never use a cutoff.
 - Survivors make up 86.43% of the test set, so a model that always answered "survived" would score 0.8643 accuracy.
 
 ## Heart Disease Prediction Models

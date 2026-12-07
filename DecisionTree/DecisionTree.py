@@ -281,6 +281,12 @@ class DecisionTree(ABC):
         - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
         - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
         - Note that the exact output of your chart will differ depending on the hyper-parameters that you choose for your model.
+
+        log-odss:
+        - What it is: log-odds is another way of writing a probability. 50% is 0, below 50% is negative, above 50% is positive. Our 13% average risk is about −1.9.
+        - Which models use it: XGBoost builds its prediction by adding up the outputs of many trees. A running sum can go anywhere, so it is kept on the log-odds scale and turned into a probability at the end. 
+                               The Decision Tree and Random Forest work in probabilities directly: a leaf holds a death rate, and the forest averages those rates.
+        - How to read it: 13% average sits at about −1.9; and every +0.7 roughly doubles a person's odds. So when age pushes an 80-year-old up by +2.5, that alone takes them from 13% to roughly 65%, if nothing else changed.
         """
         print(f"\n=== {self._ExplainXGBoostPrediction.__name__} ===")
         # features: ['Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up']
