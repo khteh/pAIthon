@@ -53,6 +53,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
     _threshold:float = None
     _imputer_iterations: int = None
     _imputer: IterativeImputer = None
+    _dt: DecisionTreeClassifier = None
     _rf: RandomForestClassifier = None
     _xgb: XGBClassifier = None
     _shap = None
