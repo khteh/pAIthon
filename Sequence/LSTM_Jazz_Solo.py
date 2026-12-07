@@ -22,6 +22,10 @@ rng = Generator(PCG64DXSM())
 # https://towardsdatascience.com/generating-music-using-deep-learning-cb5843a9d55e/
 # https://github.com/evancchow/jazzml
 # https://github.com/thamsuppp/MusicGenDL
+# Lakh MIDI Dataset:
+# https://colinraffel.com/projects/lmd/
+# https://github.com/imsparsh/lakh-midi-dataset-clean
+
 # https://github.com/cuthbertLab/music21/issues/1813
 # https://github.com/jisungk/deepjazz/issues/26
 # https://github.com/thamsuppp/MusicGenDL/issues/4
