@@ -146,6 +146,8 @@ class DecisionTree(ABC):
             if "early_stopping_rounds" in fixed_hyperparams and early_stopping_cv_folds > 1:
                 # NOTE (Dec 2026): With a small validation set (Heart Disease: ~92 patients) the round at which the validation score peaks is noisy, so early stopping
                 # on X_val picks a noisy number of trees. Choose it from k folds of the larger training set instead. See _CVEarlyStopping.
+                # Runs when fixed settings include early_stopping_rounds and early_stopping_cv_folds > 1
+                # Used by Heart disease XGBoost only. It's the only call that passes early_stopping_cv_folds=5.
                 n_trees, cv_score = self._CVEarlyStopping(model, param_dict, fixed_hyperparams, X_train, Y_train, early_stopping_cv_folds)
                 estimator = model(**param_dict, **{**fixed_hyperparams, "n_estimators": n_trees, "early_stopping_rounds": None})
                 estimator.fit(X_train, Y_train)
@@ -153,6 +155,8 @@ class DecisionTree(ABC):
             elif "early_stopping_rounds" in fixed_hyperparams:
                 # NOTE (Dec 2026): verbose=False. XGBoost's fit() defaults to verbose=True, which printed one "[459]	validation_0-logloss:0.26607" line per tree for
                 # every grid candidate (thousands of lines). Print one summary line per candidate instead. Use verbose=50 to log every 50th tree when debugging.
+                # Runs when fixed settings include early_stopping_rounds
+                # Used by Epidemiology XGBoost.
                 estimator.fit(X_train, Y_train, eval_set = [(X_val, Y_val)], verbose=False)
                 print(f"Early stopping: {estimator.best_iteration + 1} trees, best validation {next(iter(estimator.evals_result()['validation_0']))}: {estimator.best_score:.5f}")
             else:
