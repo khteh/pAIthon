@@ -15,11 +15,11 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 ## Signs Language Digits Multiclass Classification
 
-| Model                           |             Module              |                        Approach                        | Parameters | Accuracy (RGB) | Accuracy (Grayscale) |
-| :------------------------------ | :-----------------------------: | :----------------------------------------------------: | ---------: | :------------: | :------------------: |
-| Small CNN                       |       SignsLanguageDigits       |       3 convolution blocks, trained from scratch       |     73,409 |     0.9796     |        0.9694        |
-| ResNet-50 (from scratch)        |  ResNet50_SignsLanguageDigits   | ResNet-50 built layer by layer, random initial weights | 23,608,209 |     0.9878     |        0.9898        |
-| ResNet152V2 (transfer learning) | ResNet152V2_SignsLanguageDigits |     ImageNet-pretrained, top 20 layers fine-tuned      | 58,360,330 |     0.9980     |        0.9898        |
+| Model                           | Module                          | Approach                                               | Parameters | Accuracy (RGB) | Accuracy (Grayscale) |
+| :------------------------------ | :------------------------------ | :----------------------------------------------------- | ---------: | :------------: | :------------------: |
+| Small CNN                       | SignsLanguageDigits             | 3 convolution blocks, trained from scratch             |     73,409 |     0.9796     |        0.9694        |
+| ResNet-50 (from scratch)        | ResNet50_SignsLanguageDigits    | ResNet-50 built layer by layer, random initial weights | 23,608,209 |     0.9878     |        0.9898        |
+| ResNet152V2 (transfer learning) | ResNet152V2_SignsLanguageDigits | ImageNet-pretrained, top 20 layers fine-tuned          | 58,360,330 |     0.9980     |        0.9898        |
 
 ## NHANES | Epidemiology Risk Analysis
 
@@ -80,6 +80,13 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ## Heart Disease Prediction Models
 
 - Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
+
+  | Plot        | Patients                                            | What it shows                                                                                                     |
+  | :---------- | :-------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------- |
+  | Force       | 1: the test patient with the highest predicted risk | How each feature moved this one prediction away from the average                                                  |
+  | Summary     | All test patients (92 for heart disease)            | One dot per patient per feature: which features matter most overall, and whether high values push risk up or down |
+  | Dependence  | All test patients                                   | One feature's push plotted against its value, coloured by gender                                                  |
+  | Interaction | Up to 100 randomly chosen test patients             | How pairs of features combine                                                                                     |
 
 ### Decision Tree
 
