@@ -152,7 +152,7 @@ class HeartDisease(DecisionTree):
         #PlotDecisionTree(self._rf, self._features, ['neg', 'pos'], "RandomForestHeartDiseasePrediction") AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
         # NOTE (Dec 2026): was [("Age", "Sex_F"), ("Age", "Sex_M")]. Sex_F and Sex_M are the two one-hot columns of Sex: Sex_F = 1 - Sex_M for
         # every patient, so both plots split the patients into the same two groups and were identical apart from swapped colours. One is enough.
-        self._ExplainRandomForestPrediction([("Age", "Sex_M")])
+        self._ExplainSKLearnTreePrediction([("Age", "Sex_M")], self._rf, "RandomForest", "Random Forest")
         KFoldCrossValidation(self._rf, self._X_val, self._Y_val, 5, "Heart Disease model scores (Random Forest)", path=self._PlotPath("RandomForest", "cross_validation_scores"))
         self._EvaluateTest(self._rf)
 
