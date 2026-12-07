@@ -5,7 +5,7 @@ from abc import ABC
 from tqdm import tqdm
 from pathlib import Path
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold, GridSearchCV
 from xgboost import XGBClassifier, DMatrix
 class DecisionTree(ABC):
     """
@@ -199,6 +199,40 @@ class DecisionTree(ABC):
         # add fixed hyperparamters to best combination of variable hyperparameters
         best_hyperparams = {**fixed_hyperparams, **best_hyperparams} # NOTE (Dec 2026): was best_hyperparams.update(fixed_hyperparams); see _random_forest_grid_search
         return best_estimator, best_hyperparams
+
+    def _CVGridSearch(self, model, X_train, Y_train, hyperparams:dict, fixed_hyperparams:dict, scoring:str, folds:int = 5, model_path:str = None):
+        """
+        NOTE (Dec 2026): k-fold cross-validated grid search on the TRAINING set (scikit-learn's GridSearchCV), used for the single decision trees.
+        Every combination of hyperparams is trained on k-1 stratified folds and scored on the remaining fold, k times; combinations are ranked by the
+        mean score and the best one is retrained on all of X_train (refit=True). The validation and test sets are not used to choose anything.
+        Why not _random_forest_grid_search (the validation-set search the ensembles use): with a small validation set the winner can be whichever tree
+        happens to suit those few patients. For Heart Disease (~92 validation patients) it picked a one-split tree with a much lower test AUC.
+        Ties: GridSearchCV keeps the FIRST combination among equal mean scores. It loops over the hyperparameter names in alphabetical order, with the
+        last name varying fastest, so list each hyperparameter's values from the simplest tree to the most complex to break ties towards the simpler tree.
+        Args:
+            model: the estimator class, e.g. DecisionTreeClassifier
+            hyperparams (dict): hyperparameter name -> list of values to try
+            fixed_hyperparams (dict): hyperparameters used for every combination, e.g. random_state
+            scoring (str): a scikit-learn scorer name, e.g. "accuracy", "roc_auc"
+            folds (int): number of cross-validation folds
+            model_path (str): if set, the best model is pickled there, like _random_forest_grid_search
+        Returns:
+            the best model, retrained on all of X_train. self._best_hyperparams holds its hyperparameters.
+        """
+        grid = GridSearchCV(model(**fixed_hyperparams), hyperparams, scoring=scoring,
+                            cv=StratifiedKFold(n_splits=folds, shuffle=True, random_state=fixed_hyperparams.get("random_state")),
+                            n_jobs=-1) # n_jobs=-1: combinations run in parallel on all CPU cores
+        grid.fit(X_train, Y_train)
+        best = grid.best_index_
+        self._best_hyperparams = {**fixed_hyperparams, **grid.best_params_}
+        print(f"{folds}-fold CV {scoring}: {grid.cv_results_['mean_test_score'][best]:.4f} +/- {grid.cv_results_['std_test_score'][best]:.4f} ({len(grid.cv_results_['params'])} combinations)")
+        if model_path:
+            self._model_path = model_path
+        if self._model_path:
+            with open(self._model_path, 'wb') as f:
+                pickle.dump(grid.best_estimator_, f)
+            print(f"Model saved to {self._model_path}.")
+        return grid.best_estimator_
 
     def _CVEarlyStopping(self, model, param_dict:dict, fixed_hyperparams:dict, X_train, Y_train, folds:int) -> tuple[int, float]:
         """

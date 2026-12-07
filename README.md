@@ -24,19 +24,39 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 ## NHANES | Epidemiology Risk Analysis
 
 - Predicting the 10-year risk of death of individuals from the NHANES | epidemiology dataset.
-- Features: `'Age', 'Diastolic BP', 'Poverty index', 'Race', 'Red blood cells', 'Sedimentation rate', 'Serum Albumin', 'Serum Cholesterol', 'Serum Iron', 'Serum Magnesium', 'Serum Protein', 'Sex', S'ystolic BP', 'TIBC', 'TS', 'White blood cells', 'BMI', 'Pulse pressure'`
+- Features: `'Age', 'Diastolic BP', 'Poverty index', 'Race', 'Red blood cells', 'Sedimentation rate', 'Serum Albumin', 'Serum Cholesterol', 'Serum Iron', 'Serum Magnesium', 'Serum Protein', 'Sex', 'Systolic BP', 'TIBC', 'TS', 'White blood cells', 'BMI', 'Pulse pressure'`
 - NHANES cycles used (5):
-  |Cycle |participants| kept| died within 10 years| longest follow-up (years)| death share of kept|
-  |:-----:|:-----:|:-----:|:-----:|:-----:|:-----:|
-  |1999-2000| 3757| 3757| 513| 20.8| 13.7%|
-  |2001-2002| 4154| 4154| 493| 19.1| 11.9%|
-  |2003-2004| 3890| 3890| 490| 17.1| 12.6%|
-  |2005-2006| 3941| 3941| 428| 15.0| 10.9%|
-  |2007-2008| 5256| 5256| 846| 13.2| 16.1%|
-  |all cycles| 20998| 20998| 2770| 20.8| 13.2%|
-- Model explaination of contributing factors in SHAP force plots:
-  - The red sections on the left are features which push the model towards the final prediction in the positive direction (i.e. a higher Age increases the predicted risk).
-  - The blue sections on the right are features that push the model towards the final prediction in the negative direction (if an increase in a feature leads to a lower risk, it will be shown in blue).
+
+  |   Cycle    | participants | kept  | died within 10 years | longest follow-up (years) | death share of kept |
+  | :--------: | :----------: | :---: | :------------------: | :-----------------------: | :-----------------: |
+  | 1999-2000  |     3757     | 3757  |         513          |           20.8            |        13.7%        |
+  | 2001-2002  |     4154     | 4154  |         493          |           19.1            |        11.9%        |
+  | 2003-2004  |     3890     | 3890  |         490          |           17.1            |        12.6%        |
+  | 2005-2006  |     3941     | 3941  |         428          |           15.0            |        10.9%        |
+  | 2007-2008  |     5256     | 5256  |         846          |           13.2            |        16.1%        |
+  | all cycles |    20998     | 20998 |         2770         |           20.8            |        13.2%        |
+
+  | Plot        | People                                                      | What it shows                                                                                                    |
+  | :---------- | :---------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
+  | Force       | 1: the test person with the highest predicted risk of death | How each feature moved this one prediction away from the average                                                 |
+  | Summary     | All test people (2,100)                                     | One dot per person per feature: which features matter most overall, and whether high values push risk up or down |
+  | Dependence  | All test people                                             | One feature's push plotted against its value: Age coloured by gender, and Poverty index coloured by age          |
+  | Interaction | Up to 100 randomly chosen test people                       | How pairs of features combine                                                                                    |
+
+### Decision Tree
+
+- Tree diagram skipped: 69 leaves is too many to read.
+- Force Plot:
+  ![NHANES / epidemiology Decision Tree risk force plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_force.png?raw=true "NHANES / epidemiology Decision Tree risk force plot")
+- Summary Plot:
+  ![NHANES / epidemiology Decision Tree risk summary plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_summary.png?raw=true "NHANES / epidemiology Decision Tree risk summary plot")
+- Dependence Plot:
+  ![NHANES / epidemiology Decision Tree age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Decision Tree risk age-gender dependence plot")
+  ![NHANES / epidemiology Decision Tree poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Decision Tree poverty index-age dependence plot")
+- Interaction Plot:
+  ![NHANES / epidemiology Decision Tree interaction plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_interaction.png?raw=true "NHANES / epidemiology Decision Tree interaction plot")
+- ROC Curve:
+  ![NHANES / epidemiology Decision Tree ROC Curve](images/NHANESEpidemiologyDeathFactors_DecisionTree_roc.png?raw=true "NHANES / epidemiology Decision Tree ROC Curve")
 
 ### Random Forest
 
@@ -48,7 +68,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   ![NHANES / epidemiology Random Forest age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Random Forest risk age-gender dependence plot")
   ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
 - Interaction Plot:
-  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+  ![NHANES / epidemiology Random Forest interaction plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest interaction plot")
 - ROC Curve:
   ![NHANES / epidemiology Random Forest ROC Curve](images/NHANESEpidemiologyDeathFactors_RandomForest_roc.png?raw=true "NHANES / epidemiology Random Forest ROC Curve")
 
@@ -62,7 +82,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   ![NHANES / epidemiology XGBoost age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Age_Gender.png?raw=true "NHANES / epidemiology XGBoost risk age-gender dependence plot")
   ![NHANES / epidemiology XGBoost poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology XGBoost poverty index-age dependence plot")
 - Interaction Plot:
-  ![NHANES / epidemiology XGBoost risk summary plot](images/NHANESEpidemiologyDeathFactors_XGBoost_interaction.png?raw=true "NHANES / epidemiology XGBoost risk summary plot")
+  ![NHANES / epidemiology XGBoost interaction plot](images/NHANESEpidemiologyDeathFactors_XGBoost_interaction.png?raw=true "NHANES / epidemiology XGBoost interaction plot")
 - ROC Curve:
   ![NHANES / epidemiology XGBoost ROC Curve](images/NHANESEpidemiologyDeathFactors_XGBoost_roc.png?raw=true "NHANES / epidemiology XGBoost ROC Curve")
 
@@ -70,6 +90,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 | Model         | C-Index (AUC) | Recall (Died) | Accuracy |
 | :------------ | ------------: | ------------: | -------: |
+| Decision Tree |        0.8223 |        0.2807 |   0.8781 |
 | Random Forest |        0.8550 |        0.2596 |   0.8857 |
 | XGBoost       |        0.8584 |        0.3404 |   0.8838 |
 
