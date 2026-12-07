@@ -133,7 +133,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 
 | Model         | Accuracy | AUC Score | Recall (Disease) |
 | :------------ | -------: | --------: | ---------------: |
-| Decision Tree |   0.8587 |    0.9380 |           0.8667 |
+| Decision Tree |   0.8696 |    0.9404 |           0.9167 |
 | Random Forest |   0.9130 |    0.9495 |           0.9500 |
 | XGBoost       |   0.9022 |    0.9667 |           0.9167 |
 
