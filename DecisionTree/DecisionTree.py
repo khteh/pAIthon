@@ -309,12 +309,6 @@ class DecisionTree(ABC):
         # XGBoost's interaction values are in log-odds, like its SHAP values above.
         SHAPInteractionPlot(self._shap, X_test_sorted, f"SHAP interaction values: log-odds of {self._positive_class} (XGBoost)", path=self._PlotPath("XGBoost", "interaction"))
 
-    def _ExplainRandomForestPrediction(self, dependencies):
-        """
-        NOTE (Dec 2026): Kept for the existing callers. The work is now in _ExplainSKLearnTreePrediction, which also explains a single DecisionTreeClassifier.
-        """
-        self._ExplainSKLearnTreePrediction(dependencies, self._rf, "RandomForest", "Random Forest")
-
     def _ExplainSKLearnTreePrediction(self, dependencies, model, model_name:str, display_name:str):
         """
         You choose to apply **SHAP (SHapley Additive exPlanations)**, a cutting edge method that explains predictions made by black-box machine learning models (i.e. models which are too complex to be understandable by humans as is).
