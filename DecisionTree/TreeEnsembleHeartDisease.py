@@ -1,7 +1,7 @@
-import argparse, pickle, pandas as pd, matplotlib.pyplot as plt, shap, numpy
+import argparse, pandas as pd, matplotlib.pyplot as plt, shap, numpy
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV, StratifiedKFold
+from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score, recall_score
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
@@ -75,6 +75,10 @@ class HeartDisease(DecisionTree):
         plt.plot(accuracy_list_train)
         plt.plot(accuracy_list_val)
         plt.legend(['Train','Validation'], fontsize='x-large')
+        # The two tuning plots show training and validation accuracy as min_samples_split changes, then as max_depth changes. 
+        # They're there to show overfitting visually: training accuracy keeps climbing while validation accuracy stalls or drops. 
+        # Picking values from them by eye is the exercise. 
+        # The comment above the final tree says as much: choose where training and validation accuracy are highest and closest together.
         SaveOrShow(fig, self._PlotPath("DecisionTree", "min_samples_split")) # output/<name>_DecisionTree_min_samples_split.png
 
         accuracy_list_train = []
@@ -97,33 +101,25 @@ class HeartDisease(DecisionTree):
         plt.plot(accuracy_list_train)
         plt.plot(accuracy_list_val)
         plt.legend(['Train','Validation'], fontsize='x-large')
+        # The two tuning plots show training and validation accuracy as min_samples_split changes, then as max_depth changes. 
+        # They're there to show overfitting visually: training accuracy keeps climbing while validation accuracy stalls or drops. 
+        # Picking values from them by eye is the exercise. 
+        # The comment above the final tree says as much: choose where training and validation accuracy are highest and closest together.
         SaveOrShow(fig, self._PlotPath("DecisionTree", "max_depth")) # output/<name>_DecisionTree_max_depth.png
         # NOTE (Dec 2026): Grid search instead of the hand-picked min_samples_split=50, max_depth=3.
         self._model_path = model_path
         self._dt = self._LoadModel()
         if not self._dt or retrain:
             hyperparams = {
-                # Simplest first. GridSearchCV keeps the FIRST combination among equal mean scores, so on a tie the simpler tree wins.
-                # (It loops over the keys in alphabetical order, max_depth outer and min_samples_split inner.)
+                # Simplest first, so on a tie the simpler tree wins (see DecisionTree._CVGridSearch).
                 'max_depth': [1, 2, 3, 4, 6, 8, 16, None], # None: no depth limit
                 'min_samples_split': [700, 300, 200, 100, 50, 30, 10, 2], # The same values as the min_samples_split plot
             }
             fixed_hyperparams = {
                 'random_state': 11,
             }
-            # 5 stratified folds of the TRAINING set; every combination is scored on each fold's held-out part and ranked by the mean accuracy
-            # (accuracy, as _Evaluate uses for the random forest and XGBoost). refit=True (default) retrains the winner on all of X_train.
-            # n_jobs=-1: combinations run in parallel on all CPU cores. X_val / Y_val are not used to choose anything.
-            grid = GridSearchCV(DecisionTreeClassifier(**fixed_hyperparams), hyperparams, scoring="accuracy",
-                                cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=fixed_hyperparams['random_state']), n_jobs=-1)
-            grid.fit(self._X_train, self._Y_train)
-            self._dt = grid.best_estimator_
-            self._best_hyperparams = {**fixed_hyperparams, **grid.best_params_}
-            best = grid.best_index_
-            print(f"5-fold CV accuracy: {grid.cv_results_['mean_test_score'][best]:.4f} +/- {grid.cv_results_['std_test_score'][best]:.4f}")
-            with open(self._model_path, 'wb') as f:
-                pickle.dump(self._dt, f)
-            print(f"Model saved to {self._model_path}.")
+            # 5 stratified folds of the TRAINING set, ranked by mean accuracy (as _Evaluate uses for the random forest and XGBoost); see DecisionTree._CVGridSearch.
+            self._dt = self._CVGridSearch(DecisionTreeClassifier, self._X_train, self._Y_train, hyperparams, fixed_hyperparams, scoring="accuracy", folds=5)
             print(f"Best hyperparameters:\n{self._best_hyperparams}")
         print(f"Tree depth: {self._dt.get_depth()}, leaves: {self._dt.get_n_leaves()}")
         # Features the tree actually splits on. Every other feature gets a SHAP value of exactly 0 for every patient.

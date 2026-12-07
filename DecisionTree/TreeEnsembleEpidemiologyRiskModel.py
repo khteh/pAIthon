@@ -68,6 +68,47 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         self._plot_feature_names = {"Sex": "Gender"}
         self._PrepareData()
 
+    def BuildDecisionTreeModel(self, model_path:str, retrain:bool = False):
+        """
+        NOTE (Dec 2026): Added. A single decision tree, for comparison with the random forest and XGBoost (like TreeEnsembleHeartDisease).
+        Chosen by a 5-fold cross-validated grid search on the training set (DecisionTree._CVGridSearch), ranked by ROC AUC, which for this yes/no
+        outcome is the same number as the C-Index the ensembles are tuned on (_Evaluate); scikit-learn's built-in "roc_auc" scorer is used for speed.
+        Saved to / loaded from model_path like the other models (-r / --retrain to retrain).
+
+        max_depth: the maximum depth of the tree. Lower = fewer splits = less overfitting.
+        min_samples_split: the minimum number of people a node needs before it may be split. Higher = fewer splits = less overfitting.
+        The values are larger than Heart Disease's: the training set has ~16,800 people instead of 734, and only ~13% of them died within
+        10 years, so a leaf needs many people for its death rate to be a stable estimate.
+        """
+        print(f"\n=== {self.BuildDecisionTreeModel.__name__} ===")
+        self._model_path = model_path
+        self._dt = self._LoadModel()
+        if not self._dt or retrain:
+            hyperparams = {
+                # Simplest first, so on a tie the simpler tree wins (see DecisionTree._CVGridSearch).
+                'max_depth': [1, 2, 3, 4, 5, 6, 8, 10, 12, None], # None: no depth limit
+                'min_samples_split': [2000, 1000, 500, 200, 100, 50, 10, 2],
+            }
+            fixed_hyperparams = {
+                'random_state': 10,
+            }
+            self._dt = self._CVGridSearch(DecisionTreeClassifier, self._X_train, self._Y_train, hyperparams, fixed_hyperparams, scoring="roc_auc", folds=5)
+            print(f"Best hyperparameters:\n{self._best_hyperparams}")
+        print(f"Tree depth: {self._dt.get_depth()}, leaves: {self._dt.get_n_leaves()}")
+        # Features the tree actually splits on. Every other feature gets a SHAP value of exactly 0 for every person.
+        print(f"Features used: {[f for f, importance in zip(self._X_train.columns, self._dt.feature_importances_) if importance > 0]}")
+        self._shap = shap.TreeExplainer(self._dt)
+        print(f"Train C-Index: {CIndex(self._Y_train, self._dt.predict_proba(self._X_train)[:, 1])}")
+        print(f"Val C-Index: {CIndex(self._Y_val, self._dt.predict_proba(self._X_val)[:, 1])}")
+        print(f"classes: {self._dt.classes_}") # classes: [False  True]
+        # The tree diagram is only readable for a small tree; a deep one would be thousands of pixels wide.
+        if self._dt.get_n_leaves() <= 32:
+            PlotDecisionTree(self._dt, self._X_train.columns, ['survived', 'died'], f"Epidemiology Risk Model (Decision Tree)", path=self._PlotPath("DecisionTree", "tree")) # Matches self._dt.classes_ [False True]
+        else:
+            print(f"Tree diagram skipped: {self._dt.get_n_leaves()} leaves is too many to read.")
+        self._ExplainSKLearnTreePrediction([("Age", "Sex"), ("Poverty index", "Age")], self._dt, "DecisionTree", "Decision Tree")
+        self._EvaluateTest(self._dt)
+
     def BuildRandomForestModel(self, model_path:str, retrain:bool = False):
         """
         All of the hyperparameters found in the decision tree model will also exist in this algorithm, since a random forest is an ensemble of many Decision Trees.
@@ -314,6 +355,10 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         predictions = model.predict(self._X_test)
 
         # 1. C-Index and AUC (threshold-free ranking)
+        # Each model gives every person a predicted risk, such as 0.62 or 0.08. Then:
+        # Take every pair of one person who died within 10 years and one who survived. The test set has 285 deaths and 1,815 survivors, so 285 × 1,815 = about 517,000 pairs.
+        # For each pair, check whether the model gave the person who died the higher risk. That pair counts as correctly ordered. A tie counts as half.
+        # The C-Index is the share of pairs ordered correctly.        
         auc_score = roc_auc_score(self._Y_test, probabilities)
         print(f"Test C-Index: {CIndex(self._Y_test, probabilities)}")
         print(f"AUC Score: {auc_score}")
@@ -365,5 +410,6 @@ if __name__ == "__main__":
     # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
     InitializeGPU()
     risk = TreeEnsembleEpidemiologyRiskModel("NHANESEpidemiologyDeathFactors", None, 10, 10) # name: SHAP plots are saved as output/NHANESEpidemiologyDeathFactors_<model>_<plot>.png
+    risk.BuildDecisionTreeModel("models/DecisionTreeEpidemiologyRiskModel.pkl", args.retrain)
     risk.BuildRandomForestModel("models/RandomForestEpidemiologyRiskModel.pkl", args.retrain)
     risk.BuildXGBoost("models/XGBoostEpidemiologyRiskModel.pkl", args.retrain)
