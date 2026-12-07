@@ -105,6 +105,20 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - The C-Index (AUC) and ROC curve don't change, since they never use a cutoff.
 - Survivors make up 86.43% of the test set, so a model that always answered "survived" would score 0.8643 accuracy.
 
+In people (285 deaths and 1,815 survivors in the test set):
+
+| Tuned model   | Deaths caught | Survivors flagged | Share of warnings that were right |
+| :------------ | ------------: | ----------------: | --------------------------------: |
+| Decision Tree |           226 |               594 |                               28% |
+| Random Forest |           221 |               381 |                               37% |
+| XGBoost       |           212 |               354 |                               37% |
+
+What it shows:
+
+- All three now catch about three-quarters of deaths, instead of a quarter to a third without tuning (cutoff = 0.5).
+- The decision tree catches the most deaths but pays heavily for it. It flags about 210 more survivors than the ensembles to catch 5–14 more deaths. That's its lower C-Index showing up in practice.
+- The random forest and XGBoost are close. The random forest catches 9 more deaths and XGBoost raises 27 fewer false alarms. Youden's J just landed them at slightly different points on similar ROC curves.
+
 ## Heart Disease Prediction Models
 
 - Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
