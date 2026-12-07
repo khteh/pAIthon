@@ -77,7 +77,7 @@ Python AI, ML, DL, NLP and GAN exploration playground.
 - Recall and accuracy use the default 0.5 probability cutoff; C-Index (AUC) uses no cutoff.
 - Survivors make up 86.43% of the test set, so a model that always answered "survived" would score 0.8643 accuracy.
 
-## Heart Disease Decision Tree Model
+## Heart Disease Prediction Models
 
 - Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
 
