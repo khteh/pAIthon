@@ -254,9 +254,32 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         2009–2010	9–11 years	Only for some
         2015–2016	3–5 years	Only for those who died by 2019. A survivor might still have died in 2020–2026, and the data can't say
 
-        For a 2015 participant still alive at the end of 2019, the model sees "alive after 4 years", which doesn't answer "did they die within 10 years?". That's why _PrepareData drops them, and it's why including those cycles would keep only their deaths. That was the distortion in the 2009–2010 numbers: half the rows dropped and the death share doubled.
+        For a 2015 participant still alive at the end of 2019, the model sees "alive after 4 years", which doesn't answer "did they die within 10 years?". 
+        That's why _PrepareData drops them, and it's why including those cycles would keep only their deaths. That was the distortion in the 2009–2010 numbers: half the rows dropped and the death share doubled.
 
-        The cut-off moves only when longer follow-up becomes public. CDC already has follow-up to the end of 2022, but only in the restricted version for approved researchers. If a public version is released, cycles examined up to about 2012 would qualify. The script would then need the new death-record file names, and you'd add 2009 and 2011 to --cycles.        
+        The cut-off moves only when longer follow-up becomes public. CDC already has follow-up to the end of 2022, but only in the restricted version for approved researchers. 
+        If a public version is released, cycles examined up to about 2012 would qualify. The script would then need the new death-record file names, and you'd add 2009 and 2011 to --cycles.        
+
+        Find the file names by looking in the same CDC folder the script downloads from. CDC puts each new public release there.
+
+        1. Open the folder in a browser: https://ftp.cdc.gov/pub/Health_Statistics/NCHS/datalinkage/linked_mortality/. It's a plain file listing. 
+                                        The current NHANES files are named NHANES_1999_2000_MORT_2019_PUBLIC.dat to NHANES_2017_2018_MORT_2019_PUBLIC.dat, where 2019 is the year follow-up ends. 
+                                        The NHIS_ and NHANES_III_ files belong to other surveys.
+        2. Check the announcement page: https://www.cdc.gov/nchs/linked-data/mortality-files/index.html says which follow-up period the public files cover. 
+                                        That's the easiest way to notice a new release. When CDC publishes new files, the older ones tend to move into the folder's archived_files subfolder, which is where you'd still find the 2019 files.
+        3. Read the new data dictionary linked from that page. It would show whether the column layout changed and which survey cycles are covered.
+
+        Switching to a newer public release is now a single option instead of a code edit:
+        $ uv run python -m data/NHANES/BuildNHANESDataset --mortality-year 2022
+
+        What changes with the year:
+
+        Which death-record files are downloaded: NHANES_<cycle>_MORT_<year>_PUBLIC.dat. The default stays 2019, the latest public release.
+        Which cycles are built by default: the script now works them out, as every cycle with a full 10 years of follow-up before the end of that year:
+        2019 → 1999 to 2007, the same as before
+        2022 → 1999 to 2011, adding 2009–2010 and 2011–2012
+
+        --cycles still overrides this, and --cycles all builds everything.        
         """
         print(f"\n=== {self._PrepareData.__name__} ===")
         # Continuous NHANES 1999-2008, built by data/NHANES/BuildNHANESDataset.py (see the class docstring). Same layout as the old NHANES I files:
