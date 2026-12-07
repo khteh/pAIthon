@@ -1,7 +1,7 @@
-import argparse, pandas as pd, matplotlib.pyplot as plt, shap, numpy
+import argparse, pickle, pandas as pd, matplotlib.pyplot as plt, shap, numpy
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV, StratifiedKFold
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score, recall_score
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
@@ -28,7 +28,7 @@ class HeartDisease(DecisionTree):
         self._plot_feature_names = {"Sex_M": "Gender", "Sex_F": "Gender"}
         self._PrepareData()
 
-    def BuildDecisionTreeModel(self):
+    def BuildDecisionTreeModel(self, model_path:str, retrain:bool = False):
         """
         There are several hyperparameters in the Decision Tree object from Scikit-learn. Only use some of them.
 
@@ -42,6 +42,15 @@ class HeartDisease(DecisionTree):
         Improvements:
         (1) perform feature selection
         (2) hyperparameter tuning
+
+        NOTE (Dec 2026): The final tree used to be hard-coded (min_samples_split=50, max_depth=3), picked by eye from the two plots below.
+        Each plot varies one setting with the other at scikit-learn's default, so that pair was never tested together. The tree is now chosen
+        by a 5-fold cross-validated grid search over every combination of the two, and saved to / loaded from model_path like the random forest
+        and XGBoost (-r / --retrain to retrain). The two plots are kept: they show over- and underfitting.
+        Why cross-validation and not the validation-set grid search the random forest uses (_random_forest_grid_search): on the ~92 validation
+        patients a one-split tree (max_depth=1, splitting only on ST_Slope_Up) scored best, 0.8913, so that search picked it. Its test AUC was 0.8865
+        against 0.94 for the cross-validated choice, and its SHAP plots showed a single feature. Scoring each combination on 5 folds of the 734
+        training patients is far less sensitive to which patients happen to be in the validation set.
         """
         print(f"\n=== {self.BuildDecisionTreeModel.__name__} ===")
         min_samples_split_list = [2,10, 30, 50, 100, 200, 300, 700] ## If the number is an integer, then it is the actual quantity of samples,
@@ -89,10 +98,36 @@ class HeartDisease(DecisionTree):
         plt.plot(accuracy_list_val)
         plt.legend(['Train','Validation'], fontsize='x-large')
         SaveOrShow(fig, self._PlotPath("DecisionTree", "max_depth")) # output/<name>_DecisionTree_max_depth.png
-        # Choose min_samples_split and max_depth based on the plots above which yield highest accuracy and lowest variance / overfitting, i.e., training and test accuracy should be as close to one another as possible
-        self._dt = DecisionTreeClassifier(min_samples_split = 50,
-                                             max_depth = 3,
-                                             random_state = 11).fit(self._X_train, self._Y_train)
+        # NOTE (Dec 2026): Grid search instead of the hand-picked min_samples_split=50, max_depth=3.
+        self._model_path = model_path
+        self._dt = self._LoadModel()
+        if not self._dt or retrain:
+            hyperparams = {
+                # Simplest first. GridSearchCV keeps the FIRST combination among equal mean scores, so on a tie the simpler tree wins.
+                # (It loops over the keys in alphabetical order, max_depth outer and min_samples_split inner.)
+                'max_depth': [1, 2, 3, 4, 6, 8, 16, None], # None: no depth limit
+                'min_samples_split': [700, 300, 200, 100, 50, 30, 10, 2], # The same values as the min_samples_split plot
+            }
+            fixed_hyperparams = {
+                'random_state': 11,
+            }
+            # 5 stratified folds of the TRAINING set; every combination is scored on each fold's held-out part and ranked by the mean accuracy
+            # (accuracy, as _Evaluate uses for the random forest and XGBoost). refit=True (default) retrains the winner on all of X_train.
+            # n_jobs=-1: combinations run in parallel on all CPU cores. X_val / Y_val are not used to choose anything.
+            grid = GridSearchCV(DecisionTreeClassifier(**fixed_hyperparams), hyperparams, scoring="accuracy",
+                                cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=fixed_hyperparams['random_state']), n_jobs=-1)
+            grid.fit(self._X_train, self._Y_train)
+            self._dt = grid.best_estimator_
+            self._best_hyperparams = {**fixed_hyperparams, **grid.best_params_}
+            best = grid.best_index_
+            print(f"5-fold CV accuracy: {grid.cv_results_['mean_test_score'][best]:.4f} +/- {grid.cv_results_['std_test_score'][best]:.4f}")
+            with open(self._model_path, 'wb') as f:
+                pickle.dump(self._dt, f)
+            print(f"Model saved to {self._model_path}.")
+            print(f"Best hyperparameters:\n{self._best_hyperparams}")
+        print(f"Tree depth: {self._dt.get_depth()}, leaves: {self._dt.get_n_leaves()}")
+        # Features the tree actually splits on. Every other feature gets a SHAP value of exactly 0 for every patient.
+        print(f"Features used: {[f for f, importance in zip(self._features, self._dt.feature_importances_) if importance > 0]}")
         print(f"classes: {self._dt.classes_}") # classes: [False  True]
         print(f"Metrics train:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_train), self._Y_train):.4f}")
         print(f"Metrics validation:\n\tAccuracy score: {accuracy_score(self._dt.predict(self._X_val), self._Y_val):.4f}")
@@ -101,8 +136,9 @@ class HeartDisease(DecisionTree):
         # NOTE (Dec 2026): SHAP plots for the single decision tree too (force, summary, dependence, interaction), for comparison with the ensembles.
         # A single tree is readable from the tree diagram above; its SHAP plots mainly show how much coarser its explanations are than the ensembles'.
         self._shap = shap.TreeExplainer(self._dt)
-        # Dependence plot: MaxHR, not Age as for the ensembles. This tree (max_depth=3) splits only on ST_Slope_Up, ChestPainType_ASY, Cholesterol, MaxHR and Sex_F;
-        # it never asks about Age, so every patient's SHAP value for Age is exactly 0 and an Age dependence plot is a flat line.
+        # Dependence plot: MaxHR, not Age as for the ensembles. The earlier hand-picked tree (max_depth=3, min_samples_split=50) split only on ST_Slope_Up,
+        # ChestPainType_ASY, Cholesterol, MaxHR and Sex_F; it never asked about Age, so every patient's SHAP value for Age was exactly 0 and an Age dependence
+        # plot was a flat line. The grid-searched tree may use other features: check "Features used" above. A feature it doesn't use gives a flat line.
         self._ExplainSKLearnTreePrediction([("MaxHR", "Sex_M")], self._dt, "DecisionTree", "Decision Tree")
         self._EvaluateTest(self._dt)
 
@@ -393,6 +429,6 @@ if __name__ == "__main__":
     InitializeGPU()
     
     heart = HeartDisease("HeartDisease", "data/heart.csv") # name: SHAP plots are saved as output/HeartDisease_<model>_<plot>.png. # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
-    heart.BuildDecisionTreeModel()
+    heart.BuildDecisionTreeModel("models/DecisionTreeHeartDisease.pkl", args.retrain)
     heart.BuildRandomForestModel("models/RandomForestHeartDisease.pkl", args.retrain)
     heart.BuildXGBoost("models/XGBoostHeartDisease.pkl", args.retrain)
