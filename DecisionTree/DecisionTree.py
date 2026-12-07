@@ -143,6 +143,13 @@ class DecisionTree(ABC):
 
             # fit estimator
             cv_score = None
+            # What differs is around that rule:
+            #	                            elif branch (epidemiology)	                            if branch, _CVEarlyStopping (heart disease)
+            # Data early stopping watches	X_val	                                                Each fold's held-out part of X_train
+            # How many early-stopped runs	1	                                                    5, one per fold
+            # Tree count used	            That run's best_iteration + 1	                        Average of the 5 folds' counts
+            # Final model	                The early-stopped model itself, spare trees included	Retrained on all of X_train with exactly that many trees, no early stopping, so no spare trees and no best_iteration
+            # Candidate ranking	            Validation score	                                    Average of the 5 fold scores from _Evaluate            
             if "early_stopping_rounds" in fixed_hyperparams and early_stopping_cv_folds > 1:
                 # NOTE (Dec 2026): With a small validation set (Heart Disease: ~92 patients) the round at which the validation score peaks is noisy, so early stopping
                 # on X_val picks a noisy number of trees. Choose it from k folds of the larger training set instead. See _CVEarlyStopping.
@@ -155,11 +162,17 @@ class DecisionTree(ABC):
             elif "early_stopping_rounds" in fixed_hyperparams:
                 # NOTE (Dec 2026): verbose=False. XGBoost's fit() defaults to verbose=True, which printed one "[459]	validation_0-logloss:0.26607" line per tree for
                 # every grid candidate (thousands of lines). Print one summary line per candidate instead. Use verbose=50 to log every 50th tree when debugging.
-                # Runs when fixed settings include early_stopping_rounds
-                # Used by Epidemiology XGBoost.
+                # Runs when fixed settings include early_stopping_rounds. Used by Epidemiology XGBoost.
+                # eval_set: the data XGBoost scores (log-loss) after adding each tree. Early stopping watches the score on the last dataset in this list.
+                # Training stops once early_stopping_rounds trees in a row have been added without that score beating its best value so far,
+                # e.g. with early_stopping_rounds=20: best score at tree 40, no better score at trees 41-60 -> stop after tree 60.
+                # best_iteration (here 39, counted from 0) records the best tree; predictions use trees 0..best_iteration only.
+                # Without eval_set, XGBoost raises "Must have at least 1 validation dataset for early stopping."
                 estimator.fit(X_train, Y_train, eval_set = [(X_val, Y_val)], verbose=False)
                 print(f"Early stopping: {estimator.best_iteration + 1} trees, best validation {next(iter(estimator.evals_result()['validation_0']))}: {estimator.best_score:.5f}")
             else:
+                # Models without early stopping (RandomForestClassifier, DecisionTreeClassifier): fit() takes only the training data.
+                # They have no eval_set or verbose parameters; scikit-learn's fit() would raise a TypeError for them.
                 estimator.fit(X_train, Y_train)
             
             # get predictions on validation set
@@ -201,7 +214,13 @@ class DecisionTree(ABC):
         This is xgboost.cv equivalent and here are why this custom fuction is used instead:
         1. Parameter names: it uses XGBoost's own names, so your settings would need translating (n_estimators → num_boost_round, random_state → seed, learning_rate → eta).
         2. Data format: it needs your data as a DMatrix, with enable_categorical=True for the categorical columns.
-        3. Metrics: it reports XGBoost metrics like log-loss and error, not your _Evaluate accuracy. The candidate ranking you just asked for would then need a custom metric function.        
+        3. Metrics: it reports XGBoost metrics like log-loss and error, not your _Evaluate accuracy. The candidate ranking you just asked for would then need a custom metric function.
+        So, this method is defined for convenience, not correctness. xgboost.cv could do the job with extra glue code.
+        The two approaches also differ slightly in behaviour:
+        1. When the folds stop: xgboost.cv stops all 5 folds together, when their average score stops improving, giving one shared tree count. 
+           _CVEarlyStopping stops each fold on its own and averages the 5 counts.
+        2. What you get back: xgboost.cv returns a table of scores per round, not the trained fold models. Scoring each fold with your _Evaluate for the candidate ranking would need extra work, 
+           whereas _CVEarlyStopping has the fold models in hand and scores them directly.        
         """
         splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=fixed_hyperparams.get("random_state"))
         rows = lambda data, index: data.iloc[index] if hasattr(data, "iloc") else data[index]

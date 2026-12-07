@@ -127,7 +127,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         cindex, subgroup = self._bad_subset(self._rf, self._X_test, self._Y_test)
         print(f"Test dataset Subgroup size: {subgroup}, C-Index: {cindex}")
         #PlotDecisionTree(self._rf, self._X_test.columns, ['neg', 'pos'], "Epidemiology Risk Model (Decision Tree)") AttributeError: 'RandomForestClassifier' object has no attribute 'tree_'
-        self._ExplainRandomForestPrediction([("Age", "Sex"), ("Poverty index", "Age")])
+        self._ExplainSKLearnTreePrediction([("Age", "Sex"), ("Poverty index", "Age")], self._rf, "RandomForest", "Random Forest")
         self._EvaluateTest(self._rf) # NOTE (Dec 2026): test-set C-Index, accuracy, ROC curve, confusion matrix and report, like TreeEnsembleHeartDisease
 
     def BuildXGBoost(self, model_path:str, retrain:bool = False):
