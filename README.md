@@ -43,6 +43,8 @@ Python AI, ML, DL, NLP and GAN exploration playground.
   | Dependence  | All test people                                             | One feature's push plotted against its value: Age coloured by gender, and Poverty index coloured by age          |
   | Interaction | Up to 100 randomly chosen test people                       | How pairs of features combine                                                                                    |
 
+- https://medium.com/@khteh/who-is-most-at-risk-predicting-10-year-mortality-from-nhanes-with-three-kinds-of-decision-trees-2d51ff75ff5d
+
 ### Decision Tree
 
 - Tree diagram skipped: 69 leaves is too many to read.
