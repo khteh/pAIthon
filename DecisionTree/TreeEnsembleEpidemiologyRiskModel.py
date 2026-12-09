@@ -297,6 +297,20 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         df.loc[:, 'death'] = numpy.ones(len(X))
         df.loc[df.time < 0, 'death'] = 0
         df.loc[:, 'time'] = numpy.abs(df.time)
+        # "Censored" is a survival-analysis term. It means we stopped watching someone before we found out what happened to them. 
+        # It's not about privacy or redaction; their observation was cut short.
+        # An example from NHANES:
+        # The public death records follow everyone up to 31 December 2019. Then:
+        # 1. Someone examined in 2015 and still alive at the end of 2019 is known to have survived 4 years. Whether they died in 2021 or are still alive today is unknown. Their record is censored at 4 years.
+        # 2. Someone examined in 2003 and alive at the end of 2019 is censored at about 16 years. That still answers the 10-year question: they survived it.
+        # 3. Someone examined in 2003 who died in 2008 isn't censored. Their outcome, death after 5 years, is fully known.
+        # So a censored person gives you a lower bound ("alive for at least 4 years"), not an outcome.
+        # Why it matters for a 10-year model:
+        # The question is "did this person die within 10 years?". It has a clear answer for:
+        # - anyone who died within 10 years, and
+        # - anyone followed for more than 10 years and still alive.
+        # It has no answer for someone alive but followed for less than 10 years, like the 2015 example. Counting them as "survived" would be wrong; 
+        # some of them will die before their 10 years are up. That's why this method drops them:
         mask = (df.time > self._threshold) | (df.death == 1)
         self._PrintCycles(meta["Cycle"], df.time, df.death, mask)
         df = df[mask]
@@ -370,7 +384,44 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         Accuracy: only ~13% of the kept participants died within 10 years, so a model that predicts "survived" for everyone is already ~87%
         accurate. The majority-class baseline is printed next to the accuracy for that reason. Accuracy, the confusion matrix and the report
         use the default 0.5 probability cutoff (model.predict()); the C-Index / AUC and the ROC curve use no cutoff.
-        NOTE (Dec 2026): Step 6 repeats accuracy, Recall (Died), the confusion matrix and the report at a cutoff tuned on the validation set (_TuneCutoff).
+
+        C-index vs ROC AUC:
+        They are two names for the same probability: pick one person who died and one who survived at random; how often does the model give the higher risk to the one who died? They just get there by different routes.
+
+        The C-Index counts pairs directly
+
+        1. Which pairs: every pair of one death and one survivor, about 517,000 in your test set.
+        2. Scoring: correctly ordered = 1, tie = ½, wrong = 0.
+        3. The C-Index: the average over all pairs.
+
+        The ROC AUC measures an area, which counts the same pairs
+
+        Sort everyone from highest to lowest predicted risk, then walk down the list while drawing the ROC curve:
+
+        1. Each death moves the curve up by 1/(number of deaths).
+        2. Each survivor moves it right by 1/(number of survivors).
+
+        When the curve steps right for a survivor, the area added under that step equals the share of deaths already passed, meaning the deaths ranked above that survivor. Adding those areas up over all survivors gives the share of death–survivor pairs where the death ranks higher: the C-Index. Ties make a diagonal step, which adds exactly half.
+
+        A tiny example with 2 deaths and 2 survivors
+
+        Person	    Risk
+        Died A	    0.9
+        Survived A	0.7
+        Died B	    0.6
+        Survived B	0.2
+        - C-Index: of the 4 death–survivor pairs, 3 are correctly ordered. The exception is Died B (0.6) vs Survived A (0.7). So 3/4 = 0.75.
+        - ROC AUC: walking down the list, Died A steps up to ½. Survived A steps right, adding ½ × ½ = 0.25. Died B steps up to 1. Survived B steps right, adding ½ × 1 = 0.5. The total area is 0.75.
+
+        Why they match here but don't in general:
+        The C-Index was designed for survival data. There, each person has a follow-up time and some are censored, still alive when observation ended. A pair only counts if you know who died first, and the times matter. The ROC AUC knows nothing about time.
+
+        C-Index and ROC AUC give the same number only when the outcome is a plain yes/no with no censored people. That's what _PrepareData makes:
+
+        1. Removed: anyone alive but followed for less than 10 years.
+        2. What's left: everyone either died within 10 years or is known to have survived 10 years.
+
+        So the only usable pairs are death–survivor pairs, and the C-Index reduces to the pair count above. That's why your outputs agree to the last digit or so: 0.8550229568411386 vs …387, a floating-point rounding difference.        
         """
         print(f"\n=== {self._EvaluateTest.__name__} {type(model).__name__} ===")
         model_name = self._ModelName(model) # e.g. RandomForest, for the file names: output/<name>_<model>_<plot>.png
@@ -421,10 +472,14 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
 
     def _TuneCutoff(self, model) -> float:
         """
-        3 types of rules to determin the cutoff:
-        1. Youden's J: maximise recall minus false-alarm rate, a common neutral choice.
-        2. Target recall: the lowest-false-alarm cutoff that catches, say, 80% of deaths.
-        3. Best F1: balances precision and recall.
+        Tuning the cutoff on the validation set. That involes the following:
+        1. Get validation probabilities: model.predict_proba(self._X_val)[:, 1].
+        2. Find candidate cutoffs: roc_curve(self._Y_val, ...) returns every possible cutoff with its true-positive and false-positive rates.
+        3. Pick one, using a rule you choose:
+            i.  Youden's J: maximise recall minus false-alarm rate, a common neutral choice.
+            ii. Target recall: the lowest-false-alarm cutoff that catches, say, 80% of deaths.
+            iii.Best F1: balances precision and recall.
+        4. Apply it to the test set: predict_proba(X_test)[:, 1] >= cutoff, instead of model.predict().        
 
         NOTE (Dec 2026): Choose the probability cutoff for "Died" on the VALIDATION set with Youden's J statistic, then use it unchanged on the test set.
         Youden's J = true-positive rate - false-positive rate = Recall (Died) - share of survivors wrongly flagged. Each point on the validation ROC curve is one
