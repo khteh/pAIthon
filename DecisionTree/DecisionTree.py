@@ -71,10 +71,12 @@ class DecisionTree(ABC):
             with open(self._model_path, 'rb') as file:
                 return pickle.load(file)
 
-    def _random_forest_grid_search(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, model_path:str = None, early_stopping_cv_folds:int = 0):
-        print(f"\n=== {self._random_forest_grid_search.__name__} ===")
+    def _EnsembleGridSearch(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, model_path:str = None, early_stopping_cv_folds:int = 0):
+        # NOTE (Dec 2026): Was _random_forest_grid_search. Renamed because both tree ensembles use it (RandomForestClassifier and XGBClassifier);
+        # the single decision trees use _CVGridSearch.
+        print(f"\n=== {self._EnsembleGridSearch.__name__} ===")
         # Define ranges for the chosen random forest hyperparameters 
-        best_model, self._best_hyperparams = self._holdout_grid_search(model, X_train, Y_train, X_val, Y_val, hyperparams, fixed_hyperparams, early_stopping_cv_folds)
+        best_model, self._best_hyperparams = self._HoldoutGridSearch(model, X_train, Y_train, X_val, Y_val, hyperparams, fixed_hyperparams, early_stopping_cv_folds)
                
         # add fixed hyperparamters to best combination of variable hyperparameters
         # NOTE (Dec 2026): was self._best_hyperparams.update(fixed_hyperparams), which overwrote the n_estimators and early_stopping_rounds that
@@ -88,7 +90,8 @@ class DecisionTree(ABC):
             print(f"Model saved to {self._model_path}.")
         return best_model
 
-    def _holdout_grid_search(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, early_stopping_cv_folds:int = 0):
+    def _HoldoutGridSearch(self, model, X_train, Y_train, X_val, Y_val, hyperparams:dict, fixed_hyperparams:dict, early_stopping_cv_folds:int = 0):
+        # NOTE (Dec 2026): Was _holdout_grid_search, renamed with _EnsembleGridSearch, which calls it.
         '''
         Conduct hyperparameter grid search on hold out validation set. Use holdout validation.
         Hyperparameters are input as a dictionary mapping each hyperparameter name to the
@@ -197,7 +200,7 @@ class DecisionTree(ABC):
                     best_hyperparams = param_dict
 
         # add fixed hyperparamters to best combination of variable hyperparameters
-        best_hyperparams = {**fixed_hyperparams, **best_hyperparams} # NOTE (Dec 2026): was best_hyperparams.update(fixed_hyperparams); see _random_forest_grid_search
+        best_hyperparams = {**fixed_hyperparams, **best_hyperparams} # NOTE (Dec 2026): was best_hyperparams.update(fixed_hyperparams); see _EnsembleGridSearch
         return best_estimator, best_hyperparams
 
     def _CVGridSearch(self, model, X_train, Y_train, hyperparams:dict, fixed_hyperparams:dict, scoring:str, folds:int = 5, model_path:str = None):
@@ -205,7 +208,7 @@ class DecisionTree(ABC):
         NOTE (Dec 2026): k-fold cross-validated grid search on the TRAINING set (scikit-learn's GridSearchCV), used for the single decision trees.
         Every combination of hyperparams is trained on k-1 stratified folds and scored on the remaining fold, k times; combinations are ranked by the
         mean score and the best one is retrained on all of X_train (refit=True). The validation and test sets are not used to choose anything.
-        Why not _random_forest_grid_search (the validation-set search the ensembles use): with a small validation set the winner can be whichever tree
+        Why not _EnsembleGridSearch (the validation-set search the ensembles use): with a small validation set the winner can be whichever tree
         happens to suit those few patients. For Heart Disease (~92 validation patients) it picked a one-split tree with a much lower test AUC.
         Ties: GridSearchCV keeps the FIRST combination among equal mean scores. It loops over the hyperparameter names in alphabetical order, with the
         last name varying fastest, so list each hyperparameter's values from the simplest tree to the most complex to break ties towards the simpler tree.
@@ -215,7 +218,7 @@ class DecisionTree(ABC):
             fixed_hyperparams (dict): hyperparameters used for every combination, e.g. random_state
             scoring (str): a scikit-learn scorer name, e.g. "accuracy", "roc_auc"
             folds (int): number of cross-validation folds
-            model_path (str): if set, the best model is pickled there, like _random_forest_grid_search
+            model_path (str): if set, the best model is pickled there, like _EnsembleGridSearch
         Returns:
             the best model, retrained on all of X_train. self._best_hyperparams holds its hyperparameters.
         """
@@ -236,7 +239,7 @@ class DecisionTree(ABC):
 
     def _CVEarlyStopping(self, model, param_dict:dict, fixed_hyperparams:dict, X_train, Y_train, folds:int) -> tuple[int, float]:
         """
-        NOTE (Dec 2026): k-fold cross-validated early stopping, used by _holdout_grid_search when early_stopping_cv_folds >= 2.
+        NOTE (Dec 2026): k-fold cross-validated early stopping, used by _HoldoutGridSearch when early_stopping_cv_folds >= 2.
         Split the TRAINING set into k stratified folds. For each fold, train on the other k-1 folds and early-stop on this fold, which gives that fold's best number
         of trees (best_iteration + 1) and that fold's score from self._Evaluate() on its held-out part. Return the average number of trees and the average score over the k folds. This is what xgboost.cv() does, written with XGBClassifier so the scikit-learn style
         hyperparameter names (n_estimators, random_state, ...) and the pandas categorical columns work unchanged.

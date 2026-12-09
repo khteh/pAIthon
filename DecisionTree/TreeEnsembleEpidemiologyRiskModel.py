@@ -146,7 +146,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
             fixed_hyperparams = {
                 'random_state': 10,
             }
-            self._rf = self._random_forest_grid_search(RandomForestClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
+            self._rf = self._EnsembleGridSearch(RandomForestClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
             # Best hyperparameters:
             # {'n_estimators': 456, 'max_depth': None, 'min_samples_leaf': 5, 'random_state': 10}
             # Train C-Index: 0.9872592913256227
@@ -223,7 +223,7 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
                 'n_estimators': 1000, # Upper limit only; early stopping chooses the actual number of trees (best_iteration + 1)
                 "early_stopping_rounds": 20 # NOTE (Dec 2026): was 10. With learning_rate as low as 0.025 each round improves the validation score only a little, so allow more rounds without improvement before stopping.
             }
-            self._xgb = self._random_forest_grid_search(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
+            self._xgb = self._EnsembleGridSearch(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
             print(f"Best hyperparameters:\n{self._best_hyperparams}")
         self._shap = shap.TreeExplainer(self._xgb)
         y_train_best = self._xgb.predict_proba(self._X_train)[:, 1]

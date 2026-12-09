@@ -93,13 +93,13 @@ class MedicalTreatmentTLearner(DecisionTree):
             }
             print(f"X_treat_train: {self._X_treat_train.shape}, Y_treat_train: {self._Y_treat_train.shape}")
             # perform grid search with the treatment data to find the best model 
-            # _random_forest_grid_search() returns only the best model; it stores the best hyperparameters in self._best_hyperparams
-            self._treatment_model = self._random_forest_grid_search(RandomForestClassifier,
+            # _EnsembleGridSearch() returns only the best model; it stores the best hyperparameters in self._best_hyperparams
+            self._treatment_model = self._EnsembleGridSearch(RandomForestClassifier,
                                                 self._X_treat_train, self._Y_treat_train,
                                                 self._X_treat_val, self._Y_treat_val, hyperparams, fixed_hyperparams, self._treatment_path)
             self._best_hyperparam_treat = self._best_hyperparams
             # perform grid search with the control data to find the best model 
-            self._control_model = self._random_forest_grid_search(RandomForestClassifier,
+            self._control_model = self._EnsembleGridSearch(RandomForestClassifier,
                                                 self._X_control_train, self._Y_control_train,
                                                 self._X_control_val, self._Y_control_val, hyperparams, fixed_hyperparams, self._control_path)
             self._best_hyperparam_ctrl = self._best_hyperparams
