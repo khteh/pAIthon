@@ -47,7 +47,7 @@ class HeartDisease(DecisionTree):
         Each plot varies one setting with the other at scikit-learn's default, so that pair was never tested together. The tree is now chosen
         by a 5-fold cross-validated grid search over every combination of the two, and saved to / loaded from model_path like the random forest
         and XGBoost (-r / --retrain to retrain). The two plots are kept: they show over- and underfitting.
-        Why cross-validation and not the validation-set grid search the random forest uses (_random_forest_grid_search): on the ~92 validation
+        Why cross-validation and not the validation-set grid search the random forest uses (_EnsembleGridSearch): on the ~92 validation
         patients a one-split tree (max_depth=1, splitting only on ST_Slope_Up) scored best, 0.8913, so that search picked it. Its test AUC was 0.8865
         against 0.94 for the cross-validated choice, and its SHAP plots showed a single feature. Scoring each combination on 5 folds of the 734
         training patients is far less sensitive to which patients happen to be in the validation set.
@@ -175,7 +175,7 @@ class HeartDisease(DecisionTree):
             fixed_hyperparams = {
                 'random_state': 11,
             }
-            self._rf = self._random_forest_grid_search(RandomForestClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
+            self._rf = self._EnsembleGridSearch(RandomForestClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams)
             print(f"Best hyperparameters:\n{self._best_hyperparams}")
         self._shap = shap.TreeExplainer(self._rf) # self._shap.expected_value is calculated during shap.TreeExplainer(model) initialization from the model's internal structure
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}")
@@ -245,7 +245,7 @@ class HeartDisease(DecisionTree):
             # The number of trees is now chosen by 5-fold early stopping on the ~734 training patients, and the grid candidates are ranked by their 5-fold
             # cross-validation score on the training patients instead of by the validation patients (whose score is only printed).
             # Cost: 6 fits per grid candidate instead of 1.
-            self._xgb = self._random_forest_grid_search(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams, early_stopping_cv_folds=5)
+            self._xgb = self._EnsembleGridSearch(XGBClassifier, self._X_train, self._Y_train, self._X_val, self._Y_val, hyperparams, fixed_hyperparams, early_stopping_cv_folds=5)
             print(f"Best hyperparameters:\n{self._best_hyperparams}")
         self._shap = shap.TreeExplainer(self._xgb)
         print(f"expected_value: {self._shap.expected_value.shape}, {self._shap.expected_value}")
