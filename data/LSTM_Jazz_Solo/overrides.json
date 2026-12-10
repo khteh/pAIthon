@@ -1,0 +1,8 @@
+{
+ "_comment": "Corrections to auto-detected parts and sections, keyed by MIDI file name. Parts are indices as listed by `python -m Sequence.LSTM_Jazz_Solo parts`. sections: [[start, end], ...] in quarter notes (4 per measure), end excluded.",
+ "original_metheny.mid": {
+  "melody": 5, "chords": 0, "bass": 1, "harmony": [0, 1, 3],
+  "sections": [[260, 548], [44, 76], [108, 140]],
+  "_why": "Pat Metheny, And Then I Knew: the guitar solo (measures 65-136) and the two theme statements (11-18, 27-34). Elsewhere the guitar strums chords or repeats a 3-note riff."
+ }
+}

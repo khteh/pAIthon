@@ -1,0 +1,67 @@
+# Settings for Sequence/LSTM_Jazz_Solo.py.
+#
+# Every setting can be changed here (shared, committed) or, for your machine only, with an environment variable or a
+# line in a .env file at the repository root (not committed), named LSTM_JAZZ_SOLO_<SECTION>_<KEY>, for example:
+#   LSTM_JAZZ_SOLO_TRAINING_EPOCHS=12
+#   LSTM_JAZZ_SOLO_GENERATION_BPM=auto
+# Environment variables win over .env, which wins over this file. Deleting a line restores the built-in default.
+
+[paths]
+training_midi = "data/LSTM_Jazz_Solo/midi"            # every .mid file in this folder is used for training
+overrides = "data/LSTM_Jazz_Solo/overrides.json"      # corrections to detected parts and sections, per file
+model = "models/LSTM_Jazz_Solo.keras"
+vocabulary = "models/LSTM_Jazz_Solo_vocabulary.json"  # written with the model; they must come from the same training
+output = "output/lstm_jazz.midi"                      # a .wav file is written next to it
+
+[training]
+# Measured on held-out measures of 3 songs, 3 seeds each (details in train() in the module):
+#   all 19 files: best after 7-8 epochs (6-8 within noise; later epochs memorise the training music).
+epochs = 7
+# true: find the number of epochs per run instead, on held-out measures (useful after changing the training files or
+# the settings below), then retrain on all measures for that many epochs. Takes about twice as long.
+early_stopping = false
+max_epochs = 200                  # upper limit with early stopping
+early_stopping_patience = 10      # epochs without improvement before stopping
+window = 30                       # grammar values per training window (about 3 measures)
+hidden_units = 64                 # LSTM memory; 128 was no better and memorised sooner
+dropout = 0.5                     # on the LSTM inputs, during training only
+learning_rate = 0.01
+batch_size = 32
+windows_per_value = 0.2844        # random training windows per value of music (60 per 211): each value ~8x per epoch
+validation_share = 0.15           # early stopping: share of each song's measures held out ...
+validation_block = 4              # ... in blocks of this many consecutive measures
+validation_stride = 2             # validation windows start every 2 values
+verbose = false                   # show Keras progress bars
+
+[generation]
+song = "Gillespie_Dizzy-A_Night_in_Tunisia"   # chords to improvise over when no song is named on the command line
+temperature = 0.75                # 0: always the most likely next value; higher: more varied, eventually erratic
+clip = true                       # end each measure's melody at its bar line; false: measures overlap (dense texture)
+sequential_notes = true           # each note starts where the previous one ends; false: deepjazz's original placement
+bpm = 130                         # tempo of the output; "auto": the chord song's own tempo
+max_values_per_measure = 50       # safety limit; a measure normally fills after about 10 values
+
+[detection]
+# Which part of a MIDI file is the melody, the chords and the bass. Thresholds measured on 126 jazz files of the
+# Lakh MIDI dataset. Files these don't fit can be corrected in overrides.json.
+min_melody_notes = 150            # a lead line plays many notes ...
+min_melody_single = 0.8           # ... mostly one at a time ...
+min_melody_median_pitch = 60      # ... around or above middle C
+min_chords = 40                   # a chord part plays at least this many chords
+max_bass_median_pitch = 52        # a bass part sits below E3 ...
+min_bass_notes = 100              # ... and plays at least this many notes
+
+[quality]
+# Songs failing these checks are skipped in training, with the reason. Measured on the same 126 files: failing files
+# had chords that don't match the melody, or a "melody" that runs up and down chords (11-16 notes per measure).
+max_other_share = 0.10            # melody notes fitting neither the chord nor its scale
+min_chord_tone_share = 0.40
+max_chord_tone_share = 0.85
+max_notes_per_measure = 10        # real solos in the dataset have at most ~8
+
+[harmony]
+# Chords derived from piano, bass and strings where no part plays chords.
+segment = 2.0                     # one chord per half measure (quarter notes)
+min_share = 0.5                   # keep pitch classes sounding at least half the segment (drops passing notes)
+max_pitches = 4                   # bass + 3: up to a seventh chord
+min_pitches = 3                   # fewer: no clear chord; the previous one carries on
