@@ -166,7 +166,7 @@ def CustomEmbeddingLayer(url:str, path:str, epochs:int):
     test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=2)
     print(f'Training accuracy: {train_accuracy:.4f}, loss: {train_loss:.4f}')
     print(f'Testing accuracy: {test_accuracy:.4f}, loss: {test_loss:.4f}')
-    PlotModelHistory("CNN", history)
+    PlotModelHistory("CNN", history, to_file="output/SentimentAnalysis_CNN_history.png")
     """
     Training a real-world embedded layer takes a lot more time and attention. Better use pre-trained word embedding
     Some popular pretrained embeddings include Word2Vec from Google and GloVe from the NLP team at Standord Uni.
@@ -265,7 +265,7 @@ def SentimentAnalysis(url:str, path:str, epochs:int):
     test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=2)
     print(f'Training accuracy: {train_accuracy:.4f}, loss: {train_loss:.4f}')
     print(f'Testing accuracy: {test_accuracy:.4f}, loss: {test_loss:.4f}')
-    PlotModelHistory("CountVectorizer", history)
+    PlotModelHistory("CountVectorizer", history, to_file="output/SentimentAnalysis_CountVectorizer_history.png")
 
 if __name__ == "__main__":
     InitializeGPU()
