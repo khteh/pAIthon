@@ -206,6 +206,8 @@ What it shows:
 ## LSTM Music Generation
 
 - `Sequence.LSTM_Jazz_Solo`
+- Model:
+  ![LSTM Jazz Solo Model](images/LSTM_Jazz_Solo.png?raw=true "LSTM Jazz Solo Model")
 - Generated `.midi` and `.wav`in the output folder.
 - Play the generated `.wav` using `alsa-utils` `aplay` in the BASH shell.
 
