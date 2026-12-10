@@ -944,7 +944,7 @@ def train(songs: list[Song], epochs: int = None, early_stopping: bool = False, v
     Training runs in two phases, because the app has to work out how many epochs to train before it trains the model it keeps.
     Phase 1: Picks the number of epochs. Some measures are held out, and the model trains on the rest. After each epoch, the app scores how well the model predicts the held-out measures. 
             That score is the val_coarse_nll you saw: the lower it is, the better the model guesses the note type and duration in music it hasn't seen. Once the score has stopped improving for a few epochs, training stops and the app notes the best epoch. On all 19 files that came out at 7 epochs. 
-            The maximum number of epochs and how long it waits are MAX_EPOCHS and PATIENCE in settings.toml.
+            The maximum number of epochs and how long it waits are max_epochs and early_stopping_patience in settings.toml.
             Off by default: early_stopping = false in settings.toml. A normal train skips it and trains on all measures for the fixed 7 epochs, which phase 1 measured earlier on these 19 files. Phase 1, with its TensorBoard run and LSTM_Jazz_Solo_phase1_history.png, only happens if you set early_stopping = true. That's worth doing after you change the training files or the model settings, so the number of epochs gets measured again.    
     Phase 2: Trains the model you keep. A fresh model trains on all the measures, held-out ones included, for the number of epochs phase 1 found. 
              This model is saved to models/LSTM_Jazz_Solo.keras. Phase 1 can't simply be reused, because it never saw the held-out measures. 
