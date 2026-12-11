@@ -205,9 +205,13 @@ What it shows:
 
 ## LSTM Music Generation
 
-- `Sequence.LSTM_Jazz_Solo`
 - Model:
   ![LSTM Jazz Solo Model](images/LSTM_Jazz_Solo.png?raw=true "LSTM Jazz Solo Model")
+- Training "loss" history:
+  ![LSTM Jazz Solo Training Loss](images/LSTM_Jazz_Solo_history.png?raw=true "LSTM Jazz Solo Training Loss")
+- 2 files saved in the `models/` folder after a successful training:
+  1. The model.
+  2. Voabulary dictionary (.json) used by the model.
 - Generated `.midi` and `.wav`in the output folder.
 - Play the generated `.wav` using `alsa-utils` `aplay` in the BASH shell.
 
