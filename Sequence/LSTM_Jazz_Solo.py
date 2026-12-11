@@ -1360,7 +1360,30 @@ def cmd_train(args):
 
 
 def cmd_generate(args):
-    """Improvise over the chords of a training song (its sections from overrides.json), from --start for -m measures."""
+    """
+    Improvise over the chords of a training song (its parts and sections corrected by overrides.json, if the file exists and has an entry for the song), from --start for -m measures.
+    overrides.json holds corrections to what the app works out automatically for a MIDI file. It's optional: generation and training both work without it, and today it has an entry for only one file, original_metheny.mid.
+
+    What the app does automatically. For each MIDI file, the app has to decide two things:
+    1. Which part is which. A MIDI file has several instrument parts, and the app needs to know which one is the melody (what it learns to improvise), which gives the chords (the harmony it improvises over), the bass, and which parts make up the harmony. detect_parts guesses this from each part's notes: how many notes it has, how often several sound together, how high it plays, and whether it's drums.
+    2. Which measures to use. By default, the whole piece.
+
+    What the file can change, per MIDI file:
+    - melody, chords, bass, harmony: part numbers that replace a wrong guess. They're the numbers python -m Sequence.LSTM_Jazz_Solo parts lists. Any role you leave out is still detected automatically.
+    - sections: the stretches of the song to use instead of the whole piece, as [start, end] in quarter notes (4 per measure).
+
+    The Metheny entry uses both. The guitar (part 5) is set as the melody, and only the guitar solo (measures 65 to 136) and the two theme statements (11–18 and 27–34) are used. As its _why note says, elsewhere the guitar strums chords or repeats a 3-note riff, which would teach the model the wrong thing.
+
+    Its role in generation. generate improvises a new melody over the chords of a training song, and overrides.json decides which chords those are:
+    - The chord part: if the file names one, it's used; otherwise the detected one.
+    - The measures: with sections, the app only collects chords from those stretches, so generating over the Metheny file follows the chords of the solo and the themes, not the whole song. Without sections, it uses every measure that has chords. --start and -m then pick where to begin and how many measures to play.
+
+    Without the file: load_sources reads it only if it exists. If it's missing, or has no entry for the song, every file falls back to the automatic detection and the whole piece. So with your default song, A Night in Tunisia, which has no entry, generation already runs exactly as if the file didn't exist.
+
+    Things change only for a file where automatic detection gets it wrong. Without its entry:
+    - if no part looks like a melody, the file is skipped in training ("set its parts in overrides.json"), and generation over it stops with that error;
+    - if the guess is wrong but plausible, the app quietly uses the wrong part or the whole piece. For Metheny, that means training on the strummed chords and riffs too, and generating over every measure, not just the solo and themes.    
+    """
     model, vocab = load_trained()
     source = load_sources([find_song(args.song or _G["song"])], OVERRIDES_FILE)[0]
     score = converter.parse(str(source.path))
