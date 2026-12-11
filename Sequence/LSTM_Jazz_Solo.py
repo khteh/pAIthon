@@ -32,6 +32,7 @@ python -m Sequence.LSTM_Jazz_Solo train                  # train a new model on 
 python -m Sequence.LSTM_Jazz_Solo generate metheny -m 16 # improvise 16 measures over a training song's chords
 python -m Sequence.LSTM_Jazz_Solo generate tunisia --start 33 -m 16 -t 0.6
 python -m Sequence.LSTM_Jazz_Solo parts tunisia          # parts detected in a training file (all files without a name)
+python -m Sequence.LSTM_Jazz_Solo settings               # every setting: its environment variable, value and source
 
 The abstract grammar and the note generation come from deepjazz (Ji-Sung Kim, 2016), after Gillick, Tang & Keller,
 "Machine Learning of Jazz Grammars" (2010).
@@ -41,7 +42,7 @@ https://github.com/jisungk/deepjazz/issues/26
 Training data: Lakh MIDI Dataset (https://colinraffel.com/projects/lmd/), cleaned version
 https://github.com/imsparsh/lakh-midi-dataset-clean
 """
-import argparse, copy, hashlib, json, os, shutil, statistics, subprocess, tomllib, wave
+import argparse, copy, difflib, hashlib, json, os, shutil, statistics, subprocess, sys, tomllib, wave
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from itertools import zip_longest
@@ -68,90 +69,117 @@ rng = Generator(PCG64DXSM())
 # =====================================================================================================================
 # Settings
 # =====================================================================================================================
-# Internal settings are not command-line options. Three layers, each overriding the previous one:
-#   1. DEFAULTS below (the app runs without any configuration file);
-#   2. data/LSTM_Jazz_Solo/settings.toml (committed: the shared configuration, every value explained);
-#   3. environment variables, also read from a .env file (python-dotenv; not committed: local changes), named
+# Internal settings are not command-line options. data/LSTM_Jazz_Solo/settings.toml is their single source: every
+# setting has its value there, with the measurements behind it, and nowhere else. Two layers:
+#   1. settings.toml (committed: the shared configuration). Required, and it must set every setting the app reads;
+#      LSTM_JAZZ_SOLO_SETTINGS can point to another file, which then needs every setting too.
+#   2. environment variables, also read from a .env file (python-dotenv; not committed: local changes), named
 #      LSTM_JAZZ_SOLO_<SECTION>_<KEY>, e.g. LSTM_JAZZ_SOLO_TRAINING_EPOCHS=12 or LSTM_JAZZ_SOLO_GENERATION_BPM=auto.
-#      LSTM_JAZZ_SOLO_SETTINGS can point to another settings file.
-# The measurements behind the default values are recorded in settings.toml and in train().
-DEFAULTS = {
-    "paths": {
-        "training_midi": "data/LSTM_Jazz_Solo/midi",
-        "overrides": "data/LSTM_Jazz_Solo/overrides.json",
-        "model": "models/LSTM_Jazz_Solo.keras",
-        "vocabulary": "models/LSTM_Jazz_Solo_vocabulary.json",
-        "output": "output/lstm_jazz.midi",
-    },
-    "training": {
-        "epochs": 7, "early_stopping": False, "max_epochs": 200, "early_stopping_patience": 10,
-        "window": 30, "hidden_units": 64, "dropout": 0.5, "learning_rate": 0.01, "batch_size": 32,
-        "windows_per_value": 60 / 211, "validation_share": 0.15, "validation_block": 4, "validation_stride": 2,
-        "verbose": False,
-    },
-    "generation": {
-        "song": "Gillespie_Dizzy-A_Night_in_Tunisia", "temperature": 0.75, "clip": True, "sequential_notes": True,
-        "bpm": 130, "max_values_per_measure": 50,
-    },
-    "detection": {
-        "min_melody_notes": 150, "min_melody_single": 0.8, "min_melody_median_pitch": 60,
-        "min_chords": 40, "max_bass_median_pitch": 52, "min_bass_notes": 100,
-    },
-    "quality": {
-        "max_other_share": 0.10, "min_chord_tone_share": 0.40, "max_chord_tone_share": 0.85, "max_notes_per_measure": 10,
-    },
-    "harmony": {"segment": 2.0, "min_share": 0.5, "max_pitches": 4, "min_pitches": 3},
-}
+#      Each one replaces a value from the file, converted to the type of that value (the file says 7, so "12" -> 12).
+#      Only settings that are in the file can be set, so a misspelt name is reported, not ignored, with the closest
+#      real name suggested. The settings command lists every setting with its variable name, value and source.
+# Errors (missing file, missing or unknown setting, bad value) stop the app with a one-line "Settings error: ..." message.
 ENV_PREFIX = "LSTM_JAZZ_SOLO_"
+SETTINGS_FILE = "data/LSTM_Jazz_Solo/settings.toml"
 
 
-def _convert(text: str, default):
-    """An environment string -> the type of the default it replaces."""
-    if isinstance(default, bool):
+SETTINGS_SOURCES: dict = {}                   # (section, key) -> where its value came from: "file", ".env" or "environment"
+
+
+def env_name(section: str, key: str) -> str:
+    """The environment variable that overrides [section] key, e.g. training, epochs -> LSTM_JAZZ_SOLO_TRAINING_EPOCHS."""
+    return f"{ENV_PREFIX}{section}_{key}".upper()
+
+
+class SettingsError(ValueError):
+    """A problem with the settings: missing file or setting, unknown setting, bad value."""
+
+
+def _settings_error_hook(kind, error, traceback):
+    """When run as a script, a SettingsError prints as one line, wherever it happens (loading, or a setting read later)."""
+    if issubclass(kind, SettingsError):
+        print(f"Settings error: {error}", file=sys.stderr)
+        sys.exit(1)
+    sys.__excepthook__(kind, error, traceback)
+
+
+if __name__ == "__main__":
+    sys.excepthook = _settings_error_hook
+
+
+class _Section(dict):
+    """One [section] of the settings. A setting the file doesn't have raises a SettingsError naming it, instead of a KeyError."""
+    def __init__(self, path: Path, name: str, values: dict):
+        super().__init__(values)
+        self.path, self.name = path, name
+
+    def __missing__(self, key):
+        raise SettingsError(f"{self.path}: missing setting [{self.name}] {key}")
+
+
+def _convert(text: str, current):
+    """An environment string -> the type of the value it replaces (from settings.toml)."""
+    if isinstance(current, bool):
         if text.lower() in ("1", "true", "yes", "on"):
             return True
         if text.lower() in ("0", "false", "no", "off"):
             return False
         raise ValueError(f"expected true or false, got '{text}'")
-    if isinstance(default, (int, float)) and text.lower() == "auto":
+    if text.lower() == "auto" and (current == "auto" or isinstance(current, (int, float))):
         return "auto"
-    if isinstance(default, int):
+    if current == "auto":                          # a number setting that the file sets to "auto", e.g. bpm = "auto"
+        try:
+            return int(text)
+        except ValueError:
+            return float(text)
+    if isinstance(current, int):
         return int(text)
-    if isinstance(default, float):
+    if isinstance(current, float):
         return float(text)
     return text
 
 
 def load_settings() -> dict:
-    """DEFAULTS, overridden by settings.toml, overridden by the environment and .env (see above)."""
-    settings = copy.deepcopy(DEFAULTS)
+    """settings.toml, overridden by the environment and .env (see above).
+    Also records where each value came from in SETTINGS_SOURCES, for the settings command."""
+    real = set(os.environ)                         # variables set before .env is read: the real environment
     load_dotenv(override=False)                    # .env fills in variables not already set: real environment wins
     env = os.environ
-    path = Path(env.get(ENV_PREFIX + "SETTINGS", "data/LSTM_Jazz_Solo/settings.toml"))
-    if path.is_file():
+    path = Path(env.get(ENV_PREFIX + "SETTINGS", SETTINGS_FILE))
+    if not path.is_file():
+        raise SettingsError(f"{path} not found: it holds every setting of the app")
+    try:
         with open(path, "rb") as f:
-            for section, values in tomllib.load(f).items():
-                for key, value in values.items():
-                    if section not in settings or key not in settings[section]:
-                        raise ValueError(f"{path}: unknown setting [{section}] {key}")
-                    settings[section][key] = value
+            settings = {name: _Section(path, name, values) for name, values in tomllib.load(f).items()}
+    except tomllib.TOMLDecodeError as e:
+        raise SettingsError(f"{path}: {e}")
+    known = {ENV_PREFIX + "SETTINGS"}
+    SETTINGS_SOURCES.clear()
     for section, values in settings.items():
-        for key, default in values.items():
-            name = f"{ENV_PREFIX}{section}_{key}".upper()
+        for key, current in values.items():
+            name = env_name(section, key)
+            known.add(name)
+            SETTINGS_SOURCES[section, key] = "file"
             if name in env:
                 try:
-                    values[key] = _convert(env[name], DEFAULTS[section][key])
+                    values[key] = _convert(env[name], current)
                 except ValueError as e:
-                    raise ValueError(f"{name}: {e}")
+                    raise SettingsError(f"{name}: {e}")
+                SETTINGS_SOURCES[section, key] = "environment" if name in real else ".env"
+    unknown = sorted(n for n in env if n.startswith(ENV_PREFIX) and n not in known)
+    if unknown:
+        def hint(n):
+            # Compare without the shared prefix, which would make unrelated names look alike
+            close = difflib.get_close_matches(n[len(ENV_PREFIX):], [k[len(ENV_PREFIX):] for k in known], n=1, cutoff=0.6)
+            return f"{n}: did you mean {ENV_PREFIX}{close[0]}?" if close else n
+        raise SettingsError(f"unknown setting {'; '.join(hint(n) for n in unknown)} "
+                            f"(run the settings command to list them all)")
+    for name in ("paths", "training", "generation", "detection", "quality", "harmony"):
+        settings.setdefault(name, _Section(path, name, {}))   # a missing section: its settings report as missing
     return settings
 
 
-try:
-    SETTINGS = load_settings()
-except (ValueError, tomllib.TOMLDecodeError) as e:
-    if __name__ == "__main__":
-        raise SystemExit(f"Settings error: {e}")      # a one-line message on the command line
-    raise
+SETTINGS = load_settings()
 _P, _T, _G = SETTINGS["paths"], SETTINGS["training"], SETTINGS["generation"]
 _D, _Q, _H = SETTINGS["detection"], SETTINGS["quality"], SETTINGS["harmony"]
 
@@ -474,10 +502,9 @@ def parse_melody(measure_notes, measure_chords) -> str:
     C,0.250   S,0.500,<m2,P-4>   R,0.250
 
     holds 3 values:
-
-    C,0.250: a Chord tone lasting 0.25 beats (a 16th note).
-    S,0.500,<m2,P-4>: a Scale tone lasting half a beat (an 8th note), whose pitch lies between a minor second above and a perfect fourth below the previous note.
-    R,0.250: a Rest lasting a 16th note.
+    1. C,0.250: a Chord tone lasting 0.25 beats (a 16th note).
+    2. S,0.500,<m2,P-4>: a Scale tone lasting half a beat (an 8th note), whose pitch lies between a minor second above and a perfect fourth below the previous note.
+    3. R,0.250: a Rest lasting a 16th note.
 
     So a value is one event in the melody: its role against the chord, its length, and (for notes after the first) how far it may move from the previous note.
 
@@ -804,10 +831,29 @@ def make_windows(sequences, vocab: Vocabulary, m: int = None, stride: int = None
 def build_model(n_values: int, name: str) -> Model:
     """
     Sequence LSTM: one-hot values in, at every step a softmax over all values for the NEXT value out.
-    One LSTM layer over the whole window computes exactly what an explicit loop of shared per-step layers computes,
-    for any window length, with a single output.
-
+    One LSTM layer over the whole window computes exactly what an explicit loop of shared per-step layers computes, for any window length, with a single output.
+    The layers are applied to all steps in one call and keeps the results in one tensor.
+    A step is one use of the LSTM layer: there's one layer, used once per value. A step is one application of that layer to one value.
+    The layer is the set of weights: the four gates' W, U and b, 237,056 numbers in all. There's exactly one LSTM layer in the model.
     Training model: One LSTM(return_sequences=True) over the whole window, with the Dense layer applied at every step; *one output*
+    Training a 30-value window applies the same layer 30 times in a row, with the same weights each time; only the inputs (x, and the memory c, h from the previous step) change.
+
+    The weights are updated after every batch of windows, not after each window. A batch is 32 windows (batch_size = 32 in settings.toml).
+
+    What happens in one batch:
+
+    1. Keras takes 32 windows. It doesn't run them one after another: it stacks them and runs all 32 side by side, each with its own memory (c, h), all starting from zeros.
+    2. The LSTM runs its 30 steps. At each step it processes the current value of all 32 windows at once, using the same W, U and b for every window and every step.
+    3. The loss is averaged over all 32 × 30 = 960 predictions.
+    4. Backpropagation works out one correction per weight from all 960 predictions together, and Adam applies it. This is the only point where the weights change.
+
+    Then the next 32 windows run with the updated weights.
+
+    Over a whole training run:
+    - One epoch is 3,471 windows, so 3,471 ÷ 32 = 109 batches. The last batch has only 15 windows.
+    - That's 109 weight updates per epoch.
+    - 7 epochs gives 763 updates in total.
+
     Window length: Any length; 30 is only a setting
     Initial memory: Implicit zeros, no extra inputs
     Loss: Mean over the steps
@@ -889,6 +935,7 @@ def build_model(n_values: int, name: str) -> Model:
     - One set of metrics, loss and val_loss, so monitoring and TensorBoard are straightforward.
     - plot_model shows three layers: input, LSTM, Dense.
     - Any window length works, because nothing in the graph is tied to 30 steps.
+
     """
     x = Input(shape=(None, n_values), name="values")
     h = LSTM(HIDDEN_UNITS, return_sequences=True, dropout=LSTM_DROPOUT, name="lstm")(x)
@@ -1242,13 +1289,33 @@ def cmd_generate(args):
     render_wav(OUTPUT_MIDI)
 
 
+def cmd_settings(args):
+    """Every setting, by section: its environment variable, the value in effect and where that value came from."""
+    print(f"Settings file: {Path(os.environ.get(ENV_PREFIX + 'SETTINGS', SETTINGS_FILE))} "
+          f"(another file: {ENV_PREFIX}SETTINGS)")
+    print("Override any setting with its environment variable, or a line in .env: VARIABLE=value\n")
+    def toml(value):                               # as written in settings.toml: true, "text", 0.5
+        return str(value).lower() if isinstance(value, bool) else json.dumps(value) if isinstance(value, str) else str(value)
+    width = max(len(env_name(section, k)) for section, values in SETTINGS.items() for k in values)
+    for section, values in SETTINGS.items():
+        if not values:
+            continue
+        print(f"[{section}]")
+        for key, value in values.items():
+            source = SETTINGS_SOURCES.get((section, key), "file")
+            source = "" if source == "file" else f"   <- {source}"   # mark only the overridden ones
+            print(f"  {env_name(section, key):<{width}}  {key} = {toml(value)}{source}")
+        print()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Learn jazz improvisation from MIDI files with an LSTM and improvise new solos. "
                     "Settings: data/LSTM_Jazz_Solo/settings.toml, overridable with LSTM_JAZZ_SOLO_* environment variables or .env.")
-    parser.add_argument("command", nargs="?", choices=["run", "train", "generate", "parts"], default="run",
+    parser.add_argument("command", nargs="?", choices=["run", "train", "generate", "parts", "settings"], default="run",
                         help="run (default): train if there is no saved model, then generate; "
-                             "train: train a new model; generate: improvise with the saved model; parts: show detected parts")
+                             "train: train a new model; generate: improvise with the saved model; parts: show detected parts; "
+                             "settings: list every setting with its environment variable, value and source")
     parser.add_argument("song", nargs="?", help="training song to improvise over (or to show parts of), by any part of its "
                         f"file name, e.g. metheny or tunisia (default: {_G['song']})")
     parser.add_argument("-m", "--measures", type=int, help="number of measures to improvise (default: to the end of the song)")
@@ -1256,6 +1323,9 @@ def main(argv=None):
     parser.add_argument("-t", "--temperature", type=float,
                         help=f"0: always the most likely next value; higher: more adventurous (default {_G['temperature']})")
     args = parser.parse_args(argv)
+    if args.command == "settings":                 # needs no GPU, model or MIDI files
+        cmd_settings(args)
+        return
     # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
     # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
     # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.

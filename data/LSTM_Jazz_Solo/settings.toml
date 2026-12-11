@@ -4,7 +4,11 @@
 # line in a .env file at the repository root (not committed), named LSTM_JAZZ_SOLO_<SECTION>_<KEY>, for example:
 #   LSTM_JAZZ_SOLO_TRAINING_EPOCHS=12
 #   LSTM_JAZZ_SOLO_GENERATION_BPM=auto
-# Environment variables win over .env, which wins over this file. Deleting a line restores the built-in default.
+# Environment variables win over .env, which wins over this file.
+#
+# This file is the single source of the settings: the app has no built-in values and needs every setting below.
+# Deleting or misspelling one stops the app with "Settings error: ... missing setting [section] key". Only the
+# settings listed here can be set from the environment or .env, so a misspelt variable name is reported too.
 
 [paths]
 training_midi = "data/LSTM_Jazz_Solo/midi"            # every .mid file in this folder is used for training
@@ -27,7 +31,7 @@ hidden_units = 64                 # LSTM memory; 128 was no better and memorised
 dropout = 0.5                     # on the LSTM inputs, during training only
 learning_rate = 0.01
 batch_size = 32
-windows_per_value = 0.2844        # random training windows per value of music (60 per 211): each value ~8x per epoch
+windows_per_value = 0.2844        # random training windows per value of music (60 per 211): each value of music is seen about 8 or 9 times per epoch on average.
 validation_share = 0.15           # early stopping: share of each song's measures held out ...
 validation_block = 4              # ... in blocks of this many consecutive measures
 validation_stride = 2             # validation windows start every 2 values
