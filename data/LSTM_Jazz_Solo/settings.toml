@@ -18,20 +18,30 @@ vocabulary = "models/LSTM_Jazz_Solo_vocabulary.json"  # written with the model; 
 output = "output/lstm_jazz.midi"                      # a .wav file is written next to it
 
 [training]
-# Measured on held-out measures of 3 songs, 3 seeds each (details in train() in the module):
-#   all 19 files: best after 7-8 epochs (6-8 within noise; later epochs memorise the training music).
-epochs = 7
+# Measured with window = 45 on all 19 files, early stopping on ~15% of every song's measures held out, 5 seeds:
+# best after 7-11 epochs, median 8 (details in train() in the module). Re-measure after changing the window or the
+# training files (early_stopping = true).
+epochs = 8
 # true: find the number of epochs per run instead, on held-out measures (useful after changing the training files or
 # the settings below), then retrain on all measures for that many epochs. Takes about twice as long.
 early_stopping = false
 max_epochs = 200                  # upper limit with early stopping
 early_stopping_patience = 10      # epochs without improvement before stopping
-window = 30                       # grammar values per training window (about 3 measures)
+# Grammar values per training window: 45 is about 6½ measures here. Measured on all 19 files, each length with its
+# own best number of epochs, 5 seeds each, scored on held-out measures the way generation uses the model (each
+# measure from an empty memory); lower is better:
+#   window          5     10     15     20     30     45     60     90
+#   best epochs    16     20     22     18     11      8      8      7    (median)
+#   score       3.569  3.069  2.933  2.915  2.878  2.859  2.859  2.870
+# 45 and 60 tie and beat 30 slightly (on 4 of 5 seeds); 45 trains faster and needs less memory. Short windows are
+# clearly worse; 90 is worse again, and 120 needs 2.5-3 GB just for the training arrays.
+# Script and raw results: data/LSTM_Jazz_Solo/scripts/ (window_length_experiment.py --summary prints this table).
+window = 45
 hidden_units = 64                 # LSTM memory; 128 was no better and memorised sooner
 dropout = 0.5                     # on the LSTM inputs, during training only
 learning_rate = 0.01
 batch_size = 32
-windows_per_value = 0.2844        # random training windows per value of music (60 per 211): each value of music is seen about 8 or 9 times per epoch on average.
+windows_per_value = 0.2844        # random training windows per value of music (60 per 211): with window = 45, each value of music is seen about 13 times per epoch on average.
 validation_share = 0.15           # early stopping: share of each song's measures held out ...
 validation_block = 4              # ... in blocks of this many consecutive measures
 validation_stride = 2             # validation windows start every 2 values

@@ -495,6 +495,25 @@ def parse_melody(measure_notes, measure_chords) -> str:
     Each value: type (C chord / S scale / A approach / X other tone, R rest), duration in quarter notes, and for notes
     after the first, the range <upper, lower> (the interval from the previous note, +- a minor third).
 
+    In music theory, what a measure has a fixed amount of is time, not notes.
+    What's fixed: the beats. The time signature sets how long every measure lasts. In 4/4, which this app requires, every measure is 4 quarter-note beats. 
+    Those 4 beats can be filled any way you like:
+    - 1 whole note → 1 note
+    - 4 quarter notes → 4 notes
+    - 8 eighth notes → 8 notes
+    - 16 sixteenth notes → 16 notes
+    - or any mix of notes and rests, e.g. a half note, a quarter rest and two eighth notes → 4 events
+
+    So the number of notes in a measure depends entirely on the rhythm. A slow ballad might hold a single long note for a whole measure, while a bebop run can pack in 16 or more. Triplets and faster notes go beyond that.
+    "Value" is the app's word, not a music-theory term. It comes from deepjazz's grammar: one value is one note or rest of the melody, with its role against the chord (C, S, A, X or R), its length, and the interval range. Confusingly, music theory has a similar term: a note value is a note's duration type (whole, half, quarter, eighth). In music-theory terms, "values per measure" here just means notes and rests per measure.
+
+    In the 19 training files:
+    - On average: 6.8 values per measure; the median is 7.
+    - The range: 1 to 24. The middle 80% of measures have 2 to 12.
+    - By song, it varies with style and tempo: Pat Metheny's solo averages 10.7, Spyro Gyra 10.4, A Night in Tunisia 9.4, while Chick Corea's Smokescreen averages 3.4 and George Benson's Turn Your Love Around 3.2.
+
+    That's why I describe the window in measures only as an average. 45 values is "about 6½ measures" of typical melody in this data, but it could be under 3 measures of fast sixteenth notes or 20+ measures of long held notes. It's also why generation doesn't produce a fixed number of values per measure: it keeps adding values until their lengths add up to the 4 beats.
+
     window length of "values". The unit of the values is notes or rests, not beats or seconds.
     What a "value" is. The app turns each melody note or rest into one item of the abstract grammar, and each item is one "value" (machine-learning texts call these "tokens"). 
     For example, this piece of a measure:
@@ -508,8 +527,8 @@ def parse_melody(measure_notes, measure_chords) -> str:
 
     So a value is one event in the melody: its role against the chord, its length, and (for notes after the first) how far it may move from the previous note.
 
-    30 values in time. That depends on the notes. Thirty 16th notes last 7.5 beats (under 2 measures); thirty half notes last 60 beats (15 measures). 
-    In the current training data a measure holds about 6.8 values on average, so 30 values is about 4½ measures of typical melody. 
+    45 values in time (window = 45 in settings.toml). That depends on the notes. Forty-five 16th notes last 11.25 beats (under 3 measures); forty-five half notes last 90 beats (22½ measures). 
+    In the current training data a measure holds about 6.8 values on average, so 45 values is about 6½ measures of typical melody. 
     Fast bebop passages cover less time; slow ballad passages cover more.
 
     How this connects to the LSTM's steps. One value is one LSTM step:
@@ -518,9 +537,9 @@ def parse_melody(measure_notes, measure_chords) -> str:
     2. The four gates update the 64-number memory (c and h).
     3. The Dense layer predicts the next value.
 
-    A window of 30 values is therefore 30 steps, and the model's "memory distance" is counted in notes, not time. For something at step 1 (say, the phrase started on a high chord tone) to influence the prediction at step 30, it has to survive 29 memory updates: at each one, the forget gate decides how much of each memory slot to keep. 
+    A window of 45 values is therefore 45 steps, and the model's "memory distance" is counted in notes, not time. For something at step 1 (say, the phrase started on a high chord tone) to influence the prediction at step 45, it has to survive 44 memory updates: at each one, the forget gate decides how much of each memory slot to keep. 
     The LSTM was designed so information can survive many such updates, unlike simpler RNNs, where it fades within a few steps. In practice its useful memory spans tens to a few hundred steps. 
-    That's what is meant by "practical memory": 30 steps is comfortably inside that range, so the window length, not the LSTM, sets the limit on how much context the model learns from.
+    That's what is meant by "practical memory": 45 steps is comfortably inside that range, so the window length, not the LSTM, sets the limit on how much context the model learns from.
 
     The same counting applies when generating: a measure is complete after about 7–10 steps, one per note or rest, however long those notes are.    
     """
@@ -734,6 +753,24 @@ class Vocabulary:
     Saved next to the model. The file holds only the values and their fingerprint, so retraining on the same data
     writes identical bytes (and is skipped altogether when the file already has them). The fingerprint is also stored
     in the model (as its name), so a model and a vocabulary from different training runs are detected.
+
+    861 is the number of different grammar values in the 19 training files. That makes it the size of the vocabulary.
+    The training melodies contain 12,203 values in total, one per note or rest. Most of those are repeats: the same kind of note with the same length and the same interval range comes up again and again. Counting each distinct one once leaves 861.
+    Why there are so many: each value combines three parts, and the combinations multiply:
+    - Type: C (chord tone), S (scale tone), A (approach tone), X (other), R (rest).
+    - Duration: 46 different lengths occur.
+    - Interval range (notes only): how far the pitch may move from the previous note, e.g. <m2,P-4>.
+
+    By type: 319 chord tones, 216 scale tones, 165 approach tones, 116 other notes and 45 rests. Leaving out the interval range, there are only 152 distinct type-and-duration combinations. That's what the coarse score uses.
+
+    Where 861 appears in the model:
+    - The input: each value goes in as a vector of 861 numbers, all zeros except a single 1 at the value's position in the vocabulary.
+    - The output: at every step, the model gives 861 probabilities, one per possible next value.
+    - The weights:
+        - Each LSTM gate's input weights W are 861 × 64, so 55,104 per gate.
+        - The Dense layer has 64 × 861 weights plus 861 biases = 55,965.
+
+    861 is not a magic or fixed number. It depends on the training files: add or remove a song and new values appear or old ones disappear. The model's size changes with it, which is why a change of training files always needs a new model and a new vocabulary file.
     """
     def __init__(self, values):
         self.values = sorted(set(values))
@@ -783,30 +820,32 @@ def make_windows(sequences, vocab: Vocabulary, m: int = None, stride: int = None
     stride -- instead: every `stride` values from the start of each sequence (deterministic, for validation)
     X[i, 0] is zeros (the "start" input, as at the start of generation); X[i, t] = value t; Y[i, t] = value t + 1.
 
-    The window length (window = 30 in settings.toml) only affects training. It changes nothing about the model's structure, and generation doesn't use it.
+    The window length (window = 45 in settings.toml) only affects training. It changes nothing about the model's structure, and generation doesn't use it.
 
     What it doesn't affect:
 
     The weights. The LSTM's 237,056 and the Dense layer's 55,965 weights don't depend on the length; the same weights are applied at every step, however many steps there are. 
-    That's why the new graph has no fixed length, and why a model trained on 30-value windows can generate one value at a time.
-    The vocabulary, the model file, generation. Generation steps through values one by one until a measure is full (at most 50, a separate setting). It never forms a 30-value window.
+    That's why the new graph has no fixed length, and why a model trained on 45-value windows can generate one value at a time.
+    The vocabulary, the model file, generation. Generation steps through values one by one until a measure is full (at most 50, a separate setting). It never forms a 45-value window.
 
     What it does affect (all during training):
 
     The context the model learns from. Each window starts from an empty memory, so the length is the longest stretch of music whose patterns the model can learn as one connected sequence. 
-    30 values is about 4½ measures in the current data (12,203 values over 1,797 measures, about 6.8 per measure).
+    45 values is about 6½ measures in the current data (12,203 values over 1,797 measures, about 6.8 per measure).
     How far learning reaches back. Training corrects predictions by tracing errors backwards through the window's steps, so longer windows let the model learn how earlier notes should influence later ones.
     Cost per epoch. The number of windows per epoch is set by the amount of music (3,471), not by the length. So each epoch processes windows × length values: doubling the length doubles the work per epoch.
-    The right number of epochs. Longer windows mean each value is seen more often per epoch, so the measured best of 7 epochs holds for length 30 only. After changing the length, the epochs need re-measuring (early_stopping = true does that automatically).
+    The right number of epochs. Longer windows mean each value is seen more often per epoch, so the measured best of 8 epochs holds for length 45 only. After changing the length, the epochs need re-measuring (early_stopping = true does that automatically).
 
     What should decide the length of the window:
 
     Musical phrase length. Jazz phrases typically span 2–4 measures, about 14–28 values here. Windows much shorter than a phrase can't teach phrasing.
-    How much context generation uses. Generation currently starts every measure with an empty memory and stops after about 7–10 values, so it never draws on more than about one measure of context. Long windows teach patterns that generation doesn't currently exploit. 
-    That argues for shorter windows, or for carrying the memory across measures; that test was inconclusive (slightly worse on the Metheny file, slightly better on A Night in Tunisia).
-    Song length. Windows are cut within each song, so a song shorter than the window (plus one value) can't be used. Today's shortest song has 219 values, so 30 is safe, but very long windows would start excluding short songs.
+    How much context generation uses. Generation currently starts every measure with an empty memory and stops after about 7–10 values, so it never draws on more than about one measure of context. 
+    Even so, shorter windows don't help: measured on held-out measures scored the way generation works (see the window comment in settings.toml), windows under 20 are clearly worse, and 45-60 are best. 
+    Longer windows also predict better with context carried across measures, which generation doesn't use yet; an earlier test of carrying the memory across measures was inconclusive (slightly worse on the Metheny file, slightly better on A Night in Tunisia).
+    Song length. Windows are cut within each song, so a song shorter than the window (plus one value) can't be used. Today's shortest song has 219 values, so 45 is safe, but very long windows would start excluding short songs.
     Overlap. The amount of music is fixed, so longer windows don't add information; they overlap more.
-    The LSTM's practical memory. LSTMs handle sequences of a few hundred steps, so 30 is well within range and isn't the limiting factor.    
+    Memory. The training arrays are one-hot: windows × length × 861 values, twice (inputs and targets). At 45 that's about 1 GB; at 120, 2.5-3 GB.
+    The LSTM's practical memory. LSTMs handle sequences of a few hundred steps, so 45 is well within range and isn't the limiting factor.    
     """
     sequences = [s for s in sequences if len(s) > TX]
     if stride:
@@ -836,25 +875,25 @@ def build_model(n_values: int, name: str) -> Model:
     A step is one use of the LSTM layer: there's one layer, used once per value. A step is one application of that layer to one value.
     The layer is the set of weights: the four gates' W, U and b, 237,056 numbers in all. There's exactly one LSTM layer in the model.
     Training model: One LSTM(return_sequences=True) over the whole window, with the Dense layer applied at every step; *one output*
-    Training a 30-value window applies the same layer 30 times in a row, with the same weights each time; only the inputs (x, and the memory c, h from the previous step) change.
+    Training a 45-value window applies the same layer 45 times in a row, with the same weights each time; only the inputs (x, and the memory c, h from the previous step) change.
 
     The weights are updated after every batch of windows, not after each window. A batch is 32 windows (batch_size = 32 in settings.toml).
 
     What happens in one batch:
 
     1. Keras takes 32 windows. It doesn't run them one after another: it stacks them and runs all 32 side by side, each with its own memory (c, h), all starting from zeros.
-    2. The LSTM runs its 30 steps. At each step it processes the current value of all 32 windows at once, using the same W, U and b for every window and every step.
-    3. The loss is averaged over all 32 × 30 = 960 predictions.
-    4. Backpropagation works out one correction per weight from all 960 predictions together, and Adam applies it. This is the only point where the weights change.
+    2. The LSTM runs its 45 steps. At each step it processes the current value of all 32 windows at once, using the same W, U and b for every window and every step.
+    3. The loss is averaged over all 32 × 45 = 1,440 predictions.
+    4. Backpropagation works out one correction per weight from all 1,440 predictions together, and Adam applies it. This is the only point where the weights change.
 
     Then the next 32 windows run with the updated weights.
 
     Over a whole training run:
     - One epoch is 3,471 windows, so 3,471 ÷ 32 = 109 batches. The last batch has only 15 windows.
     - That's 109 weight updates per epoch.
-    - 7 epochs gives 763 updates in total.
+    - 8 epochs gives 872 updates in total.
 
-    Window length: Any length; 30 is only a setting
+    Window length: Any length; 45 is only a setting
     Initial memory: Implicit zeros, no extra inputs
     Loss: Mean over the steps
     Inference: No separate model: a one-step LSTM gets copies of the trained weights, and a Python loop picks or samples each value, stopping once the measure is full    
@@ -930,11 +969,11 @@ def build_model(n_values: int, name: str) -> Model:
 
     What does "one output" mean:
     The LSTM runs over the whole window and returns its state at every step (return_sequences=True). The Dense layer is applied to each step's state, so one output tensor of shape (batch, steps, 861) holds all the steps' predictions together:
-    - Targets are one array, (batch, 30, N), in the same layout as the inputs. No swapaxes, no list.
+    - Targets are one array, (batch, window, N), in the same layout as the inputs. No swapaxes, no list.
     - One loss, the average over the steps.
     - One set of metrics, loss and val_loss, so monitoring and TensorBoard are straightforward.
     - plot_model shows three layers: input, LSTM, Dense.
-    - Any window length works, because nothing in the graph is tied to 30 steps.
+    - Any window length works, because nothing in the graph is tied to a number of steps.
 
     """
     x = Input(shape=(None, n_values), name="values")
@@ -972,15 +1011,22 @@ def train(songs: list[Song], epochs: int = None, early_stopping: bool = False, v
     """
     Train a new model on the songs, save it and its vocabulary.
 
-    Measured settings: held-out blocks of 3 songs (Metheny solo, A Night in Tunisia, Now's the Time) removed from
-    training, scored after every epoch by -log P(type and duration of the true next value), 3 seeds; lower is better.
-      trained on                   values  best epoch   overall   Tunisia   Now's the Time   Metheny
-      original_metheny.mid only       793      7         4.29
-      6 bebop files                 4,647     10-11      2.92      3.10        2.11           3.38
-      all 19 files (default)       11,757      7-8       2.96      3.28        2.23           3.14
-      all 19 files, 128 units      11,757      3-4       2.99      3.33        2.15           3.24
-    More songs help most; each training set is best on music like its own (train on a subset with --data for one
-    style). Epochs 6-8 are within noise of each other; later epochs overfit.
+    Window length and epochs (Dec 2026): window = 45, 8 epochs. Measured on all 19 files with the phase 1 split below
+    (~15% of every song's measures held out), each window length with early stopping finding its own best epoch, 5 seeds.
+    Scored on the same held-out measures for every length, by -log P(type and duration of the true next value), with
+    each measure started from an empty memory as in generation ("measure"), and running through each held-out block
+    without resetting ("context"); lower is better:
+      window   best epochs (5 seeds)   median   measure        context   seconds per run (CPU)
+         5     16, 16, 16, 17, 18        16     3.569 ±0.016    3.782        24
+        10     16, 18, 20, 20, 25        20     3.069 ±0.032    3.447        34
+        15     15, 17, 22, 24, 28        22     2.933 ±0.025    3.215        46
+        20     13, 17, 18, 20, 20        18     2.915 ±0.023    3.034        52
+        30      8,  9, 11, 11, 13        11     2.878 ±0.012    2.768        52
+        45      7,  7,  8,  9, 11         8     2.859 ±0.013    2.741        72
+        60      7,  7,  8,  8,  9         8     2.859 ±0.015    2.731        84
+        90      6,  7,  7,  7,  8         7     2.870 ±0.010    2.752       128
+    45 and 60 tie and beat 30 by about 0.02 (on 4 of 5 seeds, compared seed by seed); 45 is faster and uses less memory.
+    Script and raw results: data/LSTM_Jazz_Solo/scripts/window_length_experiment.py and window_length_results.jsonl.
 
     Number of epochs: by default a fixed DEFAULT_EPOCHS, the optimum measured on held-out measures. With early_stopping:
       phase 1 holds out ~15% of every song's measures (whole measures, in blocks), trains on the rest and finds the
@@ -990,19 +1036,41 @@ def train(songs: list[Song], epochs: int = None, early_stopping: bool = False, v
 
     Training runs in two phases, because the app has to work out how many epochs to train before it trains the model it keeps.
     Phase 1: Picks the number of epochs. Some measures are held out, and the model trains on the rest. After each epoch, the app scores how well the model predicts the held-out measures. 
-            That score is the val_coarse_nll you saw: the lower it is, the better the model guesses the note type and duration in music it hasn't seen. Once the score has stopped improving for a few epochs, training stops and the app notes the best epoch. On all 19 files that came out at 7 epochs. 
-            The maximum number of epochs and how long it waits are max_epochs and early_stopping_patience in settings.toml.
-            Off by default: early_stopping = false in settings.toml. A normal train skips it and trains on all measures for the fixed 7 epochs, which phase 1 measured earlier on these 19 files. Phase 1, with its TensorBoard run and LSTM_Jazz_Solo_phase1_history.png, only happens if you set early_stopping = true. That's worth doing after you change the training files or the model settings, so the number of epochs gets measured again.    
+            That score is the val_coarse_nll you saw: the lower it is, the better the model guesses the note type and duration in music it hasn't seen. Once the score has stopped improving for a few epochs, training stops and the app notes the best epoch. 
+            On all 19 files with window = 45 that came out at 8 epochs (median of 5 seeds). The maximum number of epochs and how long it waits are max_epochs and early_stopping_patience in settings.toml.
+            Off by default: early_stopping = false in settings.toml. A normal train skips it and trains on all measures for the fixed 8 epochs, which phase 1 measured on these 19 files with window = 45. 
+            Phase 1, with its TensorBoard run and LSTM_Jazz_Solo_phase1_history.png, only happens if you set early_stopping = true. That's worth doing after you change the training files or the model settings, so the number of epochs gets measured again.
     Phase 2: Trains the model you keep. A fresh model trains on all the measures, held-out ones included, for the number of epochs phase 1 found. 
              This model is saved to models/LSTM_Jazz_Solo.keras. Phase 1 can't simply be reused, because it never saw the held-out measures. 
              With only 19 songs, that would waste training data.
 
-    Why the score is "coarse": I first tried Keras's usual val_loss on the exact notes, and it always picked epoch 1. The exact values (note type, duration and interval range together) are so specific that many held-out ones never appear in the training measures, so the loss started rising almost immediately. Scoring only the type and duration reflects whether the model is actually learning the rhythm and the kind of notes.
+    Why the score is "coarse": I first tried Keras's usual val_loss on the exact notes, and it always picked epoch 1. 
+    The exact values (note type, duration and interval range together) are so specific that many held-out ones never appear in the training measures, 
+    so the loss started rising almost immediately. Scoring only the type and duration reflects whether the model is actually learning the rhythm and the kind of notes.
+
+                                                What it's computed on	            Used for
+    loss (cross-entropy on the exact values)	the training windows	            learning: Adam changes the weights to make it smaller, in phase 1 and phase 2 alike
+    val_coarse_nll	                            the held-out measures, phase 1 only	judging: after each epoch, it decides whether training should continue; it never changes a weight
+
+    That's why phase 1's plot has two panels and phase 2's has one. In phase 1, the model learns from the training measures while being judged on the held-out ones. 
+    Phase 2 has no held-out measures, since it trains on everything, so there's nothing to judge it on, and it just runs the number of epochs phase 1 found.
+    
+    Why training uses the exact values: generation needs them. When the model picks the next value, it has to choose the type, the duration and the interval range, e.g. S,0.500,<m2,P-4>. 
+                                        The interval range is what places the pitch. A model trained only on type and duration would never learn where the melody moves.
+    
+    Why the stopping score is coarse: the exact version didn't work as a stopping signal. Keras's usual val_loss, which is the same cross-entropy on the held-out measures, always picked epoch 1. 
+                                      The vocabulary includes every value from every song, but some values occur only in the held-out measures. 
+                                      Training never sees them, so it keeps pushing their probability towards zero, and each time one comes up in the held-out music, its −ln p grows. 
+                                      Those few rare values make the exact score rise almost from the start, even while the model is getting better at the music overall.
+    
+    The coarse score groups the 861 values into their 152 type-and-duration combinations. Nearly all of those combinations occur in the training measures. 
+    So it measures what early stopping needs: whether the model is still getting better at the rhythm and kinds of notes in music it hasn't seen, or has started memorising.
+    The window experiment recorded the exact score too, so the two can be compared. Both rank the window lengths the same way (exact: 4.524 at 30, 4.486 at 45, 4.480 at 60). 
+    The coarse one is simply the more reliable signal for when to stop.
 
     The two plots:
-
     LSTM_Jazz_Solo_phase1_history.png shows the training loss next to the held-out score. The epoch where the red curve bottoms out is the one phase 2 uses. If the red curve keeps falling all the way to the last epoch, MAX_EPOCHS is too low.
-    LSTM_Jazz_Solo_history.png shows phase 2's training loss only, because nothing is held out by then.      
+    LSTM_Jazz_Solo_history.png shows phase 2's training loss only, because nothing is held out by then.
     """
     vocab = Vocabulary(v for s in songs for v in s.values())
     corpus = sum(len(s.values()) for s in songs)
@@ -1048,7 +1116,7 @@ def train(songs: list[Song], epochs: int = None, early_stopping: bool = False, v
     X, Y = make_windows([s.values() for s in songs], vocab, m=m)
     print(f"Training on all measures for {epochs} epochs")
     history = model.fit(X, Y, epochs=epochs, batch_size=BATCH_SIZE, verbose=verbose,
-                        callbacks=[CreateTensorBoardCallback("LSTM_Jazz_Solo"), TerminateOnNaN()])
+                        callbacks=[CreateTensorBoardCallback("LSTM_Jazz_Solo"), TerminateOnNaN()]) # loss=categorical cross-entropy,
     print(f"Loss: {history.history['loss'][0]:.3f} -> {history.history['loss'][-1]:.3f}")
     PlotModelHistory("LSTM Jazz Solo", history)
     if not all(numpy.isfinite(w).all() for w in model.get_weights()):
@@ -1061,7 +1129,27 @@ def train(songs: list[Song], epochs: int = None, early_stopping: bool = False, v
 
 
 def load_trained():
-    """The saved model and its vocabulary, checked to belong together."""
+    """
+    The saved model and its vocabulary, checked to belong together.
+    Vocabulary file (models/LSTM_Jazz_Solo_vocabulary.json):
+    It's the model's dictionary: the list of every grammar value the model knows, in the order the model uses them. Without it, the model's numbers can't be turned back into music.
+    What's in it: the 861 distinct grammar values found in the 19 training files, sorted, plus a fingerprint.
+    Why the model needs it: the network itself only deals in numbers. Its input is a vector of 861 zeros with a single 1, and its output is 861 probabilities. 
+    Nothing in LSTM_Jazz_Solo.keras records which value each of those 861 positions stands for. The vocabulary does: position i is values[i].
+
+    - Going in (encoding): to feed the value C,0.250, the app looks up its position and sets that one input to 1.
+    - Coming out (decoding): when the model gives its highest probability to output 412, the app looks up values[412] to learn which note or rest that was. That value is then turned into an actual note over the chords.
+
+    Why it's a separate file: the list comes from the training data, so it can't be rebuilt reliably at generation time. Add, remove or edit one MIDI file and the set of values changes. Even one new value shifts the positions of every value sorted after it, so the old model's output 412 would now point at the wrong value, and generation would produce nonsense without any error. Saving the list at training time freezes the exact mapping the model learned. Generation also doesn't need to re-parse all 19 files to rebuild it.
+
+    The fingerprint guards against mixing up files. It's a short hash of the 861 values, and it's stored in two places: in the vocabulary file, and as the model's name (LSTM_Jazz_Solo_fdb1dd41f8149420). When you run generate, load_trained() checks three things:
+
+    - the model's name matches the vocabulary's fingerprint, i.e. both files come from the same training run;
+    - the model has exactly as many outputs as the vocabulary has values;
+    - the file's fingerprint still matches its values, i.e. nobody has edited the list by hand.
+
+    If any check fails, you get an error telling you to retrain, instead of music generated with the wrong dictionary.    
+    """
     if not MODEL_FILE.is_file() or not VOCABULARY_FILE.is_file():
         raise FileNotFoundError("no trained model: run `python -m Sequence.LSTM_Jazz_Solo train` first")
     model, vocab = load_model(MODEL_FILE), Vocabulary.load(VOCABULARY_FILE)
