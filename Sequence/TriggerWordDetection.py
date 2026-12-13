@@ -1,15 +1,19 @@
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 import numpy, random, sys, io, os, glob
+import keras
 import matplotlib.pyplot as plt
+from matplotlib import mlab
 from pathlib import Path
 from scipy.io import wavfile
 from pydub import AudioSegment
-from tensorflow.keras.models import model_from_json
-from tensorflow.keras.losses import MeanSquaredError, BinaryCrossentropy
-from tensorflow.keras.models import Model, load_model, Sequential
-from tensorflow.keras.layers import Dense, Activation, Dropout, Input, Masking, TimeDistributed, LSTM, Conv1D
-from tensorflow.keras.layers import GRU, Bidirectional, BatchNormalization, Reshape
-from tensorflow.keras.optimizers import Adam
-from utils.TrainingMetricsPlot import PlotModelHistory
+from keras.losses import MeanSquaredError, BinaryCrossentropy
+from keras.models import Model, load_model, Sequential
+from keras.layers import Dense, Activation, Dropout, Input, Masking, TimeDistributed, LSTM, Conv1D
+from keras.layers import GRU, Bidirectional, BatchNormalization, Reshape
+from keras.optimizers import Adam
+from keras.metrics import Precision, Recall
+from keras.utils import plot_model
 from utils.TermColour import bcolors
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -34,20 +38,22 @@ class TrigerWordDetection():
     _beta_2: float = None
     _batch_size: int = None
     _epochs:int = None
-    _chime_file = "data/chime.wav"
-
-    def __init__(self, path:str, devpath:str, tx:int, ty:int, n_freq:int, samples:int, learning_rate:float, beta1:float, beta2:float, batchsize: int, epochs:int):
+    _threshold:float = None
+    _chime_file:str  = None
+    def __init__(self, path:str, devpath:str, chime_file:str, tx:int, ty:int, n_freq:int, samples:int, learning_rate:float, beta1:float, beta2:float, batchsize: int, epochs:int, threshold:float):
+        self._path = path
+        self._dev_path = devpath
+        self._chime_file = chime_file
         self._Tx = tx
         self._Ty = ty
         self._n_freq = n_freq
         self._samples = samples
-        self._path = path
-        self._dev_path = devpath
         self._learning_rate = learning_rate
         self._beta_1 = beta1
         self._beta_2 = beta2
         self._batch_size = batchsize
         self._epochs = epochs
+        self._threshold = threshold
         self._PrepareData()
 
     def _PrepareData(self):
@@ -81,7 +87,7 @@ class TrigerWordDetection():
         Returns:
         segment_time -- a tuple of (segment_start, segment_end) in ms
         """
-        segment_start = rng.integers(low=0, high=10000-segment_ms, size=1)   # Make sure segment doesn't run past the 10sec background 
+        segment_start = int(rng.integers(low=0, high=10000-segment_ms))   # Make sure segment doesn't run past the 10sec background. A plain int: pydub calls int() on it, which NumPy 2.5 refuses for a size=1 array 
         segment_end = segment_start + segment_ms - 1
         return (segment_start, segment_end)
     
@@ -165,7 +171,7 @@ class TrigerWordDetection():
         previous_segments = []
         
         # Select 0-4 random "activate" audio clips from the entire list of "activates" recordings
-        number_of_activates = rng.integers(0, 5, size=1)
+        number_of_activates = int(rng.integers(0, 5))
         random_indices = rng.integers(len(self._activates), size=number_of_activates)
         random_activates = [self._activates[i] for i in random_indices]
         
@@ -180,7 +186,7 @@ class TrigerWordDetection():
             y = self.insert_ones(y, segment_end)
 
         # Select 0-2 random negatives audio recordings from the entire list of "negatives" recordings
-        number_of_negatives = rng.integers(0, 3, size=1)
+        number_of_negatives = int(rng.integers(0, 3))
         random_indices = rng.integers(len(self._negatives), size=number_of_negatives)
         random_negatives = [self._negatives[i] for i in random_indices]
 
@@ -203,8 +209,8 @@ class TrigerWordDetection():
         return x, y
    
     def BuildModel(self):
-        """
-        build a network that will ingest a spectrogram and output a signal when it detects the trigger word. This network will use 4 layers:
+        """      
+        Build a network that will ingest a spectrogram and output a signal when it detects the trigger word. This network will use 4 layers:
 
         * A convolutional layer
         * Two GRU layers
@@ -237,6 +243,7 @@ class TrigerWordDetection():
         Returns:
         model -- Keras model instance
         """
+        print(f"\n=== {self.BuildModel.__name__} ===")
         self._model = Sequential([
             Input(shape = (self._Tx, self._n_freq)),
             Conv1D(196, 15, strides=(4,)),
@@ -255,53 +262,102 @@ class TrigerWordDetection():
 
             TimeDistributed(Dense(1, activation="sigmoid")) # https://www.tensorflow.org/api_docs/python/tf/keras/layers/TimeDistributed
         ])
-        self._model.summary()
+        # models/trigger_word_detection.json was saved by Keras 2.4, whose format Keras 3's model_from_json can't read.
+        # Load a pre-trained model which was trained for about 3 hours on a GPU using the architecture defined above, and a large training set of about 4000 examples.
         #model = Model(inputs = X_input, outputs = X)
-
-    def LoadModel(self):
-        """
-        Load a pre-trained model which was trained for about 3 hours on a GPU using the architecture defined in BuildModel(), and a large training set of about 4000 examples.
-        """
-        with open('./models/trigger_word_detection.json', 'r') as f:
-            loaded_model_json = f.read()
-            self._model = model_from_json(loaded_model_json)
-            self._model.load_weights('./models/trigger_word_detection.h5')
+        self._model.load_weights('./models/trigger_word_detection.h5')
         if self._model:
-            self._model.summary()
             # If you are going to fine-tune a pretrained model, it is important that you block the weights of all your batchnormalization layers.
-            self._model.layers[2].trainable = False
-            self._model.layers[7].trainable = False
-            self._model.layers[10].trainable = False
+            # By type, not position: in BuildModel()'s Sequential model, indexes 2, 7, 10 are Activation, GRU and Dropout.
+            for layer in self._model.layers:
+                if isinstance(layer, BatchNormalization):
+                    layer.trainable = False
+        self._model.compile(loss=BinaryCrossentropy, optimizer=Adam(learning_rate=self._learning_rate, beta_1 = self._beta_1, beta_2 = self._beta_2),
+                            metrics=["accuracy", Precision(name="precision"), Recall(name="recall")])
+        self._model.summary()
+        plot_model(
+            self._model,
+            to_file="output/TriggerWordDetection.png",
+            show_shapes=True,
+            show_dtype=True,
+            show_layer_names=True,
+            rankdir="TB",
+            expand_nested=True,
+            show_layer_activations=True)
 
-    def TrainEvaluateModel(self):
-        self._model.compile(loss=BinaryCrossentropy, optimizer=Adam(learning_rate=self._learning_rate, beta_1 = self._beta_1, beta_2 = self._beta2), metrics=["accuracy"])
-        history = self._model.fit(self._X, self._Y, batch_size = self._batch_size, epochs=self._epochs)
-        PlotModelHistory("Trigger Word Detection", history)
-        loss, acc, = self._model.evaluate(self._X_dev, self._Y_dev)
-        print(f"Dev set accuracy = {acc}")
+    def EvaluateModel(self):
+        """
+        Scores the model on the dev set without training it: loss, accuracy, precision and recall per output step, then score the whole trigger words.
+        Use it on the pretrained model from BuildModel(): fine-tuning on a few dozen generated examples made the dev results worse.
+        Accuracy alone says little here: only about 7% of the output steps are labelled 1 (50 steps after each trigger word), so predicting
+        "no trigger word" everywhere already scores about 0.93. Precision and recall measure the steps labelled 1, and counts whole trigger words found or missed.
+        """
+        print(f"\n=== {self.EvaluateModel.__name__} ===")
+        scores = self._model.evaluate(self._X_dev, self._Y_dev, return_dict=True)
+        print(f"Dev set accuracy = {scores['accuracy']:.4f} (always predicting no trigger word: {1 - numpy.mean(self._Y_dev):.4f}), "
+              f"precision = {scores['precision']:.4f}, recall = {scores['recall']:.4f}")
+        # Counts trigger words found and missed, the way ChimeOnTriggerWord() would chime on them.
+        # A labelled trigger word is a run of 1s in Y (the 50 output steps after the word ends). It is found when a detection falls inside its run;
+        # a detection inside no run is a false alarm. Detections come from _detection_steps(), the rule ChimeOnTriggerWord() uses.
+        # Returns a dict with the counts and the word-level precision, recall and F1.
+        predictions = keras.ops.convert_to_numpy(self._model.predict(self._X_dev))
+        words = found = false_alarms = 0
+        for y, p in zip(self._Y_dev[:, :, 0], predictions[:, :, 0]):
+            ones = numpy.flatnonzero(y > 0.5)
+            runs = [(r[0], r[-1]) for r in numpy.split(ones, numpy.flatnonzero(numpy.diff(ones) != 1) + 1)] if ones.size else []
+            detections = self._detection_steps(p, self._threshold)
+            words += len(runs)
+            found += sum(any(start <= d <= end for d in detections) for start, end in runs)
+            false_alarms += sum(not any(start <= d <= end for start, end in runs) for d in detections)
+        precision = found / (found + false_alarms) if found + false_alarms else 0.0
+        recall = found / words if words else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        print(f"{len(self._Y_dev)} clips, {words} trigger words: {found} found, {words - found} missed, {false_alarms} false alarms. "
+              f"Precision = {precision:.3f}, recall = {recall:.3f}, F1 = {f1:.3f}")
+        return {"words": words, "found": found, "missed": words - found, "false_alarms": false_alarms, "precision": precision, "recall": recall, "f1": f1}
 
-    def detect_triggerword(self, filename):
-        plt.subplot(2, 1, 1) # (nrows, ncols, index): 2 rows, 1 columns, index
-        
+    def DetectTriggerWord(self, wavfile, to_file: str = None):
+        """
+        Predicts, for each output step, the probability that the trigger word has just ended, and plots the spectrogram above the predictions.
+        The figure is saved to a file, never shown, so the script doesn't stop and wait for a window to be closed.
+        to_file: where to save it; default output/Trigger_Word_Detection_<folder>_<file>.png, e.g. output/Trigger_Word_Detection_dev_1.png for data/raw_data/dev/1.wav
+        """
+        print(f"\n=== {self.DetectTriggerWord.__name__} ===")
+        to_file = to_file or f"output/Trigger_Word_Detection_{Path(wavfile).parent.name}_{Path(wavfile).stem}.png"
+        # Its own figure: plt.subplot() would draw onto whatever figure is current, on top of earlier plots
+        fig, (ax_spectrogram, ax_predictions) = plt.subplots(2, 1, constrained_layout=True) # 2 rows, 1 column
+        fig.suptitle(f"Trigger Word Detection: {Path(wavfile).parent.name}/{Path(wavfile).name}", fontweight="bold")
+
         # Correct the amplitude of the input file before prediction 
-        audio_clip = AudioSegment.from_wav(filename)
+        audio_clip = AudioSegment.from_wav(wavfile)
         audio_clip = self._match_target_amplitude(audio_clip, -20.0)
         file_handle = audio_clip.export("tmp.wav", format="wav")
         filename = "tmp.wav"
 
-        x = self._graph_spectrogram(filename)
+        x = self._graph_spectrogram(filename, ax_spectrogram)
         # the spectrogram outputs (freqs, Tx) and we want (Tx, freqs) to input into the model
         x  = x.swapaxes(0,1)
         x = numpy.expand_dims(x, axis=0)
         predictions = self._model.predict(x)
-        
-        plt.subplot(2, 1, 2) # (nrows, ncols, index): 2 rows, 1 column, index
-        plt.plot(predictions[0,:,0])
-        plt.ylabel('probability')
-        plt.show()
+
+        ax_spectrogram.set_title("Spectrogram")
+        ax_spectrogram.set_xlabel("Time (s)")
+        ax_spectrogram.set_ylabel("Frequency (Hz)")
+        # One prediction per output step, spread over the clip's duration, so both plots share the same time axis
+        seconds = audio_clip.duration_seconds
+        ax_predictions.plot(numpy.arange(predictions.shape[1]) * seconds / predictions.shape[1], predictions[0,:,0])
+        ax_spectrogram.set_xlim(0, seconds)
+        ax_predictions.set_xlim(0, seconds)
+        ax_predictions.set_title("Trigger word probability")
+        ax_predictions.set_xlabel("Time (s)")
+        ax_predictions.set_ylabel("Probability")
+        Path(to_file).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(to_file)
+        plt.close(fig)      # free the figure; nothing is shown
+        print(f"Saved {to_file}")
         return predictions
 
-    def chime_on_activate(self, filename, predictions, threshold, output):
+    def ChimeOnTriggerWord(self, filename, predictions, threshold, output):
         """
         Once you've estimated the probability of having detected the word "activate" at each output step, you can trigger a "chiming" sound to play when the probability is above a certain threshold.
         𝑦⟨𝑡⟩ might be near 1 for many values in a row after "activate" is said, yet we want to chime only once.
@@ -309,9 +365,23 @@ class TrigerWordDetection():
         This will help prevent us from inserting two chimes for a single instance of "activate".
         This plays a role similar to non-max suppression from computer vision.        
         """
+        print(f"\n=== {self.ChimeOnTriggerWord.__name__} ===")
         audio_clip = AudioSegment.from_wav(filename)
         chime = AudioSegment.from_wav(self._chime_file)
         Ty = predictions.shape[1]
+        for i in self._detection_steps(predictions[0, :, 0], threshold):
+            # Superpose audio and background using pydub
+            audio_clip = audio_clip.overlay(chime, position = ((i / Ty) * audio_clip.duration_seconds) * 1000)
+        if output:
+            audio_clip.export(output, format='wav')
+
+    def _detection_steps(self, predictions, threshold):
+        """
+        The output steps where ChimeOnTriggerWord() chimes, for one clip's predictions of shape (Ty,): once the prediction has been at or above
+        the threshold for more than 20 consecutive steps, then at most once per block of 75 steps. Second part of EvaluateModel() scoring the whole trigger words counts the same detections.
+        """
+        Ty = predictions.shape[0]
+        steps = []
         # Step 1: Initialize the number of consecutive output steps to 0
         consecutive_timesteps = 0
         i = 0
@@ -321,24 +391,24 @@ class TrigerWordDetection():
             consecutive_timesteps += 1
             # Step 4: If prediction is higher than the threshold for 20 consecutive output steps have passed
             if consecutive_timesteps > 20:
-                # Step 5: Superpose audio and background using pydub
-                audio_clip = audio_clip.overlay(chime, position = ((i / Ty) * audio_clip.duration_seconds) * 1000)
+                # Step 5: Detected here
+                steps.append(i)
                 # Step 6: Reset consecutive output steps to 0
                 consecutive_timesteps = 0
                 i = 75 * (i // 75 + 1)
                 continue
             # if amplitude is smaller than the threshold reset the consecutive_timesteps counter
-            if predictions[0, i, 0] < threshold:
+            if predictions[i] < threshold:
                 consecutive_timesteps = 0
             i += 1
-        if output:
-            audio_clip.export(output, format='wav')
+        return steps
 
     # Preprocess the audio to the correct format
     def preprocess_audio(self, filename):
         """
         If your audio recording is not 10 seconds, this function will either trim or pad it as needed to make it 10 seconds.
         """
+        print(f"\n=== {self.preprocess_audio.__name__} ===")
         # Trim or pad audio segment to 10000ms
         padding = AudioSegment.silent(duration=10000)
         segment = AudioSegment.from_wav(filename)[:10000]
@@ -358,17 +428,22 @@ class TrigerWordDetection():
         rate, data = wavfile.read(wav_file)
         return rate, data
     
-    # Calculate and plot spectrogram for a wav audio file
-    def _graph_spectrogram(self, wav_file):
+    # Calculate a spectrogram for a wav audio file, and plot it on ax if one is given
+    def _graph_spectrogram(self, wav_file, ax = None):
+        # print(f"\n=== {self._graph_spectrogram.__name__} ===")
         rate, data = self._get_wav_info(wav_file)
         nfft = 200 # Length of each window segment
         fs = 8000 # Sampling frequencies
         noverlap = 120 # Overlap between windows
-        nchannels = data.ndim
-        if nchannels == 1:
-            pxx, freqs, bins, im = plt.specgram(data, NFFT=nfft, Fs=fs, noverlap = noverlap)
-        elif nchannels == 2:
-            pxx, freqs, bins, im = plt.specgram(data[:,0], NFFT=nfft, Fs=fs, noverlap = noverlap)
+        if data.ndim == 2:
+            data = data[:,0]
+        # mlab.specgram computes the same pxx as plt.specgram without drawing it. plt.specgram drew onto the current figure on every call,
+        # including the one per training example in create_training_example(), and those drawings piled up under later plots.
+        pxx, freqs, bins = mlab.specgram(data, NFFT=nfft, Fs=fs, noverlap = noverlap)
+        if ax is not None:
+            # Drawn at the file's real sample rate, so the axes read in seconds and Hz. pxx above keeps fs = 8000, the setting the model was
+            # trained with: at 44.1 kHz, fs = 8000 would label a 10 s clip as 55 s long and cap the frequency axis at 4 kHz instead of 22 kHz.
+            ax.specgram(data, NFFT=nfft, Fs=rate, noverlap = noverlap)
         return pxx
     
     def _insert_audio_clip(self, background, audio_clip, previous_segments):
@@ -434,7 +509,7 @@ def IsOverlapping_test():
     n_freq = 101 # Number of frequencies input to the model at each time step of the spectrogram
     Ty = 1375 # The number of time steps in the output of our model
     nsamples = 32
-    trigger = TrigerWordDetection("data/raw_data", None, Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5)
+    trigger = TrigerWordDetection("data/TriggerWordDetection/raw_data", None, "data/TriggerWordDetection/chime.wav", Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5, 0.5)
     assert trigger.IsOverlapping((670, 1430), []) == False, "Overlap with an empty list must be False"
     assert trigger.IsOverlapping((500, 1000), [(100, 499), (1001, 1100)]) == False, "Almost overlap, but still False"
     assert trigger.IsOverlapping((750, 900), [(100, 750), (1001, 1100)]) == True, "Must overlap with the end of first segment"
@@ -451,7 +526,7 @@ def insert_audio_clip_test():
     n_freq = 101 # Number of frequencies input to the model at each time step of the spectrogram
     Ty = 1375 # The number of time steps in the output of our model
     nsamples = 32
-    trigger = TrigerWordDetection("data/raw_data", None, Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5)
+    trigger = TrigerWordDetection("data/TriggerWordDetection/raw_data", None, "data/TriggerWordDetection/chime.wav", Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5, 0.5)
 
     audio_clip, segment_time = trigger.InsertAudioClip(0, 0, [(0, 4400)])
     duration = segment_time[1] - segment_time[0]
@@ -471,7 +546,7 @@ def insert_ones_test():
     n_freq = 101 # Number of frequencies input to the model at each time step of the spectrogram
     Ty = 1375 # The number of time steps in the output of our model
     nsamples = 32
-    trigger = TrigerWordDetection("data/raw_data", None, Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5)
+    trigger = TrigerWordDetection("data/TriggerWordDetection/raw_data", None, "data/TriggerWordDetection/chime.wav", Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5, 0.5)
 
     segment_end_y = random.randrange(0, Ty - 50) 
     segment_end_ms = int(segment_end_y * 10000.4) / Ty;    
@@ -500,7 +575,6 @@ def insert_ones_test():
     assert numpy.sum(arr1) == 1, f"Expected sum of 1, but got {numpy.sum(arr1)}"
     arr1 = trigger.insert_ones(numpy.zeros((1, Ty)), 9980)
     assert numpy.sum(arr1) == 2, f"Expected sum of 2, but got {numpy.sum(arr1)}"
-
     print(f"{bcolors.OKGREEN}All tests passed!{bcolors.DEFAULT}")
 
 def create_training_example_test():
@@ -509,10 +583,8 @@ def create_training_example_test():
     n_freq = 101 # Number of frequencies input to the model at each time step of the spectrogram
     Ty = 1375 # The number of time steps in the output of our model
     nsamples = 32
-    trigger = TrigerWordDetection("data/raw_data", None, Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5)
-
+    trigger = TrigerWordDetection("data/TriggerWordDetection/raw_data", None, "data/TriggerWordDetection/chime.wav", Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5, 0.5)
     x, y = trigger.create_training_example(0)
-    
     assert type(x) == numpy.ndarray, "Wrong type for x"
     assert type(y) == numpy.ndarray, "Wrong type for y"
     assert tuple(x.shape) == (101, 5511), "Wrong shape for x"
@@ -521,9 +593,12 @@ def create_training_example_test():
     assert numpy.all(y >= 0), "All y values must be higher or equal than 0"
     assert numpy.all(y <= 1), "All y values must be smaller or equal than 1"
     #assert numpy.sum(y) >= 50, "It must contain at least one activate"
-    assert numpy.sum(y) % 50 == 0, "Sum of activate marks must be a multiple of 50"
+    # Each inserted activate marks the 50 steps after its end, fewer when it ends in the last 50 steps of y (see insert_ones_test),
+    # so the total is a multiple of 50 only when no activate lands near the end. Check each run of ones instead.
+    ones = numpy.flatnonzero(y[0])
+    runs = numpy.split(ones, numpy.flatnonzero(numpy.diff(ones) != 1) + 1) if ones.size else []
+    assert all(len(r) % 50 == 0 or r[-1] == y.shape[1] - 1 for r in runs), "Each activate must mark 50 steps, fewer only at the end of y"
     #assert numpy.isclose(numpy.linalg.norm(x), 39745552.52075), f"Spectrogram is wrong. Check the parameters passed to the insert_audio_clip function. Got {numpy.linalg.norm(x)}"
-
     print(f"{bcolors.OKGREEN}All tests passed!{bcolors.DEFAULT}")
 
 def model_tests():
@@ -531,17 +606,27 @@ def model_tests():
     Tx = 5511 # The number of time steps input to the model from the spectrogram
     n_freq = 101 # Number of frequencies input to the model at each time step of the spectrogram
     Ty = 1375 # The number of time steps in the output of our model
-    nsamples = 32
-    trigger = TrigerWordDetection("data/raw_data", "data/XY_dev", Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5) # X_dev.npy: 106.17 MB, X.npy is 135.89 MB
-    trigger.BuildModel()
-    trigger.LoadModel()
-    trigger.TrainEvaluateModel()
-    filename = "data/raw_data/dev/1.wav"
-    prediction = trigger.detect_triggerword(filename)
-    trigger.chime_on_activate(filename, prediction, 0.5, "output/1_output.wav")
-    filename = "data/raw_data/dev/2.wav"
-    prediction = trigger.detect_triggerword(filename)
-    trigger.chime_on_activate(filename, prediction, 0.5, "output/2_output.wav")
+    # No fine-tuning: on 32 generated examples it made the dev results worse at every learning rate tried (1e-6 to 1e-3, up to 50 epochs),
+    # so no training examples are generated and the pretrained model is scored as loaded.
+    nsamples = 0
+    trigger = TrigerWordDetection("data/TriggerWordDetection/raw_data", "data/TriggerWordDetection/XY_dev", "data/TriggerWordDetection/chime.wav", Tx, Ty, n_freq, nsamples, 1e-6, 0.9, 0.999, 16, 5, 0.5) # X_dev.npy: 106.17 MB, X.npy is 135.89 MB
+    trigger.BuildModel()   # builds the model with BuildModel() and loads the pretrained weights
+    trigger.EvaluateModel()
+    # Clip	    Speech bursts	                    Real trigger words ("activate")	Found	Missed	Chimes
+    # dev/1.wav	4 (about 2.0, 3.7, 5.2 and 7.3 s)	1, ending at 2.57 s	            1	    0	    1, at 2.85 s
+    # dev/2.wav	4 (about 1.7, 3.0, 4.4 and 5.9 s)	2, ending at 2.39 s and 5.10 s	2	    0	    2, at 2.65 s and 5.24 s
+
+    # dev/1.wav: The other three bursts are different words, put in on purpose as distractors. The training data mixes in "negative" words for the same reason. The model gives them almost nothing: a small 0.09 bump near 6 s and essentially flat elsewhere. That flat line is the correct answer for words that aren't "activate".
+    # What makes dev/2 look different:
+    # It has two trigger words, not one. That's why there are two big peaks (0.62 and 0.69), each sitting just after its word ends.
+    # Two of its distractor words sound more like "activate". The model responds to them partway: 0.31 at 3.6 s, and 0.54 at 6.6 s. So dev/2 shows four peaks while dev/1 shows one, even though both clips have four spoken words.
+    # The 0.54 peak is a near false alarm. It crosses 0.5, but stays above it for fewer than the 21 steps ChimeOnTriggerWord() requires. So it doesn't chime, and it doesn't count as a false alarm. With a threshold slightly lower than 0.5, it would chime.    
+    filename = "data/TriggerWordDetection/raw_data/dev/1.wav"
+    prediction = trigger.DetectTriggerWord(filename)
+    trigger.ChimeOnTriggerWord(filename, prediction, 0.5, "output/1_chime.wav")
+    filename = "data/TriggerWordDetection/raw_data/dev/2.wav"
+    prediction = trigger.DetectTriggerWord(filename)
+    trigger.ChimeOnTriggerWord(filename, prediction, 0.5, "output/2_chime.wav")
 
 if __name__ == "__main__":
     IsOverlapping_test()

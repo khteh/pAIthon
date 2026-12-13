@@ -203,6 +203,17 @@ What it shows:
 - Log Perplexity and Loss:
   ![GRU Character Generation Log Perplexity](images/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
 
+## GRU Trigger Word Detection
+
+- Architecture:
+  ![GRU Trigger Word Detection Architecure](images/TriggerWordDetection.png?raw=true "GRU Trigger Word Detection Architecure")
+- Spectograms and prediction of single "activate" word:
+  ![GRU Trigger Word Detection single trigger](images/Trigger_Word_Detection_dev_1.png?raw=true "GRU Trigger Word Detection single trigger")
+  - `output/1_chime.wav`: `.wav` file with a chime inserted after the single "activate" word detected.
+- Spectograms and prediction of 2 "activate" words:
+  ![GRU Trigger Word Detection double triggers](images/Trigger_Word_Detection_dev_2.png?raw=true "GRU Trigger Word Detection double triggers")
+  - `output/2_chime.wav`: `.wav` file with a chimes inserted after the 2 "activate" words detected.
+
 ## LSTM Music Generation
 
 - Model:
