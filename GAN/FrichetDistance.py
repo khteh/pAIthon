@@ -1,4 +1,4 @@
-import numpy, tensorflow as tf, scipy
+import numpy, scipy
 from utils.TermColour import bcolors
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
