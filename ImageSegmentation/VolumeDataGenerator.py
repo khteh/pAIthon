@@ -1,5 +1,5 @@
 import numpy, h5py
-from tensorflow.keras.utils import Sequence
+from keras.utils import Sequence
 
 class VolumeDataGenerator(Sequence):
     def __init__(self,
