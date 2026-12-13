@@ -1,10 +1,12 @@
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import keras
 import numpy, warnings
 import matplotlib.pyplot as plt
-import tensorflow as tf
-from tensorflow.keras.layers import Input, Dense
-from tensorflow.keras import regularizers, Sequential
-from tensorflow.keras.activations import sigmoid
-from tensorflow.keras.regularizers import l2
+from keras.layers import Input, Dense
+from keras import regularizers, Sequential
+from keras.activations import sigmoid
+from keras.regularizers import l2
 from utils.GPU import InitializeGPU
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
@@ -35,10 +37,10 @@ def LinearRegressionModel():
     # L2 Regularization (Ridge): Penalizes the squared values of the weights. This shrinks the weights but generally doesn't force them to zero. This helps to prevent individual weights from becoming excessively large and dominating the model.
     #                           Generally preferred in deep learning for its ability to smoothly reduce weight magnitudes and improve model generalization without completely removing features.
     #                           Used when you have multicollinearity (correlated features) or want all features to contribute in a stable, balanced way to improve overall prediction accuracy.
-    linear_layer = tf.keras.layers.Dense(units=1, activation = 'linear', name="L1", kernel_regularizer=l2(0.01)) # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
-    w, b = linear_layer.get_weights()
-    # There are no weights as the weights are not yet instantiated. 
-    print(f"weights: {w}")
+    linear_layer = keras.layers.Dense(units=1, activation = 'linear', name="L1", kernel_regularizer=l2(0.01)) # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
+    # There are no weights as the weights are not yet instantiated: get_weights() returns [],
+    # so it can't be unpacked into w, b until the layer is built by the call below.
+    print(f"weights: {linear_layer.get_weights()}")
     # Let's try the model on one example in X_train. This will trigger the instantiation of the weights.
     # Note, the input to the layer must be 2-D, so we'll reshape it.
     a1 = linear_layer(X_train[0].reshape(1,1))
@@ -59,10 +61,12 @@ def LinearRegressionModel():
     print(f"Neuron output: {a1}")
     alin = (set_w @ X_train[0].reshape(1,1)) + set_b
     print(f"Linear Regression output: {alin}")
-    assert (a1.numpy() == alin).all()
+    # keras.ops.convert_to_numpy works on every backend (JAX arrays have no .numpy()).
+    # allclose: JAX and TF may round the last float32 bit differently.
+    assert numpy.allclose(keras.ops.convert_to_numpy(a1), alin)
     prediction_tf = linear_layer(X_train)
     prediction_np = ( X_train @ set_w) + set_b
-    assert (prediction_tf.numpy() == prediction_np).all()
+    assert numpy.allclose(keras.ops.convert_to_numpy(prediction_tf), prediction_np)
 
 def LogisticNeuron():
     """
@@ -99,7 +103,7 @@ def LogisticNeuron():
     model = Sequential(
         [
             Input(shape=(1,)),
-            tf.keras.layers.Dense(1, activation = 'sigmoid', name='L1', kernel_regularizer=l2(0.01)) # Decrease to fix high bias; Increase to fix high variance.
+            keras.layers.Dense(1, activation = 'sigmoid', name='L1', kernel_regularizer=l2(0.01)) # Decrease to fix high bias; Increase to fix high variance.
         ]
     )
     # model.summary() shows the layers and number of parameters in the model. There is only one layer in this model and that layer has only one unit. The unit has two parameters, w and b
@@ -119,7 +123,7 @@ def LogisticNeuron():
     #print(f"Linear Regression output: {alog}")
 
 def TensorFlowDataNormalization(X):
-    norm_l = tf.keras.layers.Normalization(axis=-1)
+    norm_l = keras.layers.Normalization(axis=-1)
     norm_l.adapt(X)  # learns mean, variance
     return norm_l(X)
 

@@ -1,7 +1,15 @@
-import sys, tensorflow as tf, importlib.metadata as md
+import sys, importlib.metadata as md
 
 print(f"Python: {sys.version}")
-print(f"TensorFlow: {tf.__version__} {tf.version.VERSION}")
+import keras
+print(f"Keras: {keras.__version__} (backend: {keras.config.backend()})")
+
+for pkg, mod in (("TensorFlow", "tensorflow"), ("JAX", "jax")):
+    try:
+        m = __import__(mod)
+        print(f"{pkg}: {m.__version__}")
+    except ImportError:
+        print(f"{pkg}: not installed")
 
 try:
     print(f"tf-keras: {md.version("tf-keras")}")
