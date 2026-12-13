@@ -1,22 +1,22 @@
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 import argparse, numpy, logging, warnings, pickle
-import tensorflow as tf
 import matplotlib.pyplot as plt
 from pathlib import Path
-from tensorflow.keras.models import Sequential, load_model
-from tensorflow.keras.layers import Dense, Input
-from tensorflow.keras.losses import MeanSquaredError, BinaryCrossentropy
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.utils import plot_model
+from keras.models import Sequential, load_model
+from keras.layers import Dense, Input
+from keras.losses import MeanSquaredError, BinaryCrossentropy
+from keras.optimizers import Adam
+from keras.regularizers import l2
+from keras.utils import plot_model
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TermColour import bcolors
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
-logging.getLogger("tensorflow").setLevel(logging.ERROR)
+logging.getLogger("tensorflow").setLevel(logging.ERROR)  # Keras still loads TF for model saving/loading and tf.data
 warnings.simplefilter(action='ignore', category=FutureWarning)
-tf.autograph.set_verbosity(0)
 
 class HandWrittenDigitsNN():
     _X = None
