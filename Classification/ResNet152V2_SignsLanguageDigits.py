@@ -1,19 +1,21 @@
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 import argparse, h5py, numpy, tensorflow as tf, matplotlib.pyplot as plt
 from types import SimpleNamespace
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.applications import ResNet152V2
-from tensorflow.keras.applications.resnet_v2 import preprocess_input
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.layers import Input, Add, Dense, Dropout, Activation, GlobalAveragePooling2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
-from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom, Resizing
-from tensorflow.keras.models import Model, load_model
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.initializers import random_uniform, glorot_uniform, constant, identity
+from keras.utils import plot_model
+from keras.applications import ResNet152V2
+from keras.applications.resnet_v2 import preprocess_input
+from keras.optimizers import Adam
+from keras.layers import Input, Add, Dense, Dropout, Activation, GlobalAveragePooling2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
+from keras.layers import Resizing
+from keras.models import Model, load_model
+from keras.losses import CategoricalCrossentropy
+from keras.regularizers import l2
+from keras.initializers import random_uniform, glorot_uniform, constant, identity
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback, CreateTensorBoardCallback
-from tensorflow.keras.callbacks import TerminateOnNaN
+from keras.callbacks import TerminateOnNaN
 from .SignsLanguageDigits import SignsLanguageDigits
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -34,6 +36,7 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
         self._image_size = image_size
         self._head_epochs = head_epochs
         self._num_layers_to_tune = num_layers_to_tune
+        
     def BuildModel(self):
         """
         The details of this ResNet-50 model are:
@@ -89,10 +92,8 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
             # 1. Data augmentation, the same settings as the small CNN (SignsLanguageDigits) and ResNet-50 (Resnet50_SignsLanguageDigits).
             #    On ResNet-50 it raised grayscale test accuracy from 0.8898 to 0.9857. Even phase 1 overfitted without it: each image reaches the output
             #    layer as 2,048 numbers, more than the ~1,600 training images, so a single Dense layer could fit the training set almost perfectly.
-            #    Active only during fit(); they do nothing during evaluate() and predict(). Applied at 64x64, before resizing: cheaper.
-            x = RandomRotation(0.08)(inputs) # up to +/- 0.08 * 360 = ~29 degrees
-            x = RandomTranslation(0.1, 0.1)(x) # up to 10% of height / width
-            x = RandomZoom(0.1)(x)
+            #    Done by SignsLanguageDigits._PrepareData, which this class inherits: in the tf.data pipeline at 64x64, before resizing, not by layers here.
+            x = inputs
             # 2. Upscale the 64x64 images to image_size (constructor argument, 224) before the pretrained network. ResNet152V2 shrinks its input 32x,
             #    so 64x64 ended as a 2x2 grid of features; at 128x128 it's 4x4, at 224x224 7x7. The ImageNet features were learned on 224x224 photos,
             #    where hands and fingers span many more pixels. Upscaling adds no new detail, but it lets the pretrained filters see shapes at the scale
@@ -138,7 +139,7 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
 
         Phase 1 (up to head_epochs = 10 epochs): the whole pretrained ResNet152V2 is frozen and only the new layers on top train, at learning_rate (0.001).
                 These layers start from random weights and have a long way to go, so they need big steps.
-                Originally, the top 30 pretrained layers were trainable from the first step. The random output layer then sent large, meaningless
+                Originally, the top num_layers_to_tune pretrained layers were trainable from the first step. The random output layer then sent large, meaningless
                 updates back into them and damaged the ImageNet features before it had learned anything.
         Phase 2 (the remaining epochs): the top num_layers_to_tune = 20 layers of the base model are unfrozen, except BatchNormalization, and training
                 continues at learning_rate / 10 (0.0001). The top layers of ResNet152V2 learned their features from ~1.2 million ImageNet images:

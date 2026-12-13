@@ -9,7 +9,6 @@ from keras.losses import CategoricalCrossentropy
 from keras.regularizers import l2
 from keras.initializers import random_uniform, glorot_uniform, constant, identity
 from utils.GPU import InitializeGPU
-from utils.DataAugmentation import AugmentData
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateCircuitBreakerCallback
 from .SignsLanguageDigits import SignsLanguageDigits
@@ -70,7 +69,12 @@ class ResNet50_SignsLanguageDigits(SignsLanguageDigits):
             # Without adapt(), Normalization keeps mean 0 and variance 1, i.e. does nothing. adapt() computes the training set's per-channel mean and variance.
             normalization.adapt(self._X_train)
             X = normalization(X_input)
-            # Data augmentation is done in the tf.data pipeline (_PrepareData below), not by layers here.
+            # NOTE (Dec 2026): data augmentation, the same settings as the small CNN in SignsLanguageDigits, and done by its _PrepareData, which this
+            # class inherits: in the tf.data pipeline, not by layers here (see there for why).
+            # Without it, test accuracy was 0.9388 (RGB) and 0.8898 (grayscale), against the small CNN's 0.9755 / 0.9898.
+            # ResNet-50 has 23.6M parameters, ~320x the small CNN, and learns from only ~2,300 training images, so it can memorize them
+            # (overfit) instead of learning hand shapes. Grayscale suffers more: without colour, the images carry less information,
+            # so it's easier to memorize irrelevant details. Randomly rotated, shifted and zoomed images keep it from memorizing exact pixels.
             # Zero-Padding
             X = ZeroPadding2D((3, 3))(X)
             
@@ -160,19 +164,6 @@ class ResNet50_SignsLanguageDigits(SignsLanguageDigits):
             rankdir="TB",
             expand_nested=True,
             show_layer_activations=True)
-
-    def _PrepareData(self):
-        super()._PrepareData()
-        # NOTE (Dec 2026): data augmentation, the same settings as the small CNN in SignsLanguageDigits.
-        # Without it, test accuracy was 0.9388 (RGB) and 0.8898 (grayscale), against the small CNN's 0.9755 / 0.9898.
-        # ResNet-50 has 23.6M parameters, ~320x the small CNN, and learns from only ~2,300 training images, so it can memorize them
-        # (overfit) instead of learning hand shapes. Grayscale suffers more: without colour, the images carry less information,
-        # so it's easier to memorize irrelevant details. Each epoch, every training image is shown randomly rotated (up to +/- 0.08 * 360
-        # = ~29 degrees), shifted (up to 10% of height / width) and zoomed (up to 10%), so the network can't memorize exact pixels.
-        # Done here, in tf.data on the CPU while the GPU trains, rather than as RandomRotation / RandomTranslation / RandomZoom layers in the
-        # model: on the JAX backend those layers run in every training step and are much slower than TensorFlow's image transform op
-        # (measured on CPU: 85.5 ms against 10.4 ms per batch of 32). Only the training set is augmented; validation and test are not.
-        self._train_dataset = AugmentData(self._train_dataset, augment=True, flip=False, rotation=0.08, translation=0.1, zoom=0.1)
 
     def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         super().TrainModel(epochs, isGrayscale, retrain)

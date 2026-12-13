@@ -10,7 +10,7 @@ def ResizeRescale(ds, size: int):
     ])
     return ds.map(lambda x, y: (resize_rescale(x, training = True), y), num_parallel_calls = tf.data.AUTOTUNE)
 
-def data_augmenter(flip: bool = True, rotation: float = 0.2, translation: float = 0.2, zoom: float = 0.2):
+def data_augmenter(flip: bool = True, rotation: float = 0.2, translation: float = 0.2, zoom: float = 0.2, keep_aspect_ratio: bool = False):
     '''
     Create a Sequential model composed of 2 layers
     Arguments:
@@ -18,6 +18,8 @@ def data_augmenter(flip: bool = True, rotation: float = 0.2, translation: float 
         rotation -- maximum random rotation as a fraction of a full circle: 0.2 = up to ±72 degrees, 0.05 = up to ±18 degrees.
         translation -- maximum random shift, as a fraction of height and of width.
         zoom -- maximum random zoom in or out, as a fraction of the image size.
+        keep_aspect_ratio -- True: zoom height and width by the same random amount, so shapes keep their proportions.
+                             False: zoom each by its own random amount, which can also stretch or squash the image.
     Returns:
         tf.keras.Sequential
     datagen = ImageDataGenerator(
@@ -32,13 +34,13 @@ def data_augmenter(flip: bool = True, rotation: float = 0.2, translation: float 
     layers = [RandomFlip('horizontal')] if flip else []
     layers += [RandomRotation(rotation),
                RandomTranslation(translation, translation),
-               RandomZoom(zoom, zoom)]
+               RandomZoom(zoom, None if keep_aspect_ratio else zoom)] # width_factor=None: same zoom as the height
     return Sequential(layers, name = "data_augmentation")
 
-def AugmentData(ds, augment=False, flip: bool = True, rotation: float = 0.2, translation: float = 0.2, zoom: float = 0.2):
+def AugmentData(ds, augment=False, flip: bool = True, rotation: float = 0.2, translation: float = 0.2, zoom: float = 0.2, keep_aspect_ratio: bool = False):
     # Use data augmentation only on the training set.
     if augment:
-        augmenter = data_augmenter(flip, rotation, translation, zoom)
+        augmenter = data_augmenter(flip, rotation, translation, zoom, keep_aspect_ratio)
         # Apply the layers one at a time: each preprocessing layer works inside tf.data on any Keras backend, but calling the Sequential
         # model runs the backend's ops, and on JAX those fail on tf.data's TensorFlow tensors ("Cannot convert a symbolic tf.Tensor").
         # tf.data, the data is a TensorFlow symbolic tensor with no values yet, and JAX needs actual values.

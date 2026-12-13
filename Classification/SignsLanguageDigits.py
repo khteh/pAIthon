@@ -1,15 +1,16 @@
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 import argparse, numpy, h5py, tensorflow as tf, matplotlib.pyplot as plt
 from pathlib import Path
 from sklearn.model_selection import train_test_split
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.preprocessing import image
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.models import Sequential, load_model
-from tensorflow.keras.layers import Input, Conv2D, ReLU, MaxPool2D, Dropout, Flatten, Dense, BatchNormalization, Normalization, GlobalAveragePooling2D
-from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.callbacks import TerminateOnNaN
-from tensorflow.keras.regularizers import l2
+from keras.utils import plot_model
+from keras.preprocessing import image
+from keras.losses import CategoricalCrossentropy
+from keras.models import Sequential, load_model
+from keras.layers import Input, Conv2D, ReLU, MaxPool2D, Dropout, Flatten, Dense, BatchNormalization, Normalization, GlobalAveragePooling2D
+from keras.optimizers import Adam
+from keras.callbacks import TerminateOnNaN
+from keras.regularizers import l2
 from utils.DataAugmentation import AugmentData
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback
@@ -88,8 +89,8 @@ class SignsLanguageDigits():
         - Small 3x3 kernels stacked in pairs see the same area as larger kernels with fewer parameters, and gentle 2x2 pooling keeps spatial detail.
         - GlobalAveragePooling2D averages each of the 64 feature maps to a single number, instead of Flatten's 8x8x64 = 4096 inputs to the Dense layer: far fewer weights to overfit.
         - Only ONE Dropout, at the end, where there are enough parameters to overfit. Add regularization only when training accuracy is well above validation accuracy.
-        - Random rotation / translation / zoom: data augmentation, active only during fit(). It hardly changes the test score here, because the test images
-          come from the same two datasets, but it helps with your own photos (PredictSign), which are framed differently. These layers do nothing at predict() time.
+        - Random rotation / translation / zoom: data augmentation of the training set, in the tf.data pipeline (_PrepareData). It hardly changes the test
+          score here, because the test images come from the same two datasets, but it helps with your own photos (PredictSign), which are framed differently.
 
         Returns:
         model -- TF Keras model (object containing the information for the entire training process)
@@ -97,10 +98,7 @@ class SignsLanguageDigits():
         if not self._model:
             self._model = Sequential([
                     Input(shape=self._input_shape),
-                    Normalization(axis=-1), # Learns per-channel mean and variance from the training set: adapt() below
-                    RandomRotation(0.08), # up to +/- 0.08 * 360 = ~29 degrees
-                    RandomTranslation(0.1, 0.1), # up to 10% of height / width
-                    RandomZoom(0.1)]
+                    Normalization(axis=-1)] # Learns per-channel mean and variance from the training set: adapt() below. Data augmentation: _PrepareData
                     + self._ConvBlock(16, "B1") # 64x64 -> 32x32
                     + self._ConvBlock(32, "B2") # 32x32 -> 16x16
                     + self._ConvBlock(64, "B3") # 16x16 -> 8x8
@@ -151,7 +149,9 @@ class SignsLanguageDigits():
 
     def PredictSign(self, path:str, truth:int, grayscale:float = True):
         print(f"\n=== {self.PredictSign.__name__} ===")
-        img = image.load_img(path, target_size=(64, 64))
+        # keep_aspect_ratio=True: centre-crop to a square before resizing, so a 4:3 or 3:4 photo isn't squashed 1.33x along one axis.
+        # The training images are square crops of hands, so keep the hand centred in your photo: the crop removes the edges of the longer side.
+        img = image.load_img(path, target_size=(64, 64), keep_aspect_ratio=True)
         x = image.img_to_array(img)
         x = numpy.expand_dims(x, axis=0)
         if grayscale and x.shape[-1] == 3:
@@ -240,7 +240,16 @@ class SignsLanguageDigits():
         print(f"X_train: {self._X_train.shape}, Y_train: {self._Y_train.shape}, X_cv: {self._X_cv.shape}, Y_cv: {self._Y_cv.shape}, X_test: {self._X_test.shape}, Y_test: {self._Y_test.shape}")
         # X_train: (2283, 64, 64, 3), Y_train: (2283, 10), X_cv: (489, 64, 64, 3), Y_cv: (489, 10), X_test: (490, 64, 64, 3), Y_test: (490, 10)
         # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
-        self._train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((self._X_train, self._Y_train)).cache().shuffle(self._Y_train.shape[0], reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE))
+        # Data augmentation, for this model and the two ResNet subclasses, which inherit _PrepareData: each epoch, every training image is shown
+        # randomly rotated (up to +/- 0.08 * 360 = ~29 degrees), shifted (up to 10% of height / width) and zoomed (up to 10%). No flips: a mirrored hand
+        # could be a different sign. Only the training set is augmented; validation and test are not.
+        # Done here, in tf.data on the CPU while the GPU trains, rather than as RandomRotation / RandomTranslation / RandomZoom layers in the models:
+        # on the JAX backend those layers run in every training step and are much slower than TensorFlow's image transform op
+        # (measured on CPU: 85.5 ms against 10.4 ms per batch of 32).
+        self._train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((self._X_train, self._Y_train)).cache().shuffle(self._Y_train.shape[0], reshuffle_each_iteration=True).batch(self._batch_size),
+                                          augment=True, flip=False, rotation=0.08, translation=0.1, zoom=0.1, keep_aspect_ratio=True) # AugmentData adds the prefetch after augmenting
+        # keep_aspect_ratio=True: zoom height and width together, as the original RandomZoom(0.1) layers did. The images are square crops of hands,
+        # and independent zooms would also stretch or squash the hands, which none of the training, validation or test images show.
         # the validation shuffle does nothing useful:
         #Condition	        This file	                                                                                        Effect of order
         #Loss	            CategoricalCrossentropy: each image is scored only against its own label	                        None
