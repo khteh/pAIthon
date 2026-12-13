@@ -1,20 +1,22 @@
-import argparse, tensorflow as tf
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.layers import Input, Add, Dense, Dropout, Activation, ZeroPadding2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
-from tensorflow.keras.layers import RandomRotation, RandomTranslation, RandomZoom
-from tensorflow.keras.models import Model, load_model
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.initializers import random_uniform, glorot_uniform, constant, identity
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import argparse, keras
+from keras.utils import plot_model
+from keras.optimizers import Adam
+from keras.layers import Input, Add, Dense, Dropout, Activation, ZeroPadding2D, Flatten, Conv2D, AveragePooling2D, MaxPooling2D, BatchNormalization, Normalization
+from keras.models import Model, load_model
+from keras.losses import CategoricalCrossentropy
+from keras.regularizers import l2
+from keras.initializers import random_uniform, glorot_uniform, constant, identity
 from utils.GPU import InitializeGPU
+from utils.DataAugmentation import AugmentData
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateCircuitBreakerCallback
 from .SignsLanguageDigits import SignsLanguageDigits
 
 class ResNet50_SignsLanguageDigits(SignsLanguageDigits):
-    # Set to False by the -n / --check-numerics option. Keras compiles training with XLA on GPU (jit_compile="auto"), and XLA fuses
-    # operations together, so the NaN/inf checks of tf.debugging.enable_check_numerics() could not point at the individual operation.
+    # Set to False by the -n / --check-numerics option. Keras compiles the training step with jax.jit (jit_compile="auto"), and XLA fuses
+    # operations together. Running op by op lets jax_debug_nans name the individual operation that produced the NaN/inf.
     _jit_compile = "auto"
     """
     https://github.com/fchollet/deep-learning-models/blob/master/resnet50.py
@@ -68,16 +70,7 @@ class ResNet50_SignsLanguageDigits(SignsLanguageDigits):
             # Without adapt(), Normalization keeps mean 0 and variance 1, i.e. does nothing. adapt() computes the training set's per-channel mean and variance.
             normalization.adapt(self._X_train)
             X = normalization(X_input)
-            # NOTE (Dec 2026): data augmentation, the same settings as the small CNN in SignsLanguageDigits.
-            # Without it, test accuracy was 0.9388 (RGB) and 0.8898 (grayscale), against the small CNN's 0.9755 / 0.9898.
-            # ResNet-50 has 23.6M parameters, ~320x the small CNN, and learns from only ~2,300 training images, so it can memorize them
-            # (overfit) instead of learning hand shapes. Grayscale suffers more: without colour, the images carry less information,
-            # so it's easier to memorize irrelevant details. Each epoch, these layers show every training image randomly rotated,
-            # shifted and zoomed, so the network can't memorize exact pixels.
-            # Active only during fit(); they do nothing during evaluate() and predict().
-            X = RandomRotation(0.08)(X) # up to +/- 0.08 * 360 = ~29 degrees
-            X = RandomTranslation(0.1, 0.1)(X) # up to 10% of height / width
-            X = RandomZoom(0.1)(X)
+            # Data augmentation is done in the tf.data pipeline (_PrepareData below), not by layers here.
             # Zero-Padding
             X = ZeroPadding2D((3, 3))(X)
             
@@ -167,6 +160,20 @@ class ResNet50_SignsLanguageDigits(SignsLanguageDigits):
             rankdir="TB",
             expand_nested=True,
             show_layer_activations=True)
+
+    def _PrepareData(self):
+        super()._PrepareData()
+        # NOTE (Dec 2026): data augmentation, the same settings as the small CNN in SignsLanguageDigits.
+        # Without it, test accuracy was 0.9388 (RGB) and 0.8898 (grayscale), against the small CNN's 0.9755 / 0.9898.
+        # ResNet-50 has 23.6M parameters, ~320x the small CNN, and learns from only ~2,300 training images, so it can memorize them
+        # (overfit) instead of learning hand shapes. Grayscale suffers more: without colour, the images carry less information,
+        # so it's easier to memorize irrelevant details. Each epoch, every training image is shown randomly rotated (up to +/- 0.08 * 360
+        # = ~29 degrees), shifted (up to 10% of height / width) and zoomed (up to 10%), so the network can't memorize exact pixels.
+        # Done here, in tf.data on the CPU while the GPU trains, rather than as RandomRotation / RandomTranslation / RandomZoom layers in the
+        # model: on the JAX backend those layers run in every training step and are much slower than TensorFlow's image transform op
+        # (measured on CPU: 85.5 ms against 10.4 ms per batch of 32). Only the training set is augmented; validation and test are not.
+        self._train_dataset = AugmentData(self._train_dataset, augment=True, flip=False, rotation=0.08, translation=0.1, zoom=0.1)
+
     def TrainModel(self, epochs:int, isGrayscale: bool, retrain: bool = False):
         super().TrainModel(epochs, isGrayscale, retrain)
 
@@ -279,9 +286,11 @@ if __name__ == "__main__":
     InitializeGPU()
     if args.check_numerics:
         # Hunting the source of a NaN loss: every operation's output is checked for NaN and inf, and training stops at the first one
-        # with an InvalidArgumentError whose "Detected at node ..." line names the layer and operation, e.g. .../Log/CheckNumericsV2.
-        # Much slower, so only turn this on to debug. XLA is turned off too (see _jit_compile), so the error names the actual operation.
-        tf.debugging.enable_check_numerics()
+        # with a FloatingPointError whose traceback names the operation that produced it, e.g. "invalid value (nan) encountered in log".
+        # Much slower, so only turn this on to debug. jit is turned off too (see _jit_compile), so the error points at the actual operation.
+        import jax
+        jax.config.update("jax_debug_nans", True)
+        jax.config.update("jax_debug_infs", True)
         print("Numeric checks enabled: training stops at the first NaN/inf")
     model = f"models/ResNet50_SignsLanguageDigits_{'grayscale' if args.grayscale else 'RGB'}.keras"
     signs = ResNet50_SignsLanguageDigits("ResNet50_SignsLanguageDigits", args.grayscale, model, (64, 64, 1 if args.grayscale else 3), 32, 0.0001)
