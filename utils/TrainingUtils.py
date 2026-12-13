@@ -13,6 +13,7 @@ def CreateCircuitBreakerCallback(monitor:str="accuracy", mode:str='max', patienc
     Without restore_best_weights, training stops patience epochs after the best epoch, and that later, worse model is the one that gets saved. Over a long run this matters.
     """
     return EarlyStopping(monitor=monitor, mode=mode, patience=patience, restore_best_weights=restore_best_weights)
+
 def CreateLearningRateScheduleCallback(monitor:str="val_loss", mode:str="min", factor:float=0.5, patience:int=5, min_lr:float=1e-6):
     """
     Lower the learning rate when training stalls: multiply it by factor whenever monitor hasn't improved for patience epochs, down to min_lr.
