@@ -186,6 +186,46 @@ What it shows:
 - 60 of the 92 test patients (65.2%) have heart disease, so a model that always answered "disease" would score 0.6522 accuracy.
 - With 92 test patients, one patient is ~1.1% accuracy; small differences between the models are within noise.
 
+## Collaborative Filtering
+
+- Dataset: MovieLens 100K
+- KNN grid search result:
+  ```
+  === KNNWithMeansParametersTuning ===
+  Score: 0.9426508809191946, params: {'sim_options': {'name': 'msd', 'min_support': 1, 'user_based': False}}
+    rmse    mae  rank   name  min_support  user_based
+  0.9427 0.7404     1    msd            1       False
+  0.9435 0.7403     2    msd            2       False
+  0.9441 0.7404     3    msd            3       False
+  0.9491 0.7454     4 cosine            2       False
+  0.9495 0.7455     5 cosine            3       False
+  0.9504 0.7475     6 cosine            1       False
+  0.9555 0.7522     7    msd            3        True
+  0.9566 0.7533     8    msd            2        True
+  0.9580 0.7546     9    msd            1        True
+  0.9584 0.7559    10 cosine            3        True
+  0.9598 0.7573    11 cosine            2        True
+  0.9622 0.7594    12 cosine            1        True
+  ```
+- SVD grid search result:
+  ```
+  === SVDParametersTuning ===
+  Score: 0.9221930089128155, params: {'n_epochs': 50, 'lr_all': 0.01, 'reg_all': 0.1, 'random_state': 0}
+    rmse    mae  rank  n_epochs  lr_all  reg_all
+  0.9222 0.7284     1        50  0.0100   0.1000
+  0.9230 0.7300     2        30  0.0100   0.1000
+  0.9241 0.7300     3        30  0.0200   0.1000
+  0.9253 0.7306     4        50  0.0200   0.1000
+  0.9253 0.7336     5        50  0.0200   0.1500
+  0.9256 0.7340     6        50  0.0100   0.1500
+  0.9267 0.7351     7        30  0.0200   0.1500
+  0.9321 0.7397     8        30  0.0100   0.1500
+  0.9365 0.7448     9        50  0.0200   0.2000
+  0.9384 0.7463    10        50  0.0100   0.2000
+  0.9394 0.7473    11        30  0.0200   0.2000
+  0.9441 0.7512    12        30  0.0100   0.2000
+  ```
+
 ## Machine Translation
 
 - Bidirection LSTM
