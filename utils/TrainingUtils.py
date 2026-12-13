@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from tensorflow.keras.callbacks import TensorBoard, EarlyStopping, ReduceLROnPlateau
+from keras.callbacks import TensorBoard, EarlyStopping, ReduceLROnPlateau
 
 def CreateTensorBoardCallback(name:str):
     # Create a log directory for storing TensorBoard logs
