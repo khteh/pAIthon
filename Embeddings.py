@@ -1,9 +1,8 @@
-import numpy, spacy
+import numpy
 from tqdm import tqdm
 from utils.CosineSimilarity import cosine_similarity
 from utils.TermColour import bcolors
 class Embeddings():
-    _nlp = None
     _path:str = None
     _words = None
     _word_to_vec_map = None
@@ -11,8 +10,6 @@ class Embeddings():
     _gender = None
     _bias_axis = None
     def __init__(self, path: str = None, word_to_vec_map = None):
-        # $ pp spacy download en_core_web_md
-        self._nlp = spacy.load("en_core_web_md")
         if word_to_vec_map:
             self._word_to_vec_map = word_to_vec_map
         elif path:

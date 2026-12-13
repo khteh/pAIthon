@@ -1,4 +1,6 @@
-import numpy, math, tensorflow as tf
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import numpy, math
 from math import floor
 from pathlib import Path
 from utils.GPU import InitializeGPU
