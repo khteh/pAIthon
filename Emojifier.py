@@ -1,4 +1,4 @@
-import numpy, spacy, csv, emoji
+import numpy, csv, emoji
 from tqdm import tqdm
 from Softmax import softmax
 from utils.ConfusionMatrix import ConfusionMatrix
@@ -11,7 +11,6 @@ class Emojifier():
     Note that the model doesn't get the following sentence correct: "today is not good"
     This algorithm ignores word ordering, so is not good at understanding phrases like "not good."
     """
-    _nlp = None
     _path:str = None
     _words = None
     _word_to_vec_map = None
@@ -22,8 +21,6 @@ class Emojifier():
                         "4": ":fork_and_knife:"}
 
     def __init__(self, path: str = None, word_to_vec_map = None):
-        # $ pp spacy download en_core_web_md
-        self._nlp = spacy.load("en_core_web_md")
         if word_to_vec_map:
             self._word_to_vec_map = word_to_vec_map
         elif path:
