@@ -1,12 +1,14 @@
-import argparse, numpy, spacy, tensorflow as tf, csv, emoji
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import argparse, numpy, csv, emoji
 from pathlib import Path
 from utils.TrainingMetricsPlot import PlotModelHistory
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.models import Model, load_model
-from tensorflow.keras.layers import Dense, Input, Dropout, LSTM, Embedding
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.regularizers import l2
+from keras.utils import plot_model
+from keras.models import Model, load_model
+from keras.layers import Dense, Input, Dropout, LSTM, Embedding
+from keras.losses import CategoricalCrossentropy
+from keras.optimizers import Adam
+from keras.regularizers import l2
 from utils.TermColour import bcolors
 from utils.GPU import InitializeGPU, SetMemoryLimit
 class LSTMEmojifier():
@@ -29,7 +31,6 @@ class LSTMEmojifier():
     In this example, any sentences longer than 20 words would have to be truncated.
     One way to choose the maximum sequence length is to just pick the length of the longest sentence in the training set.    
     """
-    _nlp = None
     _path:str = None
     _model_path:str = None
     _words = None
@@ -61,8 +62,6 @@ class LSTMEmojifier():
         self._max_len = max_len
         self._words_to_index = word_to_index
         self._learning_rate = learning_rate
-        # $ pp spacy download en_core_web_md
-        self._nlp = spacy.load("en_core_web_md")
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._saved_model = True
