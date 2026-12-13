@@ -17,7 +17,6 @@ dependencies = [
     "requests",
     "pillow",
     "keras-preprocessing",
-    "spacy",
     "python-magic",
     "tf-keras",
     "tabulate",
@@ -48,6 +47,7 @@ dependencies = [
     "tensorboard>=2.21.0",
     "mido>=1.3.3",
     "python-dotenv>=1.2.4",
+    "jax[cuda13]>=0.12.1",
 ]
 
 [dependency-groups]
