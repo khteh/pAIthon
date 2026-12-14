@@ -1,13 +1,12 @@
-import argparse, shap, sklearn, itertools, lifelines, pydotplus, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, pickle
-from pathlib import Path
-from sklearn.tree import export_graphviz
-from six import StringIO
+import argparse, shap, numpy, pandas as pd, matplotlib.pyplot as plt
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
-from sklearn.experimental import enable_iterative_imputer
-from sklearn.impute import IterativeImputer, SimpleImputer
-from xgboost import XGBClassifier, DMatrix
+from sklearn.experimental import enable_iterative_imputer # Don't remove this import. It is needed by the next line of import of "IterativeImputer"
+from sklearn.impute import IterativeImputer
+from sklearn.calibration import calibration_curve
+from sklearn.metrics import brier_score_loss
+from xgboost import XGBClassifier
 from utils.DecisionTreeViz import PlotDecisionTree
 from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
@@ -240,7 +239,21 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
         #PlotDecisionTree(self._xgb, self._features, ['neg', 'pos'], "Epidemiology Risk Model (XGBoost)") AttributeError: 'XGBClassifier' object has no attribute 'tree_'
         self._ExplainXGBoostPrediction([("Age", "Sex"), ("Poverty index", "Age")])
         self._EvaluateTest(self._xgb) # NOTE (Dec 2026): test-set C-Index, accuracy, ROC curve, confusion matrix and report, like TreeEnsembleHeartDisease
-  
+
+    def PlotCalibration(self):
+        print(f"\n=== {self.PlotCalibration.__name__} ===")
+        fig, ax = plt.subplots(figsize=(7, 7))
+        ax.plot([0, 1], [0, 1], "--", color="grey", label="Perfect calibration")
+        for model, name in [(self._dt, "Decision Tree"), (self._rf, "Random Forest"), (self._xgb, "XGBoost")]:
+            self._Calibration(model, name, ax)
+        ax.set_xlabel("Predicted risk of death within 10 years")
+        ax.set_ylabel("Observed share who died")
+        ax.set_title("Calibration on the test set")
+        ax.set_xlim(0, 0.65); ax.set_ylim(0, 0.65)
+        ax.legend()
+        fig.savefig(self._PlotPath("All", "calibration"), bbox_inches="tight")
+        print(f"Saved {self._PlotPath("All", "calibration")}")
+
     def _PrepareData(self):
         """
         NHANES | epidemiology dataset. This dataset contains various features of hospital patients as well as their outcomes, i.e. whether or not they died within 10 years (self._threshold).
@@ -533,7 +546,28 @@ class TreeEnsembleEpidemiologyRiskModel(DecisionTree):
             probabilities: the predicted probabilities of the classes
         """
         return CIndex(Y, probabilities[:,1])
-    
+
+    def _Calibration(self, model, name, ax):
+        """
+        No-skill Brier score:
+        It describes an imaginary "model" that ignores everything about a person (age, income, blood results) and gives every person the same prediction: the death rate itself, 13.6%.
+
+        It's the best you can do with no information at all, which makes it the baseline: a real model is only useful if it beats it. Its Brier score works out like this:
+
+        For the 285 people who died, the guess of 0.136 misses the actual outcome of 1 by 0.864. Squared, that's 0.746.
+        For the 1,815 who survived, it misses the actual outcome of 0 by 0.136. Squared, that's 0.0185.
+        The average over all 2,100 people is (285 × 0.746 + 1,815 × 0.0185) ÷ 2,100 ≈ 0.1173.
+
+        It's computed as y.mean() * (1 - y.mean()), the shortcut for the same calculation.
+
+        So "Better than no-skill" answers: how much smaller is each model's error than that know-nothing guess? The Random Forest's 0.0862 is 26.5% lower than 0.1173.        
+        """
+        p, y = model.predict_proba(self._X_test)[:, 1], self._Y_test
+        print(f"{name}: mean predicted {p.mean():.3f} vs observed {y.mean():.3f}, "
+            f"Brier {brier_score_loss(y, p):.4f} (no-skill {y.mean()*(1-y.mean()):.4f})")
+        observed, predicted = calibration_curve(y, p, n_bins=10, strategy="quantile")
+        ax.plot(predicted, observed, "o-", label=name)
+
     def _prob_drop(self, age):
         return 1 - (numpy.exp(0.25 * age - 5) / (1 + numpy.exp(0.25 * age - 5)))
 
@@ -549,3 +583,4 @@ if __name__ == "__main__":
     risk.BuildDecisionTreeModel("models/DecisionTreeEpidemiologyRiskModel.pkl", args.retrain)
     risk.BuildRandomForestModel("models/RandomForestEpidemiologyRiskModel.pkl", args.retrain)
     risk.BuildXGBoost("models/XGBoostEpidemiologyRiskModel.pkl", args.retrain)
+    risk.PlotCalibration()
