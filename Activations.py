@@ -1,4 +1,4 @@
-import numpy, tensorflow as tf
+import numpy
 
 def relu(Z):
     """
@@ -119,11 +119,13 @@ def softmax(z):
         print(e)
 
 if __name__ == "__main__":
-    assert tf.math.sigmoid(123.456) == sigmoid(123.456)
-    input = numpy.array([123.456, 789.012])
-    A, cache = sigmoid(input)
-    assert (tf.math.sigmoid(input).numpy() == sigmoid(input)).all()
-    assert (A == cache).all()
+    # Check sigmoid() against SciPy's independent implementation. allclose, not ==: two implementations can differ in the last digit.
+    # The inputs cover large negative and positive values (where the clipping and saturation matter), 0 and moderate values.
+    from scipy.special import expit
+    assert numpy.isclose(sigmoid(123.456), expit(123.456))
+    input = numpy.array([-789.012, -10.0, -1.0, 0.0, 1.0, 2.0, 10.0, 123.456, 789.012])
+    assert numpy.allclose(sigmoid(input), expit(input))
+    assert sigmoid(0.0) == 0.5
     x = numpy.array([1, 2, 3])
     # [0.19661193 0.10499359 0.04517666]
     expected_output = numpy.array([0.19661193,
