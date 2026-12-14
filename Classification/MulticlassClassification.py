@@ -1,15 +1,16 @@
-import logging, numpy, tensorflow as tf
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import keras, numpy
 from sklearn.datasets import make_blobs
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.losses import SparseCategoricalCrossentropy
-from tensorflow.keras.optimizers import Adam
+from keras.models import Sequential
+from keras.layers import Dense
+from keras.regularizers import l2
+from keras.losses import SparseCategoricalCrossentropy
+from keras.optimizers import Adam
 from utils.lab_utils_multiclass_TF import *
+from utils.GPU import InitializeGPU
 
 numpy.set_printoptions(precision=2)
-logging.getLogger("tensorflow").setLevel(logging.ERROR)
-tf.autograph.set_verbosity(0)
 """
 A network of this type will have multiple units in its final layer. Each output is associated with a category. 
 When an input example is applied to the network, the output with the highest value is the category predicted. 
@@ -19,6 +20,7 @@ class MulticlassClassification():
     _X_train = None
     _Y_train = None
     def __init__(self):
+        InitializeGPU()
         self._prepare_data()
 
     def _prepare_data(self):
@@ -40,7 +42,7 @@ class MulticlassClassification():
     def MulticlassClassification(self):
         """
         This network has four outputs, one for each class. Given an input example, the output with the highest value is the predicted class of the input.
-        Below is an example of how to construct this network in Tensorflow. Notice the output layer uses a linear rather than a softmax activation. 
+        Below is an example of how to construct this network in Keras. Notice the output layer uses a linear rather than a softmax activation. 
         While it is possible to include the softmax in the output layer, it is more numerically stable if linear outputs are passed to the loss function during training. 
         If the model is used to predict probabilities, the softmax can be applied at that point.
         L1 and L2 regularization are techniques used in machine learning to prevent overfitting by adding a penalty to the model's loss function based on the size of its weights.
@@ -52,7 +54,7 @@ class MulticlassClassification():
                                   Used when you have multicollinearity (correlated features) or want all features to contribute in a stable, balanced way to improve overall prediction accuracy.
         """
         classes = 4
-        tf.random.set_seed(1234)  # applied to achieve consistent results
+        keras.utils.set_random_seed(1234)  # applied to achieve consistent results. Seeds Python, NumPy and the backend.
         model = Sequential(
             [
                 Dense(2, activation = 'relu',   name = "L1", kernel_regularizer=l2(0.01)), # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
