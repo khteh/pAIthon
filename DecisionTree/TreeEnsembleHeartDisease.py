@@ -6,7 +6,6 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
 from utils.CorrelationMatrix import CorrelationMatrixHeatMap
-from utils.GPU import InitializeGPU
 from utils.ROCCurve import plot_roc_curve, PlotROCCurve
 from utils.ConfusionMatrix import ConfusionMatrix
 from utils.ModelEvaluationScores import KFoldCrossValidation
@@ -417,12 +416,7 @@ if __name__ == "__main__":
     """
     parser = argparse.ArgumentParser(description='Heart Disease Prediction Tree Ensemble')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
-    parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
-    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
-    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
-    InitializeGPU()
     
     heart = HeartDisease("HeartDisease", "data/heart.csv") # name: SHAP plots are saved as output/HeartDisease_<model>_<plot>.png. # https://www.kaggle.com/datasets/fedesoriano/heart-failure-prediction?resource=download
     heart.BuildDecisionTreeModel("models/DecisionTreeHeartDisease.pkl", args.retrain)
