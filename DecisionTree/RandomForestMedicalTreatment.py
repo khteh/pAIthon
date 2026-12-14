@@ -1,6 +1,5 @@
 import argparse, textwrap, shap, sklearn, itertools, lifelines, pydotplus, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, pickle, random
 from utils.CIndex import CIndex
-from utils.GPU import InitializeGPU
 from utils.Plots import PlotHistogram
 from utils.FigureUtils import SaveOrShow
 from pathlib import Path
@@ -497,12 +496,7 @@ if __name__ == "__main__":
     """
     parser = argparse.ArgumentParser(description='Medical Treatment T-Learner')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
-    parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
-    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
-    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
-    InitializeGPU()
     
     treatment = MedicalTreatmentTLearner("RandomForestMedicalTreatment", "models/MedicalTreatmentTLearner_treatment.pkl", "models/MedicalTreatmentTLearner_control.pkl", 10, 10) # name: plots are saved as output/RandomForestMedicalTreatment_TLearner_<plot>.png
     treatment.BuildRandomForestModel(args.retrain)

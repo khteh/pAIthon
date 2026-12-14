@@ -9,7 +9,6 @@ from sklearn.experimental import enable_iterative_imputer
 from sklearn.impute import IterativeImputer, SimpleImputer
 from xgboost import XGBClassifier, DMatrix
 from utils.DecisionTreeViz import PlotDecisionTree
-from utils.GPU import InitializeGPU
 from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
 from sklearn.metrics import accuracy_score, classification_report, roc_curve, roc_auc_score, recall_score
@@ -546,10 +545,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Random Forest Risk Model')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     args = parser.parse_args()
-    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
-    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
-    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
-    InitializeGPU()
     risk = TreeEnsembleEpidemiologyRiskModel("NHANESEpidemiologyDeathFactors", None, 10, 10) # name: SHAP plots are saved as output/NHANESEpidemiologyDeathFactors_<model>_<plot>.png
     risk.BuildDecisionTreeModel("models/DecisionTreeEpidemiologyRiskModel.pkl", args.retrain)
     risk.BuildRandomForestModel("models/RandomForestEpidemiologyRiskModel.pkl", args.retrain)

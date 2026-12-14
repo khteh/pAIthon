@@ -10,7 +10,6 @@ from sklearn.experimental import enable_iterative_imputer
 from sklearn.impute import IterativeImputer, SimpleImputer
 from xgboost import XGBClassifier
 from utils.DecisionTreeViz import PlotDecisionTree
-from utils.GPU import InitializeGPU
 from .DecisionTree import DecisionTree
 from utils.CIndex import CIndex
 from utils.Plots import PlotHistogram
@@ -518,12 +517,7 @@ if __name__ == "__main__":
     """
     parser = argparse.ArgumentParser(description='Random Forest Medical Treatment')
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
-    parser.add_argument('-g', '--grayscale', action='store_true', help='Use grayscale model')
     args = parser.parse_args()
-    # Must run BEFORE anything touches the GPU. Once TensorFlow has initialized the GPU, set_memory_growth() can no longer be changed ("Physical devices cannot be modified after being initialized").
-    # Without memory growth, TensorFlow tries to reserve most of the GPU memory up front, and fails with CUDA_ERROR_OUT_OF_MEMORY when another process
-    # (another training run, Jupyter, the desktop) is already using some of it. With it, TensorFlow allocates only what the model needs, as it needs it.
-    InitializeGPU()
     
     treatment = MedicalTreatmentTLearner("MedicalTreatmentTLearner", "models/MedicalTreatmentTLearner_treatment.pkl", "models/MedicalTreatmentTLearner_control.pkl", 10, 10) # name: plots are saved as output/MedicalTreatmentTLearner_TLearner_<plot>.png
     treatment.BuildRandomForestModel(args.retrain)
