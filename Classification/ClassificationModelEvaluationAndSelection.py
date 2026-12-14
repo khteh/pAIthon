@@ -1,22 +1,19 @@
-# for array computations and loading data
-import numpy, tensorflow as tf
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import keras, numpy
 # for building linear regression models and preparing data
 from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 from sklearn.model_selection import train_test_split
-from tensorflow.keras.layers import Dense, Input
-from tensorflow.keras import Sequential
-from tensorflow.keras.losses import MeanSquaredError, BinaryCrossentropy
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.optimizers import Adam
+from keras.layers import Dense, Input
+from keras import Sequential
+from keras.losses import MeanSquaredError, BinaryCrossentropy
+from keras.regularizers import l2
+from keras.optimizers import Adam
 from utils.GPU import InitializeGPU
 from utils.Plots import plot_bc_dataset
 from utils.ConfusionMatrix import ConfusionMatrix
 # reduce display precision on numpy arrays
 numpy.set_printoptions(precision=2)
-
-# suppress warnings
-tf.get_logger().setLevel('ERROR')
-tf.autograph.set_verbosity(0)
 
 class ClassificationModelEvaluationAndSelection():
     _X_train = None
@@ -93,7 +90,7 @@ class ClassificationModelEvaluationAndSelection():
         self._X_test_scaled = self._scaler.transform(self._X_test)        
 
     def BuildModels(self):
-        tf.random.set_seed(20)
+        keras.utils.set_random_seed(20) # Seeds Python, NumPy and the backend
         model_1 = Sequential(
             [
                 Dense(25, activation = 'relu', kernel_regularizer=l2(0.1)), # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
@@ -160,14 +157,14 @@ class ClassificationModelEvaluationAndSelection():
             
             # Record the fraction of misclassified examples for the training set
             yhat = model.predict(self._X_train_scaled)
-            yhat = tf.math.sigmoid(yhat)
+            yhat = keras.ops.convert_to_numpy(keras.ops.sigmoid(yhat))
             yhat = numpy.where(yhat >= threshold, 1, 0)
             train_error = numpy.mean(yhat != self._Y_train)
             nn_train_error.append(train_error)
 
             # Record the fraction of misclassified examples for the cross validation set
             yhat = model.predict(self._X_cv_scaled)
-            yhat = tf.math.sigmoid(yhat)
+            yhat = keras.ops.convert_to_numpy(keras.ops.sigmoid(yhat))
             yhat = numpy.where(yhat >= threshold, 1, 0)
             cv_error = numpy.mean(yhat != self._Y_cv)
             nn_cv_error.append(cv_error)
@@ -190,7 +187,7 @@ class ClassificationModelEvaluationAndSelection():
         print(f"\n=== {self.TestDataSetPerformance.__name__} ===")
         # Compute the test MSE
         yhat = self._model.predict(self._X_test_scaled)
-        yhat = tf.math.sigmoid(yhat)
+        yhat = keras.ops.convert_to_numpy(keras.ops.sigmoid(yhat))
         yhat = numpy.where(yhat >= threshold, 1, 0)
         nn_test_error = numpy.mean(yhat != self._Y_test)
         print(f"_Y_test: {self._Y_test.shape}, yhat: {yhat.shape}")
