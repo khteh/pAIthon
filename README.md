@@ -121,6 +121,21 @@ What it shows:
 - The decision tree catches the most deaths but pays heavily for it. It flags about 210 more survivors than the ensembles to catch 5–14 more deaths. That's its lower C-Index showing up in practice.
 - The random forest and XGBoost are close. The random forest catches 9 more deaths and XGBoost raises 27 fewer false alarms. Youden's J just landed them at slightly different points on similar ROC curves.
 
+### Calibration
+
+| Model         | Mean predicted | Observed | Brier score | Better than no-skill |
+| :------------ | -------------: | -------: | ----------: | -------------------: |
+| Decision Tree |          0.129 |    0.136 |      0.0940 |                19.9% |
+| Random Forest |          0.133 |    0.136 |      0.0862 |                26.5% |
+| XGBoost       |          0.129 |    0.136 |      0.0874 |                25.5% |
+
+- Mean predicted: the average predicted probability of death within 10 years across the test set.
+- Observed: the share of the test set who actually died within 10 years (285 of 2,100).
+- Brier score: the mean squared difference between predicted probability and actual outcome (0 or 1). Lower is better.
+- No-skill Brier score: 0.1173
+  - from a baseline that gives every person the same 13.6% risk (the test set's death rate) and uses no features, a.k.a, always predicting the observed death rate.
+- Better than no-skill: 1 − Brier / no-skill Brier.
+
 ## Heart Disease Prediction Models
 
 - Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
