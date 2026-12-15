@@ -1,16 +1,21 @@
-import argparse, os, numpy, pandas as pd, imageio.v3 as iio
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import keras
+import argparse, numpy, pandas as pd, imageio.v3 as iio
 import matplotlib.pyplot as plt
-import tensorflow as tf
+import tensorflow as tf # Only for the tf.data input pipeline
 from pathlib import Path
-from tensorflow.keras.models import load_model
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras import Model
-from tensorflow.keras.layers import concatenate, Input, Conv2D, MaxPooling2D, Dropout, Conv2DTranspose, BatchNormalization, Normalization
-from tensorflow.keras.losses import SparseCategoricalCrossentropy
-from tensorflow.keras.optimizers import Adam
+from keras.models import load_model
+from keras.utils import plot_model, array_to_img
+from keras import Model
+from keras.layers import concatenate, Input, Conv2D, MaxPooling2D, Dropout, Conv2DTranspose, BatchNormalization, Normalization
+from keras.losses import SparseCategoricalCrossentropy
+from keras.optimizers import Adam
+from keras.callbacks import TerminateOnNaN
+from keras.metrics import MeanIoU
 from utils.GPU import InitializeGPU, SetMemoryLimit
 from utils.TrainingMetricsPlot import PlotModelHistory
-from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
+from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback
 """
 data:
 19M	CameraMask
@@ -37,6 +42,7 @@ class ImageSegmentationUNet():
     _model: Model = None
     _normalization: Normalization = None
     _circuit_breaker = None
+    _learning_rate_schedule = None
     def __init__(self, path:str, input_shape, n_filters:int, n_classes: int, buffer_size:int, batch_size:int, learning_rate:float):
         self._path = path
         self._input_shape = input_shape
@@ -46,7 +52,7 @@ class ImageSegmentationUNet():
         self._batch_size = batch_size
         self._learning_rate = learning_rate
         self._normalization = Normalization(axis=-1)
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_accuracy", "max", 7)
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_mean_iou", "max", 10)
         self._PrepareData()
         if self._path and len(self._path) and Path(self._path).exists() and Path(self._path).is_file():
             print(f"Using saved model {self._path}...")
@@ -140,17 +146,16 @@ class ImageSegmentationUNet():
             n_filters -- Number of filters for the convolutional layers
             n_classes -- Number of output classes
         Returns: 
-            model -- tf.keras.Model
+            model -- keras.Model
         """
         print(f"\n=== {self.BuildTrainModel.__name__} ===")
         new_model = not self._model
         if not self._model:
             inputs = Input(self._input_shape)
-            #print(f"inputs: {tf.math.reduce_mean(inputs, axis=-1)}")
-            inputs = self._normalization(inputs)
+            normalized = self._normalization(inputs) # Keep inputs as the Input: Model(inputs=...) below must start from it
             # Contracting Path (encoding)
             # Add a Encoder with the inputs of the unet_ model and n_filters
-            cblock1 = self.Encoder(inputs, self._n_filters)
+            cblock1 = self.Encoder(normalized, self._n_filters)
             # Chain the first element, [0], of the output of each block to be the input of the next Encoder. 
             # Double the number of filters at each new step
             cblock2 = self.Encoder(cblock1[0], self._n_filters * 2)
@@ -179,28 +184,35 @@ class ImageSegmentationUNet():
             conv9 = BatchNormalization(axis=-1)(conv9)
             # Add a Conv2D layer with n_classes filter, kernel size of 1 and a 'same' padding
             conv10 = Conv2D(self._n_classes, 1, padding="same")(conv9)
-            conv10 = BatchNormalization(axis=-1)(conv10)
-            self._model = tf.keras.Model(inputs=inputs, outputs=conv10)
+            # A standard U-Net ends with the 1 × 1 convolution. It outputs the 23 class scores (logits) directly, and the loss (SparseCategoricalCrossentropy(from_logits=True)) is designed to take exactly those raw scores.
+            self._model = Model(inputs=inputs, outputs=conv10)
             # In semantic segmentation, you need as many masks as you have object classes. In the dataset you're using, each pixel in every mask has been assigned a single integer probability that it belongs to a certain class, from 0 to num_classes-1. The correct class is the layer with the higher probability.
             # This is different from categorical crossentropy, where the labels should be one-hot encoded (just 0s and 1s). Here, you'll use sparse categorical crossentropy as your loss function, to perform pixel-wise multiclass prediction. Sparse categorical crossentropy is more efficient than other loss functions when you're dealing with lots of classes.
             self._model.compile(optimizer=Adam(self._learning_rate, clipnorm=1.0),
                         loss=SparseCategoricalCrossentropy(from_logits=True),
-                        metrics=['accuracy'])
-            self._model.summary()
-            plot_model(
-                self._model,
-                dpi=1000,
-                to_file="output/ImageSegmentationUNetModel.png",
-                show_shapes=True,
-                show_dtype=True,
-                show_layer_names=True,
-                rankdir="LR", # rankdir argument passed to PyDot, a string specifying the format of the plot: "TB" creates a vertical plot; "LR" creates a horizontal plot.
-                expand_nested=True,
-                show_layer_activations=True)
+                        # accuracy: share of pixels classified correctly, dominated by large classes such as road and sky.
+                        # mean_iou: overlap of predicted and true pixels (intersection over union), computed per class and averaged, so small classes count as much as large ones.
+                        # sparse_y_true: the masks hold class ids. sparse_y_pred=False: the model outputs 23 scores per pixel, and MeanIoU takes the highest-scoring class.
+                        metrics=['accuracy', MeanIoU(num_classes=self._n_classes, sparse_y_true=True, sparse_y_pred=False, name="mean_iou")])
+        self._model.summary()
+        plot_model(
+            self._model,
+            dpi=1000,
+            to_file="output/ImageSegmentationUNetModel.png",
+            show_shapes=True,
+            show_dtype=True,
+            show_layer_names=True,
+            rankdir="LR", # rankdir argument passed to PyDot, a string specifying the format of the plot: "TB" creates a vertical plot; "LR" creates a horizontal plot.
+            expand_nested=True,
+            show_layer_activations=True)
         if new_model or retrain:
             tensorboard = CreateTensorBoardCallback("ImageSegmentationUNet") # Create a new folder with current timestamp
+            # A fixed cosine decay from the starting learning rate down to 1e-5 over epochs. "plateau" on val_loss cut the learning rate to its minimum
+            # around epoch 45 while mean IoU could still improve, and on val_mean_iou it kept the rate high until training collapsed (epoch 79).
+            # Created here, not in __init__, because it needs the number of epochs.
+            self._learning_rate_schedule = CreateLearningRateScheduleCallback(min_lr=1e-5, strategy="cosine", initial_lr=self._learning_rate, epochs=epochs)
             # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
-            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=False, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # Use kwargs. Otherwise, the epochs will be treated as the labels and will hit error since this is using tf.data.Dataset which includes BOTH X and Y.
+            history = self._model.fit(self._train_dataset, epochs=epochs, shuffle=False, validation_data = self._val_dataset, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker, self._learning_rate_schedule, TerminateOnNaN()]) # Use kwargs. Otherwise, the epochs will be treated as the labels and will hit error since this is using tf.data.Dataset which includes BOTH X and Y.
             PlotModelHistory("ImageSegmentation UNet", history)
             if self._path:
                 self._model.save(self._path)
@@ -208,35 +220,46 @@ class ImageSegmentationUNet():
 
     def _display(self, images):
         titles = ['Input Image', 'True Mask', 'Predicted Mask']
-        fig, axes = plt.subplots(len(images), len(titles), constrained_layout=True, figsize=(15, 20)) # figsize = (width, height)
-        # rect=[0, 0, 1, 0.98] tells tight_layout to arrange the subplots within the bottom 98% of the figure's height, leaving the top 2% some space for the suptitle, for instance.
-        fig.tight_layout(pad=0.1,rect=[0, 0, 1, 0.98]) #[left, bottom, right, top]
+        fig, axes = plt.subplots(len(images), len(titles), constrained_layout=True, figsize=(15, 20)) # figsize = (width, height). constrained_layout arranges the subplots, so no tight_layout() call: the two conflict
         for i in range(len(images)):
             for j in range(len(titles)):
                 axes[i][j].title.set_text(titles[j])
-                axes[i][j].imshow(tf.keras.preprocessing.image.array_to_img(images[i][j]))
+                if j == 0:
+                    axes[i][j].imshow(array_to_img(images[i][j]))
+                else:
+                    # Masks: a fixed colour scale over all class ids, so each class has the same colour in every row and in both masks.
+                    # array_to_img would stretch each mask to its own range, so colours could differ between rows.
+                    #
+                    # 1. images[i][j] is one mask: the true mask (j == 1) or the predicted mask (j == 2) for row i. Its shape is (96, 128, 1), height × width × one channel holding the class ID.
+                    # 2. numpy.asarray(...) turns it into a NumPy array. The true mask comes from the tf.data pipeline as a TensorFlow tensor; the predicted mask from _create_mask() is already a NumPy array. asarray handles both, and doesn't copy data that's already NumPy.
+                    # 3. numpy.squeeze(..., axis=-1) removes the last axis, which has size 1: (96, 128, 1) → (96, 128).
+                    # The last step(3) is needed for the colour scale. imshow treats a 2D array (height, width) as one value per pixel and maps it through cmap, vmin and vmax. 
+                    # A 3D array is read as an image with colour channels, and Matplotlib won't apply a colour map to it. axis=-1 makes it remove only that one axis. It would raise an error instead of silently squeezing something else if the shape were unexpected.
+                    axes[i][j].imshow(numpy.squeeze(numpy.asarray(images[i][j]), axis=-1), cmap="viridis", vmin=0, vmax=self._n_classes - 1, interpolation="nearest")
                 axes[i][j].axis('off')
         plt.savefig(f"output/ImageSegmentationUNet.png")
         #plt.show()
         plt.close()
 
     def _create_mask(self, pred_mask):
-        pred_mask = tf.argmax(pred_mask, axis=-1)
-        pred_mask = pred_mask[..., tf.newaxis]
+        pred_mask = numpy.argmax(pred_mask, axis=-1)
+        pred_mask = pred_mask[..., numpy.newaxis]
         return pred_mask[0]            
 
     def show_predictions(self, image, mask, num=1):
         """
-        Displays the first image of each of the num batches.
+        Displays the first image of each of the num batches of the validation set: images the model didn't train on.
         """
         print(f"\n=== {self.show_predictions.__name__} ===")
         images = []
-        if image and mask:
-            images.append([image, mask, self._create_mask(self._model.predict(image[tf.newaxis, ...]))])
+        if image is not None and mask is not None:
+            images.append([image, mask, self._create_mask(self._model.predict(numpy.expand_dims(image, axis=0)))])
         else:
-            for image, mask in self._train_dataset.take(num):
+            for image, mask in self._val_dataset.take(num):
                 pred_mask = self._model.predict(image)
-                print(f"image: {image.shape}, mask: {mask.shape}, pred_mask: {type(pred_mask)} {pred_mask.shape} {numpy.mean(pred_mask)}")
+                # pred_mask holds 23 logits per pixel. The predicted class is the highest-scoring one, so compare that with the true class in mask
+                pixel_accuracy = numpy.mean(numpy.argmax(pred_mask, axis=-1) == numpy.squeeze(numpy.asarray(mask), axis=-1))
+                print(f"{image.shape[0]} images of {image.shape[1]}x{image.shape[2]} pixels: pixel accuracy {pixel_accuracy:.3f} (share of pixels whose predicted class matches the true mask)")
                 images.append([image[0], mask[0], self._create_mask(pred_mask)])
         self._display(images)
 
@@ -260,9 +283,15 @@ class ImageSegmentationUNet():
         processed_validation_image_ds = validation_image_ds.map(self._preprocess)
         
         print(f"processed_training_image_ds: {processed_training_image_ds.element_spec}, processed_validation_image_ds: {processed_validation_image_ds.element_spec}")
-        self._train_dataset = processed_training_image_ds.cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        cached_training_ds = processed_training_image_ds.cache()
+        # Adapt on the training images without augmentation: the normalisation should describe the real images, not the random variations of them.
+        # Reading all of cached_training_ds here also fills the cache. Otherwise fit() is the first to read it, and it reads only one batch first
+        # to check the shapes: TensorFlow then discards the partial cache and warns "The calling iterator did not fully read the dataset being cached".
+        self._normalization.adapt(cached_training_ds.batch(self._batch_size).map(lambda x, y: x)) # https://sebastianraschka.com/faq/docs/scale-training-test.html
+        # Augment after cache(): each epoch draws new random flips and zooms from the cached images. Training data only: validation measures the model on the images as they are.
+        #self._train_dataset = cached_training_ds.shuffle(self._buffer_size, reshuffle_each_iteration=True).map(self._augment, num_parallel_calls=tf.data.AUTOTUNE).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._train_dataset = cached_training_ds.shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
         self._val_dataset = processed_validation_image_ds.cache().batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE) # No shuffle: the loss and accuracy are per pixel, so the order doesn't affect them
-        self._normalization.adapt(self._train_dataset.map(lambda x, y: x)) # https://sebastianraschka.com/faq/docs/scale-training-test.html
 
         print(f"Training dataset: {self._train_dataset.element_spec}, validation dataset: {self._val_dataset.element_spec}")
         #mask = np.array([max(mask[i, j]) for i in range(mask.shape[0]) for j in range(mask.shape[1])]).reshape(img.shape[0], img.shape[1])
@@ -293,6 +322,23 @@ class ImageSegmentationUNet():
         mask = tf.math.reduce_max(mask, axis=-1, keepdims=True)
         return img, mask
 
+    def _augment(self, image, mask):
+        """
+        Random variations of a training image, applied to the image and its mask together so that every pixel keeps its label:
+        - a horizontal flip, half the time: street scenes look as natural mirrored
+        - a zoom of up to 15%: enlarge, then cut a random 96 x 128 window out of the result, which also shifts the scene a little
+        The image and mask are stacked into one tensor first, so that both get exactly the same flip and crop.
+        Nearest-neighbour resizing keeps the mask's class ids exact (no blending of two ids into a third), as in _preprocess().
+        """
+        height, width = self._input_shape[0], self._input_shape[1]
+        combined = tf.concat([image, tf.cast(mask, image.dtype)], axis=-1) # (height, width, 3 colour channels + 1 class id)
+        combined = tf.image.random_flip_left_right(combined)
+        scale = tf.random.uniform([], 1.0, 1.15)
+        zoomed_size = (tf.cast(tf.round(height * scale), tf.int32), tf.cast(tf.round(width * scale), tf.int32))
+        combined = tf.image.resize(combined, zoomed_size, method="nearest")
+        combined = tf.image.random_crop(combined, (height, width, combined.shape[-1]))
+        return combined[..., :-1], tf.cast(combined[..., -1:], mask.dtype)
+
     def _preprocess(self, image, mask):
         input_image = tf.image.resize(image, (96, 128), method='nearest')
         input_mask = tf.image.resize(mask, (96, 128), method='nearest')
@@ -302,12 +348,26 @@ if __name__ == "__main__":
     img_height = 96
     img_width = 128
     num_channels = 3
-    EPOCHS = 100
+    # Set EPOCHS to the length you want the decay to take, not a generous upper limit. The schedule stretches its decay over all of EPOCHS. 
+    # With your current 300, the rate is still about 0.00075 at epoch 100. That's where early stopping will probably end the run, while the rate is still high enough for collapses. 
+    # With EPOCHS = 150, it's already down to about 0.0005 by epoch 75 and reaches 0.00001 by the end. I'd try 150.
+    # Raised to 300 for augmented data as the model takes longer to learn.
+    # Comparing the two good setups:
+    #	                            No augmentation, 	                    Augmentation, 
+    #                               rate 0.001, 150 epochs, patience=10     rate 0.0005, 300 epochs, patience=25
+    # Best validation Mean IoU	    about 0.79	                            about 0.785
+    # Gap (training − validation)	about +0.10	                            about 0
+    # Epochs until done	            about 85	                            300
+    # Collapses	                    none in that run	                    1 (epoch 34), recovered    
+    EPOCHS = 150
     BUFFER_SIZE = 500
     BATCH_SIZE = 32
     CLASSES = 23
     FILTERS = 32
     InitializeGPU()
+    # Fixed seed: the same starting weights, data shuffling and dropout in every run, so that runs differ only by the settings you change.
+    # Without it, two runs with the same settings ended at 0.77 and 0.685 validation mean IoU. Must run before the data pipeline and the model are created.
+    keras.utils.set_random_seed(1)
     # https://docs.python.org/3/library/argparse.html
     # 'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
     parser = argparse.ArgumentParser(description='ImageSegmentation UNet')

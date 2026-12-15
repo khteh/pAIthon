@@ -339,9 +339,11 @@ What it shows:
 
 ## Semantic Image Segmentation UNet
 
-### Architecture:
+- Architecture:
+  ![Image Segmentation UNet](images/ImageSegmentationUNetModel.png?raw=true "Image Segmentation UNet")
 
-![Image Segmentation UNet](images/ImageSegmentationUNetModel.png?raw=true "Image Segmentation UNet")
+- Training, Validation Mean IoU and Loss:
+  ![Image Segmentation UNet Training History](images/ImageSegmentation_UNet_history.png?raw=true "Image Segmentation UNet Training History")
 
 ### Predictions:
 
