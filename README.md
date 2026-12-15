@@ -201,7 +201,9 @@ What it shows:
 - 60 of the 92 test patients (65.2%) have heart disease, so a model that always answered "disease" would score 0.6522 accuracy.
 - With 92 test patients, one patient is ~1.1% accuracy; small differences between the models are within noise.
 
-## Collaborative Filtering
+## Recommendation System
+
+### Collaborative Filtering
 
 - Dataset: MovieLens 100K
 - KNN grid search result:
@@ -240,6 +242,11 @@ What it shows:
   0.9394 0.7473    11        30  0.0200   0.2000
   0.9441 0.7512    12        30  0.0100   0.2000
   ```
+
+### Content-based Filtering
+
+- Architecture:
+  ![Content-based Filtering](images/ContentBasedFiltering.png?raw=true "Content-based Filtering")
 
 ## Machine Translation
 
