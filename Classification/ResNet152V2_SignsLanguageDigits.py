@@ -174,7 +174,7 @@ class ResNet152V2SignsLanguageDigits(SignsLanguageDigits):
             # TerminateOnNaN: stop at the first batch whose loss is NaN. A random NaN (seen late in ResNet-50 training) otherwise wasted another 10 epochs
             # (until early stopping) with useless NaN weights. Early stopping still restores the best epoch's weights when training ends, so the
             # saved model is the last good one.
-            callbacks = [CreateTensorBoardCallback(self._name), self._circuit_breaker, CreateLearningRateScheduleCallback(), TerminateOnNaN()] # used by both phases
+            callbacks = [CreateTensorBoardCallback(self._name), self._circuit_breaker, self._learning_rate_schedule, TerminateOnNaN()] # used by both phases
             base_model = self._model.get_layer("resnet152v2")
             # Phase 1
             print(f"\n=== Phase 1: train the new layers, base model frozen, learning rate {self._learning_rate} ===")

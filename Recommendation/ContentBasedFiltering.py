@@ -67,6 +67,8 @@ class ContentBasedFiltering():
     _scalerUser: StandardScaler = None
     _scalerItem: StandardScaler = None
     _scalerTarget: MinMaxScaler = None
+    _circuit_breaker = None
+    _learning_rate_schedule = None
     def __init__(self, path:str, learning_rate:float):
         self._learning_rate = learning_rate
         self._model_path = path
@@ -74,6 +76,8 @@ class ContentBasedFiltering():
             print(f"Using saved model {self._model_path}...")
             self._model = load_model(self._model_path)
         self._PrepareData()
+        self._circuit_breaker = CreateCircuitBreakerCallback(monitor="val_loss", mode="min", patience=10)
+        self._learning_rate_schedule = CreateLearningRateScheduleCallback()
 
     def BuildTrainModel(self, epochs:int, rebuild: bool = False):
         """
@@ -353,10 +357,9 @@ class ContentBasedFiltering():
         opt = keras.optimizers.Adam(learning_rate=self._learning_rate) # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
         self._model.compile(optimizer=opt, loss=cost_fn)
         # epochs is an upper limit: early stopping ends training once the validation loss hasn't improved for 10 epochs, and restores the best epoch's weights
-        early_stopping = CreateCircuitBreakerCallback(monitor="val_loss", mode="min", patience=10)
         history = self._model.fit([self._user_train[:, self._u_s:], self._item_train[:, self._i_s:]], self._y_train, epochs=epochs,
                                   validation_data=([self._user_val[:, self._u_s:], self._item_val[:, self._i_s:]], self._y_val),
-                                  callbacks=[tensorboard, TerminateOnNaN(), early_stopping, CreateLearningRateScheduleCallback()])
+                                  callbacks=[tensorboard, TerminateOnNaN(), self._circuit_breaker, self._learning_rate_schedule])
         PlotModelHistory("Content-Based Filtering", history, "output/ContentBasedFiltering_history.png")
         if self._model_path:
             self._model.save(self._model_path)
