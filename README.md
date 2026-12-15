@@ -345,9 +345,8 @@ What it shows:
 - Training, Validation Mean IoU and Loss:
   ![Image Segmentation UNet Training History](images/ImageSegmentation_UNet_history.png?raw=true "Image Segmentation UNet Training History")
 
-### Predictions:
-
-![Image Segmentation Predictions](images/ImageSegmentationUNet.png?raw=true "Image Segmentation Predictions")
+- Predictions:
+  ![Image Segmentation Predictions](images/ImageSegmentationUNet.png?raw=true "Image Segmentation Predictions")
 
 ## GradCAM (Gradient-weighted Class Activation Mapping)
 
