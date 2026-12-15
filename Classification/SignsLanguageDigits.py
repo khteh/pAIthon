@@ -34,6 +34,7 @@ class SignsLanguageDigits():
     _model = None
     _model_path:str = None
     _circuit_breaker = None
+    _learning_rate_schedule = None
     _batch_size: int = None
     _learning_rate: float = None
     _train_dataset = None
@@ -56,6 +57,7 @@ class SignsLanguageDigits():
         # Patience 10 leaves the learning-rate schedule (TrainModel) room to act: it reduces after 5 epochs without an improvement of more
         # than 1e-4, while early stopping counts any improvement, so the learning rate can be halved several times before training stops.
         self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
+        self._learning_rate_schedule = CreateLearningRateScheduleCallback()
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._model = load_model(self._model_path)
@@ -132,7 +134,7 @@ class SignsLanguageDigits():
             # TerminateOnNaN: stop at the first batch whose loss is NaN. A random NaN late in ResNet-50 training otherwise wasted another 10 epochs
             # (until early stopping) with useless NaN weights. Early stopping still restores the best epoch's weights when training ends, so the
             # saved model is the last good one.
-            callbacks=[tensorboard, self._circuit_breaker, CreateLearningRateScheduleCallback(), TerminateOnNaN()]
+            callbacks=[tensorboard, self._circuit_breaker, self._learning_rate_schedule, TerminateOnNaN()]
             # setting shuffle=True:
             # Only when you pass the training data to fit() as in-memory arrays: NumPy arrays or tensors, as in model.fit(X_train, Y_train, ...). That's the only case where it does anything.
             # What it does: before each epoch, Keras shuffles the order of the training examples. It's already True by default, so you never need to write shuffle=True. You only write shuffle=False to turn it off. It never shuffles validation_data.
