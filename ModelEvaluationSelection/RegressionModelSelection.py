@@ -218,6 +218,26 @@ class RegressionModelSelection(NeuralNetworkRegressionModelSelection, Polynomial
     - __init__(): each class takes its own arguments (epochs and learning_rate, then max_degree) and passes the rest on.
     - _add_candidates(): each class calls super() first, so PolynomialRegressionModelSelection adds the polynomial degrees, and then
       NeuralNetworkRegressionModelSelection adds the networks.
+
+    >>> [c.__name__ for c in RegressionModelSelection.__mro__]
+    ['RegressionModelSelection', 'NeuralNetworkRegressionModelSelection', 'PolynomialRegressionModelSelection',
+    'RegressionModelEvaluationSelection', 'ModelEvaluationSelection', 'object']
+
+    Here's the call trace when the base __init__ runs self._add_candidates() on a RegressionModelSelection object:
+
+    Step	Running	                                What happens
+    1	    self._add_candidates()	                RegressionModelSelection defines none (its body is pass), so Python takes the next class in the MRO that does: NeuralNetworkRegressionModelSelection
+    2	    NN's super()._add_candidates()	        The next class after NN in this object's MRO is PolynomialRegressionModelSelection, not NN's declared parent
+    3	    Polynomial's super()._add_candidates()	Next: RegressionModelEvaluationSelection, which defines none, then ModelEvaluationSelection: pass returns
+    4	    back in Polynomial	                    appends degrees 1–10 → list: [deg 1 … deg 10]
+    5	    back in NN	                            InitializeGPU(), appends model_1–3 → list: [deg 1 … deg 10, model_1, model_2, model_3]
+
+    Step 2 is the surprising part. In NeuralNetworkRegressionModelSelection, super() doesn't always mean its declared parent, RegressionModelEvaluationSelection. It means "the next class in the MRO of whatever object this is":
+
+    For a plain NeuralNetworkRegressionModelSelection object, that's RegressionModelEvaluationSelection, so only the networks are added.
+    For a RegressionModelSelection object, it's PolynomialRegressionModelSelection, so the polynomials get added too.
+
+    That's how the combined class gets all 13 candidates with no code of its own.    
     """
     pass
 
