@@ -1,17 +1,19 @@
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import keras
 import argparse, json, numpy, pandas as pd, imageio.v3 as iio, nibabel as nib
 import matplotlib.pyplot as plt
-import tensorflow as tf
 from pathlib import Path
 from keras import saving
-from tensorflow.keras.models import load_model
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras import Model
-from tensorflow.keras.layers import Activation, concatenate, Input, Conv3D, MaxPooling3D, Dropout, Conv3DTranspose, BatchNormalization, Normalization
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.optimizers import Adam
+from keras.models import load_model
+from keras.utils import plot_model, to_categorical
+from keras import Model
+from keras.layers import Activation, concatenate, Input, Conv3D, MaxPooling3D, Dropout, Conv3DTranspose, BatchNormalization
+from keras.losses import CategoricalCrossentropy
+from keras.optimizers import Adam
 from utils.GPU import InitializeGPU, SetMemoryLimit
 from utils.TrainingMetricsPlot import PlotModelHistory
-from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
+from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback, CreateLearningRateScheduleCallback
 from .VolumeDataGenerator import VolumeDataGenerator
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -20,50 +22,51 @@ data:
 https://decathlon-10.grand-challenge.org/
 """
 @saving.register_keras_serializable()
-def dice_coefficient(y_true, y_pred, axis=(1, 2, 3), 
+def dice_coefficient(y_true, y_pred, axis=(2, 3, 4),
                      epsilon=0.00001):
     """
     Compute mean dice coefficient over all abnormality classes.
 
     Args:
-        y_true (Tensorflow tensor): tensor of ground truth values for all classes.
-                                    shape: (num_classes, x_dim, y_dim, z_dim)
-        y_pred (Tensorflow tensor): tensor of predictions for all classes.
-                                    shape: (num_classes, x_dim, y_dim, z_dim)
+        y_true (tensor): tensor of ground truth values for all classes.
+                                    shape: (batch, num_classes, x_dim, y_dim, z_dim)
+        y_pred (tensor): tensor of predictions for all classes.
+                                    shape: (batch, num_classes, x_dim, y_dim, z_dim)
         axis (tuple): spatial axes to sum over when computing numerator and
-                      denominator of dice coefficient.
-                      Hint: pass this as the 'axis' argument to the tf.math.reduce_sum function.
+                      denominator of dice coefficient: (2, 3, 4), the x, y and z axes after the batch and class axes.
+                      That gives one coefficient per sample and class, which are then averaged.
         epsilon (float): small constant add to numerator and denominator to
                         avoid divide by 0 errors.
     Returns:
         dice_coefficient (float): computed value of dice coefficient.     
     """
-    dice_numerator = 2 * tf.math.reduce_sum(tf.multiply(tf.cast(y_true, tf.float32), tf.cast(y_pred, tf.float32)), axis=axis) + epsilon
-    dice_denominator = tf.math.reduce_sum(y_true, axis=axis) + tf.math.reduce_sum(y_pred, axis=axis) + epsilon
-    dice_coefficient = tf.math.reduce_mean(dice_numerator / dice_denominator)
+    y_true = keras.ops.cast(y_true, "float32")
+    y_pred = keras.ops.cast(y_pred, "float32")
+    dice_numerator = 2 * keras.ops.sum(y_true * y_pred, axis=axis) + epsilon
+    dice_denominator = keras.ops.sum(y_true, axis=axis) + keras.ops.sum(y_pred, axis=axis) + epsilon
+    dice_coefficient = keras.ops.mean(dice_numerator / dice_denominator)
     return dice_coefficient
 
 @saving.register_keras_serializable()
-def soft_dice_loss(y_true, y_pred, axis=(1, 2, 3), epsilon=0.00001):
+def soft_dice_loss(y_true, y_pred, axis=(2, 3, 4), epsilon=0.00001):
     """
     Compute mean soft dice loss over all abnormality classes.
 
     Args:
-        y_true (Tensorflow tensor): tensor of ground truth values for all classes.
-                                    shape: (num_classes, x_dim, y_dim, z_dim)
-        y_pred (Tensorflow tensor): tensor of soft predictions for all classes.
-                                    shape: (num_classes, x_dim, y_dim, z_dim)
+        y_true (tensor): tensor of ground truth values for all classes.
+                                    shape: (batch, num_classes, x_dim, y_dim, z_dim)
+        y_pred (tensor): tensor of soft predictions for all classes.
+                                    shape: (batch, num_classes, x_dim, y_dim, z_dim)
         axis (tuple): spatial axes to sum over when computing numerator and
-                      denominator in formula for dice loss.
-                      Hint: pass this as the 'axis' argument to the tf.math.reduce_sum function.
+                      denominator in formula for dice loss: (2, 3, 4), the x, y and z axes after the batch and class axes.
         epsilon (float): small constant added to numerator and denominator to
                         avoid divide by 0 errors.
     Returns:
         dice_loss (float): computed value of dice loss.     
     """
-    dice_numerator = 2 * tf.math.reduce_sum(y_true * y_pred, axis=axis) + epsilon
-    dice_denominator = tf.math.reduce_sum(y_true ** 2, axis=axis) + tf.math.reduce_sum(y_pred ** 2, axis=axis) + epsilon
-    dice_coefficient = tf.math.reduce_mean(dice_numerator / dice_denominator)
+    dice_numerator = 2 * keras.ops.sum(y_true * y_pred, axis=axis) + epsilon
+    dice_denominator = keras.ops.sum(y_true ** 2, axis=axis) + keras.ops.sum(y_pred ** 2, axis=axis) + epsilon
+    dice_coefficient = keras.ops.mean(dice_numerator / dice_denominator)
     dice_loss = 1 - dice_coefficient
     return dice_loss
 
@@ -87,8 +90,8 @@ class ImageSegmentation3DUNet():
     _val_dataset = None
     _learning_rate: float = None
     _model: Model = None
-    _normalization: Normalization = None
     _circuit_breaker = None
+    _learning_rate_schedule = None
     _train_generator = None
     _valid_generator = None
     def __init__(self, path:str, model_path:str, input_shape, n_filters:int, n_classes: int, buffer_size:int, batch_size:int, learning_rate:float):
@@ -100,8 +103,7 @@ class ImageSegmentation3DUNet():
         self._buffer_size = buffer_size
         self._batch_size = batch_size
         self._learning_rate = learning_rate
-        self._normalization = Normalization(axis=1)
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_dice_coefficient", "max", 7)
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_dice_coefficient", "max", 10)
         self._PrepareData()
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
@@ -195,14 +197,13 @@ class ImageSegmentation3DUNet():
             n_filters -- Number of filters for the convolutional layers
             n_classes -- Number of output classes
         Returns: 
-            model -- tf.keras.Model
+            model -- keras.Model
         """
         print(f"\n=== {self.BuildTrainModel.__name__} ===")
         new_model = not self._model
         if not self._model:
+            # No normalisation layer: the patches in processed/ are already standardised (mean 0, standard deviation 1 per channel and z slice, see _standardize()).
             inputs = Input(self._input_shape)
-            #print(f"inputs: {tf.math.reduce_mean(inputs, axis=1)}")
-            inputs = self._normalization(inputs)
             # Contracting Path (encoding)
             # Add a Encoder with the inputs of the unet_ model and n_filters
             cblock1 = self.Encoder(inputs, self._n_filters)
@@ -234,9 +235,8 @@ class ImageSegmentation3DUNet():
             conv9 = BatchNormalization(axis=1)(conv9)
             # Add a Conv3D layer with n_classes filter, kernel size of 1 and a 'same' padding
             conv10 = Conv3D(self._n_classes, 1, padding="same", data_format='channels_first')(conv9)
-            conv10 = BatchNormalization(axis=1)(conv10)
             output = Activation("sigmoid")(conv10)
-            self._model = tf.keras.Model(inputs=inputs, outputs=output)
+            self._model = Model(inputs=inputs, outputs=output)
             # In semantic segmentation, you need as many masks as you have object classes. In the dataset you're using, each pixel in every mask has been assigned a single integer probability that it belongs to a certain class, from 0 to num_classes-1. The correct class is the layer with the higher probability.
             # This is different from categorical crossentropy, where the labels should be one-hot encoded (just 0s and 1s). Here, you'll use sparse categorical crossentropy as your loss function, to perform pixel-wise multiclass prediction. Sparse categorical crossentropy is more efficient than other loss functions when you're dealing with lots of classes.
             self._model.compile(optimizer=Adam(self._learning_rate),
@@ -255,36 +255,20 @@ class ImageSegmentation3DUNet():
                 show_layer_activations=True)
         if new_model or retrain:
             tensorboard = CreateTensorBoardCallback("ImageSegmentation3DUNet") # Create a new folder with current timestamp
+            # A fixed cosine decay from the starting learning rate down to 1e-5 over epochs, as in ImageSegmentationUNet: with a constant rate of 0.001,
+            # the 2D U-Net's training collapsed from time to time. Created here because it needs the number of epochs.
+            self._learning_rate_schedule = CreateLearningRateScheduleCallback(min_lr=1e-5, strategy="cosine", initial_lr=self._learning_rate, epochs=epochs)
             # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
             history = self._model.fit(self._train_generator, shuffle=True,
                     epochs=epochs,
                     validation_data=self._valid_generator,
                     #steps_per_epoch=steps_per_epoch,
                     #validation_steps=validation_steps,
-                    callbacks=[tensorboard])
+                    callbacks=[tensorboard, self._circuit_breaker, self._learning_rate_schedule]) # epochs is an upper limit: the circuit breaker stops training once val_dice_coefficient stops improving
             PlotModelHistory("ImageSegmentation 3D UNet", history)
             if self._model_path:
                 self._model.save(self._model_path)
                 print(f"Model saved to {self._model_path}.")
-
-    def _display(self, images):
-        titles = ['Input Image', 'True Mask', 'Predicted Mask']
-        fig, axes = plt.subplots(len(images), len(titles), constrained_layout=True, figsize=(15, 20)) # figsize = (width, height)
-        # rect=[0, 0, 1, 0.98] tells tight_layout to arrange the subplots within the bottom 98% of the figure's height, leaving the top 2% some space for the suptitle, for instance.
-        fig.tight_layout(pad=0.1,rect=[0, 0, 1, 0.98]) #[left, bottom, right, top] Decrease the top boundary if the suptitle overlaps with the plots
-        for i in range(len(images)):
-            for j in range(len(titles)):
-                axes[i][j].title.set_text(titles[j])
-                axes[i][j].imshow(tf.keras.preprocessing.image.array_to_img(images[i][j]))
-                axes[i][j].axis('off')
-        plt.savefig(f"output/ImageSegmentation3DUNet.png")
-        #plt.show()
-        plt.close()
-
-    def _create_mask(self, pred_mask):
-        pred_mask = tf.argmax(pred_mask, axis=1)
-        pred_mask = pred_mask[..., tf.newaxis]
-        return pred_mask[0]            
 
     def _visualize_patch(self, X, y, title:str):
         fig, ax = plt.subplots(1, 2, constrained_layout=True, figsize=[10, 5])
@@ -299,6 +283,7 @@ class ImageSegmentation3DUNet():
 
         fig.suptitle(title, fontsize=22, fontweight="bold")
         plt.savefig(f"output/ImageSegmentation3DUNet_MRI_{title}.png")
+        plt.close()
 
     def show_predictions(self):
         """
@@ -320,14 +305,13 @@ class ImageSegmentation3DUNet():
         patch_pred[patch_pred <= threshold] = 0.0
         print("Patch and ground truth")
         self._visualize_patch(X_norm[0, :, :, :], y[2], "Patch and ground truth")
-        plt.show()
         print("Patch and prediction")
         self._visualize_patch(X_norm[0, :, :, :], patch_pred[0, 2, :, :, :], "Patch and prediction")
-        plt.show()
 
     def _PrepareData(self):
         """
-        Our dataset is stored in the [NifTI-1 format](https://nifti.nimh.nih.gov/nifti-1/) and we will be using the [NiBabel library](https://github.com/nipy/nibabel) to interact with the files. Each training sample is composed of two separate files:
+        Our dataset is stored in the [NifTI-1 format](https://nifti.nimh.nih.gov/nifti-1/) and we will be using the [NiBabel library](https://github.com/nipy/nibabel) to interact with the files. 
+        Each training sample is composed of two separate files:
 
         The first file is an image file containing a 4D array of MR image in the shape of (240, 240, 155, 4). 
         -  The first 3 dimensions are the X, Y, and Z values for each point in the 3D volume, which is commonly called a voxel. 
@@ -452,7 +436,7 @@ class ImageSegmentation3DUNet():
             # One-hot encode the categories.
             # This adds a 4th dimension, 'num_classes'
             # (output_x, output_y, output_z, num_classes)
-            y = tf.keras.utils.to_categorical(y, num_classes=num_classes)
+            y = to_categorical(y, num_classes=num_classes)
             #print(f"2: y: {y.shape}")
             # compute the background ratio (this has been implemented for you)
             bgrd_ratio = numpy.sum(y[:, :, :, 0])/(output_x * output_y * output_z)
@@ -525,13 +509,16 @@ if __name__ == "__main__":
     img_width = 160
     img_length = 16
     num_channels = 4
-    EPOCHS = 1000
+    EPOCHS = 300
     BUFFER_SIZE = 500
-    BATCH_SIZE = 3
+    BATCH_SIZE = 2
     CLASSES = 3
     FILTERS = 32
     InitializeGPU()
-    SetMemoryLimit(4096)
+    #SetMemoryLimit(4096)
+    # Fixed seed: the same starting weights, patch order and dropout in every run, so that runs differ only by the settings you change.
+    # Must run before the data generators and the model are created.
+    keras.utils.set_random_seed(1)
     """
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
