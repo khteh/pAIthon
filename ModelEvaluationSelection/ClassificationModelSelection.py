@@ -34,9 +34,13 @@ class ClassificationModelSelection(ModelEvaluationSelection):
         InitializeGPU() # Before the first model is built: JAX reads its memory settings when it first creates a device buffer
         # The models output logits. BinaryCrossentropy(from_logits=True) is the logistic loss, -ylog(f(X)) - (1 - y)log(1 - f(X)), with f the sigmoid
         # of the logit, computed in a numerically stable way. The candidates' predict() applies the sigmoid, and returns probabilities.
-        # l2(0.1) and relu: the settings of the module before the merge, kept until they are tuned for classification
+        # l2(0.01), tested with seeds 20, 1, 2 and 3 on CPU (training / CV error; the CV set has 40 examples, so one example is 0.025):
+        # - l2(0.1): models 2 and 3 always predicted class 1, the majority class (0.417 / 0.475); model 1 learned (0.16 / 0.10).
+        # - l2(0.01): all three learn (0.13-0.14 / 0.10-0.15).
+        # - l2(0.001): they overfit (0.05-0.12 / 0.13-0.20).
+        # Model 3's activation made no difference at l2(0.01): it uses the default, leaky_relu, as in the regression model selection.
         self._candidates += [NeuralNetwork(model, BinaryCrossentropy(from_logits=True), self._epochs, self._learning_rate, from_logits=True)
-                             for model in BuildNeuralNetworks(l2_lambda=0.1, model_3_activation="relu")]
+                             for model in BuildNeuralNetworks(l2_lambda=0.01)]
 
     def _classify(self, probabilities):
         """1 where the probability of class 1 is at least the threshold, else 0"""
