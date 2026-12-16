@@ -139,8 +139,48 @@ class ImageSegmentationUNet():
 
     def BuildTrainModel(self, epochs: int, retrain:bool = False):
         """
-        Unet model
+        UNet model
+        IoU (intersection over union) measures how well a predicted region overlaps the true region of one class, and mean IoU averages that score over all classes.
+        for example, in one image the true "car" region covers 100 pixels, and the model predicts "car" for 120 pixels, of which 80 really are car:
+                                                        Pixels
+        Intersection: predicted car and really car	    80
+        Union: predicted car, or really car, or both	100 + 120 − 80 = 140
+        IoU for "car"	                                80 / 140 ≈ 0.57
+
+        In terms of pixel counts for one class:
+
+        IoU = TP / (TP + FP + FN)
+
+        TP: pixels correctly predicted as that class
+        FP: pixels wrongly predicted as that class
+        FN: pixels of that class the model missed
+
+        Here TP is the pixels correctly predicted as that class, FP the pixels wrongly predicted as it, and FN the pixels of that class the model missed. 
+        IoU is 1 for a perfect match and 0 for no overlap. It punishes both kinds of error: predicting too much (FP) and too little (FN).
+        Mean IoU computes that score for each class, then takes a plain average. Each class counts equally, however many pixels it covers:
         
+        mean IoU = (IoU₁ + IoU₂ + … + IoU_C) / C
+
+        That's why it's stricter than pixel accuracy. Road and sky cover most pixels, so getting them right gives about 0.98 accuracy even if a pole or sign is mostly wrong. 
+        In mean IoU, that pole has the same weight as the road, so getting it wrong pulls the average down. 
+        The model's 0.98 pixel accuracy and 0.785 mean IoU differ for this reason: the small classes are good, but not as good as the large ones.
+
+        How Keras computes it (keras.metrics.MeanIoU):
+        1. It counts, for every pixel in every batch of the epoch, which class was true and which was predicted, and accumulates those counts in a 23 × 23 table (a confusion matrix). 
+           The table is reset at the start of each epoch.
+        2. At the end, it computes each class's IoU from the table. The diagonal is the TP. The rest of a class's row is its FN, and the rest of its column is its FP.
+        3. It averages over the classes that appear at all, in the true masks or in the predictions. A class absent from both has no IoU, and is skipped rather than counted as 0 or 1.
+
+        So the score is over all pixels of the epoch, not an average of per-image scores.
+
+        How this model uses it:
+        - As a metric, not the loss. The loss is SparseCategoricalCrossentropy. Mean IoU can't be the loss, because it depends on which class has the highest score (argmax), which has no useful gradient. 
+          The 3D U-Net's soft Dice loss is a differentiable relative of IoU, which is why it can be used for training.
+        - Its settings: MeanIoU(num_classes=23, sparse_y_true=True, sparse_y_pred=False). The true masks hold class IDs, and sparse_y_pred=False tells it to take the highest of the 23 scores as each pixel's predicted class.
+          sparse_y_pred=False due to the shape of the model output layer. 
+          sparse_y_pred=True is for models whose output is already class IDs, for example one with the argmax built into its last layer. This model isn't one, because the loss needs the raw scores to train.
+        - It decides when training stops: early stopping watches val_mean_iou (mode max, patience 25), and keeps the weights of the epoch with the highest value. The cosine learning-rate schedule doesn't use it.        
+
         Arguments:
             input_shape -- Input shape 
             n_filters -- Number of filters for the convolutional layers
