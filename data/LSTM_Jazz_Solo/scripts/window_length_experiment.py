@@ -33,6 +33,7 @@ of memory on a 4 GB machine). Results of Dec 2026 (all 19 files): window_length_
 docstring and in settings.toml.
 """
 import argparse, json, os, statistics, sys, time
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 from collections import defaultdict
 from pathlib import Path
 

@@ -43,6 +43,7 @@ Training data: Lakh MIDI Dataset (https://colinraffel.com/projects/lmd/), cleane
 https://github.com/imsparsh/lakh-midi-dataset-clean
 """
 import argparse, copy, difflib, hashlib, json, os, shutil, statistics, subprocess, sys, tomllib, wave
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from itertools import zip_longest
@@ -53,11 +54,12 @@ from dotenv import load_dotenv
 from mido import MidiFile
 from music21 import chord, converter, instrument, interval, meter, midi, note, scale, stream, tempo
 from numpy.random import Generator, PCG64DXSM
-from tensorflow.keras.callbacks import Callback, TerminateOnNaN
-from tensorflow.keras.layers import LSTM, Dense, Input
-from tensorflow.keras.models import Model, load_model
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.utils import plot_model
+from keras import ops
+from keras.callbacks import Callback, TerminateOnNaN
+from keras.layers import LSTM, Dense, Input
+from keras.models import Model, load_model
+from keras.optimizers import Adam
+from keras.utils import plot_model
 from tqdm import tqdm
 
 from utils.GPU import InitializeGPU
@@ -1184,7 +1186,7 @@ class Improviser:
         values, beats = [], 0.0
         for _ in range(MAX_VALUES_PER_MEASURE):
             _, a, c = self._cell(x, initial_state=[a, c])
-            p = self._dense(a).numpy()[0].astype(numpy.float64)
+            p = ops.convert_to_numpy(self._dense(a))[0].astype(numpy.float64) # a JAX array has no .numpy()
             if temperature and temperature > 0:
                 logp = numpy.log(p + 1e-12) / temperature
                 p = numpy.exp(logp - logp.max())
