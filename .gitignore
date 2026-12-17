@@ -25,11 +25,11 @@ models/*
 !models/model_shakespeare_kiank_350_epoch.h5
 !models/machine_translation_weights.h5
 !models/sentencepiece.model
+!models/keras-facenet.h5
 !models/nhanes_rf.sav
 !models/QuestionAnswering/
 
 # Not used by any code at the moment; kept for now (undecided)
-!models/keras-facenet-h5/
 !models/NameEntityRecognition/
 !models/pretrained_mri_3d_unet.hdf5
 !models/model_shakespeare_kiank.h5

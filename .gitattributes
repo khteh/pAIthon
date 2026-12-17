@@ -51,11 +51,11 @@
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
 data/CameraRGB filter=lfs diff=lfs merge=lfs -text
-*.h5 filter=lfs diff=lfs merge=lfs -text
+# *.h5 files are normal git files, not LFS (see *.h5 binary above), except the two Hugging Face models below: GitHub refuses files over 100 MB.
+# The largest normal one, models/keras-facenet.h5, is 88 MB.
+models/QuestionAnswering/tf_model.h5 filter=lfs diff=lfs merge=lfs -text
+models/NameEntityRecognition/tf_model.h5 filter=lfs diff=lfs merge=lfs -text
 models/pretrained_mri_3d_unet.hdf5 filter=lfs diff=lfs merge=lfs -text
-# Exception to *.h5 above: stored as a normal git file, not in LFS. The course's FaceNet weights (FaceRecognition/), 92 MB.
-# !filter: no LFS filter; binary: no text diff, no merge, no line-ending conversion (as *.h5 on line 35)
-models/keras-facenet-h5/model.h5 !filter binary
 data/**/*.h5 !text !filter !merge !diff
 models/keras-facenet.h5 !text !filter !merge !diff
 models/pretrained_model.h5 !text !filter !merge !diff

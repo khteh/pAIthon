@@ -8,9 +8,9 @@ ported to Keras 3:
 Nothing else is changed: the layer names, and so the order of the weights, are deepface's.
 
 The Lambda layers call scaling(), a plain function in this module. A model built from this code needs no saved Python bytecode, unlike
-models/keras-facenet-h5/model.json, whose 21 Lambda layers Keras 3 refuses to load.
+the course's model.json (Keras 2.4), whose 21 Lambda layers Keras 3 refuses to load.
 
-Weights: models/keras-facenet-h5/model.h5, the course's FaceNet weights, which are identical to deepface's facenet_weights.h5 (all 490
+Weights: models/keras-facenet.h5, the course's FaceNet weights (model.h5), which are identical to deepface's facenet_weights.h5 (all 490
 weight tensors compared). Both come from David Sandberg's pre-trained FaceNet. Load them with model.load_weights(path).
 
 deepface is licensed under the MIT License:
