@@ -1,17 +1,16 @@
-from __future__ import print_function
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
 import argparse, numpy, random, pprint, copy, sys, io
 from utils.RNN_utils import *
 from Softmax import softmax
 from pathlib import Path
-from tensorflow.keras.callbacks import LambdaCallback
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.models import Model, load_model, Sequential
-from tensorflow.keras.layers import Dense, Activation, Dropout, Input, Masking
-from tensorflow.keras.layers import LSTM
-from tensorflow.keras.utils import get_file
-from tensorflow.keras.preprocessing.sequence import pad_sequences
+from keras.callbacks import LambdaCallback
+from keras.optimizers import Adam
+from keras.models import load_model
+from keras.layers import LSTM
 from utils.shakespeare_utils import on_epoch_end, sample
 from utils.TermColour import bcolors
+from utils.GPU import InitializeGPU
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 """
@@ -57,7 +56,6 @@ class CharacterGenerationRNN():
     _y = None # one-hot encoded training targets, shape (m, vocab_size)
     _pretrained_model_path: str = 'models/model_shakespeare_kiank_350_epoch.h5' # Keras 2 h5, committed to the repo
     _finetuned_model_path: str = 'models/model_shakespeare_finetuned.keras' # Keras 3, produced by FineTuneShakespeareModel(); ignored by .gitignore (models/*)
-
     def __init__(self, path:str, learning_rate:float, dinasaur:bool = False, shakespeare:bool = False, user_input:str = None, tx:int = None, stride:int = None):
         self._path = path
         self._learning_rate = learning_rate
@@ -66,6 +64,7 @@ class CharacterGenerationRNN():
         self._user_input = user_input
         self._Tx = tx
         self._stride = stride
+        InitializeGPU()
         self._PrepareData()
 
     def _PrepareData(self):
