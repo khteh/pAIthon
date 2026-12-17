@@ -10,7 +10,8 @@
 **/logs/
 **/output/
 **/checkpoints/
-
+data/QuestionAnswering/*/cache-*.arrow
+._*
 # Models: ignore everything in models/ by default. The training scripts save their models here, and every committed
 # version is kept in Git LFS and counts against the storage quota, so retrain them locally (-r) instead of committing them.
 # New trained models are ignored automatically. To keep a file in git (e.g. a new pretrained download), add a "!" line below.
