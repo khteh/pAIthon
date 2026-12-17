@@ -49,44 +49,44 @@ Python AI, ML, DL, NLP and GAN exploration playground using Keras 3 with JAX bac
 
 - Tree diagram skipped: 69 leaves is too many to read.
 - Force Plot:
-  ![NHANES / epidemiology Decision Tree risk force plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_force.png?raw=true "NHANES / epidemiology Decision Tree risk force plot")
+  ![NHANES / epidemiology Decision Tree risk force plot](images/NHANES/NHANESEpidemiologyDeathFactors_DecisionTree_force.png?raw=true "NHANES / epidemiology Decision Tree risk force plot")
 - Summary Plot:
-  ![NHANES / epidemiology Decision Tree risk summary plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_summary.png?raw=true "NHANES / epidemiology Decision Tree risk summary plot")
+  ![NHANES / epidemiology Decision Tree risk summary plot](images/NHANES/NHANESEpidemiologyDeathFactors_DecisionTree_summary.png?raw=true "NHANES / epidemiology Decision Tree risk summary plot")
 - Dependence Plot:
-  ![NHANES / epidemiology Decision Tree age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Decision Tree risk age-gender dependence plot")
-  ![NHANES / epidemiology Decision Tree poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Decision Tree poverty index-age dependence plot")
+  ![NHANES / epidemiology Decision Tree age-gender dependence plot](images/NHANES/NHANESEpidemiologyDeathFactors_DecisionTree_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Decision Tree risk age-gender dependence plot")
+  ![NHANES / epidemiology Decision Tree poverty index-age dependence plot](images/NHANES/NHANESEpidemiologyDeathFactors_DecisionTree_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Decision Tree poverty index-age dependence plot")
 - Interaction Plot:
-  ![NHANES / epidemiology Decision Tree interaction plot](images/NHANESEpidemiologyDeathFactors_DecisionTree_interaction.png?raw=true "NHANES / epidemiology Decision Tree interaction plot")
+  ![NHANES / epidemiology Decision Tree interaction plot](images/NHANES/NHANESEpidemiologyDeathFactors_DecisionTree_interaction.png?raw=true "NHANES / epidemiology Decision Tree interaction plot")
 - ROC Curve:
-  ![NHANES / epidemiology Decision Tree ROC Curve](images/NHANESEpidemiologyDeathFactors_DecisionTree_roc.png?raw=true "NHANES / epidemiology Decision Tree ROC Curve")
+  ![NHANES / epidemiology Decision Tree ROC Curve](images/NHANES/NHANESEpidemiologyDeathFactors_DecisionTree_roc.png?raw=true "NHANES / epidemiology Decision Tree ROC Curve")
 
 ### Random Forest
 
 - Force Plot:
-  ![NHANES / epidemiology Random Forest risk force plot](images/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
+  ![NHANES / epidemiology Random Forest risk force plot](images/NHANES/NHANESEpidemiologyDeathFactors_RandomForest_force.png?raw=true "NHANES / epidemiology Random Forest risk force plot")
 - Summary Plot:
-  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
+  ![NHANES / epidemiology Random Forest risk summary plot](images/NHANES/NHANESEpidemiologyDeathFactors_RandomForest_summary.png?raw=true "NHANES / epidemiology Random Forest risk summary plot")
 - Dependence Plot:
-  ![NHANES / epidemiology Random Forest age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Random Forest risk age-gender dependence plot")
-  ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
+  ![NHANES / epidemiology Random Forest age-gender dependence plot](images/NHANES/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Age_Gender.png?raw=true "NHANES / epidemiology Random Forest risk age-gender dependence plot")
+  ![NHANES / epidemiology Random Forest poverty index-age dependence plot](images/NHANES/NHANESEpidemiologyDeathFactors_RandomForest_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology Random Forest poverty index-age dependence plot")
 - Interaction Plot:
-  ![NHANES / epidemiology Random Forest interaction plot](images/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest interaction plot")
+  ![NHANES / epidemiology Random Forest interaction plot](images/NHANES/NHANESEpidemiologyDeathFactors_RandomForest_interaction.png?raw=true "NHANES / epidemiology Random Forest interaction plot")
 - ROC Curve:
-  ![NHANES / epidemiology Random Forest ROC Curve](images/NHANESEpidemiologyDeathFactors_RandomForest_roc.png?raw=true "NHANES / epidemiology Random Forest ROC Curve")
+  ![NHANES / epidemiology Random Forest ROC Curve](images/NHANES/NHANESEpidemiologyDeathFactors_RandomForest_roc.png?raw=true "NHANES / epidemiology Random Forest ROC Curve")
 
 ### XGBoost
 
 - Force Plot:
-  ![NHANES / epidemiology XGBoost risk force plot](images/NHANESEpidemiologyDeathFactors_XGBoost_force.png?raw=true "NHANES / epidemiology XGBoost risk force plot")
+  ![NHANES / epidemiology XGBoost risk force plot](images/NHANES/NHANESEpidemiologyDeathFactors_XGBoost_force.png?raw=true "NHANES / epidemiology XGBoost risk force plot")
 - Summary Plot:
-  ![NHANES / epidemiology XGBoost risk summary plot](images/NHANESEpidemiologyDeathFactors_XGBoost_summary.png?raw=true "NHANES / epidemiology XGBoost risk summary plot")
+  ![NHANES / epidemiology XGBoost risk summary plot](images/NHANES/NHANESEpidemiologyDeathFactors_XGBoost_summary.png?raw=true "NHANES / epidemiology XGBoost risk summary plot")
 - Dependence Plot:
-  ![NHANES / epidemiology XGBoost age-gender dependence plot](images/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Age_Gender.png?raw=true "NHANES / epidemiology XGBoost risk age-gender dependence plot")
-  ![NHANES / epidemiology XGBoost poverty index-age dependence plot](images/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology XGBoost poverty index-age dependence plot")
+  ![NHANES / epidemiology XGBoost age-gender dependence plot](images/NHANES/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Age_Gender.png?raw=true "NHANES / epidemiology XGBoost risk age-gender dependence plot")
+  ![NHANES / epidemiology XGBoost poverty index-age dependence plot](images/NHANES/NHANESEpidemiologyDeathFactors_XGBoost_dependence_Poverty_index_Age.png?raw=true "NHANES / epidemiology XGBoost poverty index-age dependence plot")
 - Interaction Plot:
-  ![NHANES / epidemiology XGBoost interaction plot](images/NHANESEpidemiologyDeathFactors_XGBoost_interaction.png?raw=true "NHANES / epidemiology XGBoost interaction plot")
+  ![NHANES / epidemiology XGBoost interaction plot](images/NHANES/NHANESEpidemiologyDeathFactors_XGBoost_interaction.png?raw=true "NHANES / epidemiology XGBoost interaction plot")
 - ROC Curve:
-  ![NHANES / epidemiology XGBoost ROC Curve](images/NHANESEpidemiologyDeathFactors_XGBoost_roc.png?raw=true "NHANES / epidemiology XGBoost ROC Curve")
+  ![NHANES / epidemiology XGBoost ROC Curve](images/NHANES/NHANESEpidemiologyDeathFactors_XGBoost_roc.png?raw=true "NHANES / epidemiology XGBoost ROC Curve")
 
 ### Comparisons
 
@@ -149,44 +149,44 @@ What it shows:
 
 ### Decision Tree
 
-![Heart Disease Decision Tree Model](images/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
+![Heart Disease Decision Tree Model](images/HeartDisease/HeartDisease_DecisionTree_tree.png?raw=true "Heart Disease Decision Tree Model")
 
 - Force Plot:
-  ![Heart Disease Decision Tree force plot](images/HeartDisease_DecisionTree_force.png?raw=true "Heart Disease Decision Tree force plot")
+  ![Heart Disease Decision Tree force plot](images/HeartDisease/HeartDisease_DecisionTree_force.png?raw=true "Heart Disease Decision Tree force plot")
 - Summary Plot:
-  ![Heart Disease Decision Tree summary plot](images/HeartDisease_DecisionTree_summary.png?raw=true "Heart Disease Decision Tree summary plot")
+  ![Heart Disease Decision Tree summary plot](images/HeartDisease/HeartDisease_DecisionTree_summary.png?raw=true "Heart Disease Decision Tree summary plot")
 - Dependence Plot (MaxHR vs Gender):
-  ![Heart Disease Decision Tree dependence plot](images/HeartDisease_DecisionTree_dependence_MaxHR_Gender.png?raw=true "Heart Disease Decision Tree dependence plot")
+  ![Heart Disease Decision Tree dependence plot](images/HeartDisease/HeartDisease_DecisionTree_dependence_MaxHR_Gender.png?raw=true "Heart Disease Decision Tree dependence plot")
 - Interaction Plot:
-  ![Heart Disease Decision Tree interaction plot](images/HeartDisease_DecisionTree_interaction.png?raw=true "Heart Disease Decision Tree interaction plot")
+  ![Heart Disease Decision Tree interaction plot](images/HeartDisease/HeartDisease_DecisionTree_interaction.png?raw=true "Heart Disease Decision Tree interaction plot")
 - ROC Curve:
-  ![Heart Disease Decision Tree ROC Curve](images/HeartDisease_DecisionTree_roc.png?raw=true "Heart Disease Decision Tree ROC Curve")
+  ![Heart Disease Decision Tree ROC Curve](images/HeartDisease/HeartDisease_DecisionTree_roc.png?raw=true "Heart Disease Decision Tree ROC Curve")
 
 ### Random Forest
 
 - Force Plot:
-  ![Heart Disease Random Forest force plot](images/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
+  ![Heart Disease Random Forest force plot](images/HeartDisease/HeartDisease_RandomForest_force.png?raw=true "Heart Disease Random Forest force plot")
 - Summary Plot:
-  ![Heart Disease Random Forest summary plot](images/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
+  ![Heart Disease Random Forest summary plot](images/HeartDisease/HeartDisease_RandomForest_summary.png?raw=true "Heart Disease Random Forest summary plot")
 - Dependence Plot (Age vs Gender):
-  ![Heart Disease Random Forest dependence plot](images/HeartDisease_RandomForest_dependence_Age_Gender.png?raw=true "Heart Disease Random Forest dependence plot")
+  ![Heart Disease Random Forest dependence plot](images/HeartDisease/HeartDisease_RandomForest_dependence_Age_Gender.png?raw=true "Heart Disease Random Forest dependence plot")
 - Interaction Plot:
-  ![Heart Disease Random Forest interaction plot](images/HeartDisease_RandomForest_interaction.png?raw=true "Heart Disease Random Forest interaction plot")
+  ![Heart Disease Random Forest interaction plot](images/HeartDisease/HeartDisease_RandomForest_interaction.png?raw=true "Heart Disease Random Forest interaction plot")
 - ROC Curve:
-  ![Heart Disease Random Forest ROC Curve](images/HeartDisease_RandomForest_roc.png?raw=true "Heart Disease Random Forest ROC Curve")
+  ![Heart Disease Random Forest ROC Curve](images/HeartDisease/HeartDisease_RandomForest_roc.png?raw=true "Heart Disease Random Forest ROC Curve")
 
 ### XGBoost
 
 - Force Plot:
-  ![Heart Disease XGBoost force plot](images/HeartDisease_XGBoost_force.png?raw=true "Heart Disease XGBoost force plot")
+  ![Heart Disease XGBoost force plot](images/HeartDisease/HeartDisease_XGBoost_force.png?raw=true "Heart Disease XGBoost force plot")
 - Summary Plot:
-  ![Heart Disease XGBoost summary plot](images/HeartDisease_XGBoost_summary.png?raw=true "Heart Disease XGBoost summary plot")
+  ![Heart Disease XGBoost summary plot](images/HeartDisease/HeartDisease_XGBoost_summary.png?raw=true "Heart Disease XGBoost summary plot")
 - Dependence Plot (Age vs Gender):
-  ![Heart Disease XGBoost dependence plot](images/HeartDisease_XGBoost_dependence_Age_Gender.png?raw=true "Heart Disease XGBoost dependence plot")
+  ![Heart Disease XGBoost dependence plot](images/HeartDisease/HeartDisease_XGBoost_dependence_Age_Gender.png?raw=true "Heart Disease XGBoost dependence plot")
 - Interaction Plot:
-  ![Heart Disease XGBoost interaction plot](images/HeartDisease_XGBoost_interaction.png?raw=true "Heart Disease XGBoost interaction plot")
+  ![Heart Disease XGBoost interaction plot](images/HeartDisease/HeartDisease_XGBoost_interaction.png?raw=true "Heart Disease XGBoost interaction plot")
 - ROC Curve:
-  ![Heart Disease XGBoost ROC Curve](images/HeartDisease_XGBoost_roc.png?raw=true "Heart Disease XGBoost ROC Curve")
+  ![Heart Disease XGBoost ROC Curve](images/HeartDisease/HeartDisease_XGBoost_roc.png?raw=true "Heart Disease XGBoost ROC Curve")
 
 ### Comparisons
 
