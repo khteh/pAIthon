@@ -64,7 +64,6 @@ class CharacterGenerationRNN():
         self._user_input = user_input
         self._Tx = tx
         self._stride = stride
-        InitializeGPU()
         self._PrepareData()
 
     def _PrepareData(self):
@@ -524,6 +523,7 @@ if __name__ == "__main__":
     parser.add_argument('-t', '--train', type=int, metavar='EPOCHS', help='With -s: fine-tune the Shakespeare model for EPOCHS epochs before generating the poem')
     parser.add_argument('-f', '--freeze', action='store_true', help='With -t: freeze the pretrained LSTM layers and train only the output layer (transfer learning)')
     args = parser.parse_args()
+    InitializeGPU()
     if args.dinasaur:
         chargen = CharacterGenerationRNN("data/dinos.txt", 0.01, args.dinasaur, False)
         clip_test(10)
