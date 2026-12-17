@@ -289,8 +289,8 @@ if __name__ == "__main__":
         signs._jit_compile = False
     signs.BuildModel()
     signs.TrainModel(200, args.grayscale, args.retrain)
-    signs.PredictSign("images/my_handsign0.jpg", 2, args.grayscale)
-    signs.PredictSign("images/my_handsign1.jpg", 1, args.grayscale)
-    signs.PredictSign("images/my_handsign2.jpg", 3, args.grayscale)
-    signs.PredictSign("images/my_handsign3.jpg", 5, args.grayscale)
-    signs.PredictSign("images/my_handsign4.jpg", 5, args.grayscale)
+    signs.PredictSign("images/Classification/my_handsign0.jpg", 2, args.grayscale)
+    signs.PredictSign("images/Classification/my_handsign1.jpg", 1, args.grayscale)
+    signs.PredictSign("images/Classification/my_handsign2.jpg", 3, args.grayscale)
+    signs.PredictSign("images/Classification/my_handsign3.jpg", 5, args.grayscale)
+    signs.PredictSign("images/Classification/my_handsign4.jpg", 5, args.grayscale)
