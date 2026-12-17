@@ -1,13 +1,15 @@
-import logging, numpy
-import matplotlib.pyplot as plt
-import tensorflow as tf
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense
+import os
+os.environ.setdefault("KERAS_BACKEND", "jax")  # Must run before keras is imported. Override with KERAS_BACKEND=tensorflow
+import numpy, keras
+from keras.models import Sequential
+from keras.layers import Dense
 from sklearn.datasets import make_blobs
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.losses import SparseCategoricalCrossentropy
-from tensorflow.keras.optimizers import Adam
+from keras.regularizers import l2
+from keras.losses import SparseCategoricalCrossentropy
+from keras.optimizers import Adam
+from keras.utils import plot_model
 from Activations import softmax
+from utils.TrainingMetricsPlot import PlotModelHistory
 """
 L(y^, y) = -sum(yi * log(y^i)) for all #classes.
 This reduces to L(y^, y) = -yi * log(y^i) for the specific class labelled as true in the traiing dataset.
@@ -15,7 +17,7 @@ So, y^i output from Softmax activation has to be big to make L small.
 J(W,b) = sum(L(y^, y)) / m
 
 SparseCategorialCrossentropy or CategoricalCrossEntropy
-Tensorflow has two potential formats for target values and the selection of the loss defines which is expected.
+Keras has two potential formats for target values and the selection of the loss defines which is expected.
 
 SparseCategorialCrossentropy: expects the target/label to be an integer corresponding to the index. For example, if there are 10 potential target values, y would be between 0 and 9.
 CategoricalCrossEntropy: Expects the target/label value of an example to be one-hot encoded where the value at the target index is 1 while the other N-1 entries are zero. An example with 10 potential target values, where the target is 2 would be [0,0,1,0,0,0,0,0,0,0].    
@@ -47,17 +49,20 @@ def NNSoftmax(X_train, y_train):
         [
             Dense(25, activation = 'relu', kernel_regularizer=l2(0.01)), # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
             Dense(15, activation = 'relu', kernel_regularizer=l2(0.01)),
-            Dense(4)   # Linear activation ("pass-through") if not specified
-        ]
+            Dense(4, activation = 'softmax')   # The softmax turns the 4 outputs into probabilities, as SparseCategoricalCrossentropy() (from_logits=False) expects
+        ],
+        name="NNSoftmax"
     )
     model.compile(
-        loss=SparseCategoricalCrossentropy(), # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
+        # from_logits=False: the outputs must already be probabilities
+        loss=SparseCategoricalCrossentropy(), # Cross-entropy loss: -log(f(X)[y]), the log of the probability given to the true class y. Keras clips the probabilities to [1e-7, 1 - 1e-7] before the log
         optimizer=Adam(0.001), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
     )
-    model.fit(
+    history = model.fit(
         X_train, y_train,
         epochs=10
     )
+    _plot(model, history, "Softmax in the output layer")
     # Because the softmax is integrated into the output layer, the output is a vector of probabilities.
     p_nonpreferred = model.predict(X_train)
     print(f"two example output vectors:\n {p_nonpreferred[:2]}")
@@ -84,35 +89,52 @@ def NNStableSoftmax(X_train, y_train):
             Dense(25, activation = 'relu', kernel_regularizer=l2(0.01)), # Decrease to fix high bias; Increase to fix high variance.
             Dense(15, activation = 'relu', kernel_regularizer=l2(0.01)),
             Dense(4, activation = 'linear') # Linear activation ("pass-through") if not specified
-        ]
+        ],
+        name="NNStableSoftmax"
     )
     preferred_model.compile(
-        loss=SparseCategoricalCrossentropy(from_logits=True),  # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
+        # from_logits=True: the outputs are raw scores.
+        loss=SparseCategoricalCrossentropy(from_logits=True),  # Cross-entropy loss: -log(softmax(z)[y]), computed from the logits z with log_softmax, without forming the probabilities first
         optimizer=Adam(0.001), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
     )
-    preferred_model.fit(
+    history = preferred_model.fit(
         X_train,y_train,
         epochs=10
     )
+    _plot(preferred_model, history, "Softmax in the loss (logits)")
     # Notice that in this model, the outputs are not probabilities, but can range from large negative numbers to large positive numbers. The output must be sent through a softmax when performing a prediction that expects a probability. 
     p_preferred = preferred_model.predict(X_train)
     print(f"two example output vectors:\n {p_preferred[:2]}")
     print("largest value", numpy.max(p_preferred), "smallest value", numpy.min(p_preferred))
     
     # The output predictions are NOT probabilities! If probabilities are the desired output, the output should be processed by a softmax.
-    sm_preferred = tf.nn.softmax(p_preferred).numpy()
+    sm_preferred = keras.ops.convert_to_numpy(keras.ops.softmax(p_preferred))
     print(f"two example output vectors:\n {sm_preferred[:2]}")
     print("largest value", numpy.max(sm_preferred), "smallest value", numpy.min(sm_preferred))
     # To select the most likely category, the softmax is not required. One can find the index of the largest output using np.argmax().
     for i in range(5):
         print( f"{p_preferred[i]}, category: {numpy.argmax(p_preferred[i])}")
 
+def _plot(model, history, title: str):
+    """The model diagram and the training history, in output/Softmax_<model name>.png and output/Softmax_<model name>_history.png"""
+    os.makedirs("output", exist_ok=True) # plot_model() doesn't create the folder
+    plot_model(
+        model,
+        to_file=f"output/Softmax_{model.name}.png",
+        show_shapes=True,
+        show_dtype=True,
+        show_layer_names=True,
+        rankdir="TB",
+        show_layer_activations=True)
+    PlotModelHistory(title, history, f"output/Softmax_{model.name}_history.png")
+
 def SoftmaxTests():
     v = numpy.array([333, 444, 555, 666, 777, 888, 999]).astype('float64')
     print(f"\n")
     print(f"softmax(v): {softmax(v)}")
     print(f"softmax(v - max(v)): {softmax(v - numpy.max(v))}")
-    assert (softmax(v) == softmax(v - numpy.max(v))).all() # Assertion error
+    # Activations.softmax() subtracts max(v) itself, to avoid overflow in exp(), so both calls compute exactly the same thing
+    assert (softmax(v) == softmax(v - numpy.max(v))).all()
 
 if __name__ == "__main__":
     X_train, y_train = PrepareData()

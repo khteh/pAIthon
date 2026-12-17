@@ -100,15 +100,29 @@ def softmax(z):
     where function g is the softmax function. The softmax function is defined as:
     g(z) = e^Z / sum(e^Z)
 
-    Let Z = x - max(x)
-    e^(x - max(x)) = e^x * e^-max(x) 
-                   = e^x  / e^max(x)
-    g(Z) = g(x - max(x)) = (e^x  / e^max(x)) / sum(e^x  / e^max(x)) 
-                         = (e^x  / e^max(x)) / ((1  / e^max(x)) * sum(e^x)) 
-                         = ((e^x  / e^max(x)) / sum(e^x)) * e^max(x) 
-                         = e^x / sum(e^x)
-                         = g(x)
+    softmax(v - c)ᵢ = e^(vᵢ - c) / (e^(v₁ - c) + … + e^(vₙ - c))
+                    = (e^(vᵢ) · e^(-c)) / (e^(-c) · (e^(v₁) + … + e^(vₙ)))
+                    = e^(vᵢ) / (e^(v₁) + … + e^(vₙ))
+                    = softmax(v)ᵢ    
     So, softmax(x) = softmax(1 - whatever)
+
+    Input	                    Softmax
+    [1, 2, 3]	                [0.090, 0.245, 0.665]
+    [1, 2, 3] - 3 = [-2, 11, 0]	[0.090, 0.245, 0.665]
+
+    The gaps between the inputs are the same (1 and 1), so the probabilities are the same.
+
+    Call	            z	                max(z)	z - max(z), what reaches exp
+    softmax(v)	        [333, 444, …, 999]	999	    [-666, -555, …, 0]
+    softmax(v - max(v))	[-666, -555, …, 0]	0	    [-666, 555, …, 0]
+
+    Both calls hand identical numbers to exp(), so every step afterwards is identical too, bit for bit.
+
+    Why the function subtracts the maximum. Without that step, softmax(v) would compute e⁹⁹⁹. The largest float64 is about 1.8 x 10³⁰⁸, which is e^709.78, so e⁹⁹⁹ overflows to inf. 
+    Dividing inf by inf gives nan. The two calls would then disagree, because nan isn't equal to anything, itself included, and the assertion would fail. 
+    Subtracting the maximum makes the largest exponent e⁰ = 1, so nothing can overflow, and by the cancellation above, the result is unchanged.
+
+    softmax doesn't care about a constant shift, and that the implementation avoids overflow by shifting by the maximum itself.
     """
     try:
         ez = numpy.exp(z - numpy.max(z)) # Element-size exponential. math.exp won't work as it expects scalar input parameter
