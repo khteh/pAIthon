@@ -1,4 +1,4 @@
-import numpy, tensorflow as tf
+import numpy
 def positional_encoding(positions, d_model):
     """
     Precomputes a matrix with all the positional encodings.
@@ -8,7 +8,8 @@ def positional_encoding(positions, d_model):
         d_model (int): Encoding size 
     
     Returns:
-        pos_encoding (tf.Tensor): A matrix of shape (1, position, d_model) with the positional encodings
+        pos_encoding (numpy.ndarray): A float32 matrix of shape (1, position, d_model) with the positional encodings.
+            A NumPy array works with every Keras backend: Keras ops and layers take it as a constant.
     """
     position = numpy.arange(positions)[:, numpy.newaxis]
     k = numpy.arange(d_model)[numpy.newaxis, :]
@@ -25,4 +26,4 @@ def positional_encoding(positions, d_model):
     angle_rads[:, 1::2] = numpy.cos(angle_rads[:, 1::2])
     
     pos_encoding = angle_rads[numpy.newaxis, ...]
-    return tf.cast(pos_encoding, dtype=tf.float32)
+    return pos_encoding.astype(numpy.float32)

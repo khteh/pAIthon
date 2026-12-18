@@ -333,10 +333,17 @@ What it shows:
   2. "Do they enjoy eating the desert?", "Do they like hiking in the desert?"
      Prediction: False
 
-## Transformer Text Summarization
+## Transformer
+
+### Text Summarization
 
 - Encoder-Decoder Transformer architecture
   ![Text Summarizer Architecture](images/Transformer/TransformerTextSummarizer.png?raw=true "Text Summarizer Architecture")
+
+### Question Answering
+
+- Encoder-Decoder Transformer architecture
+  ![Question Answering Architecture](images/Transformer/QuestionAnswering.png?raw=true "Question Answering Architecture")
 
 ## Semantic Image Segmentation UNet
 
