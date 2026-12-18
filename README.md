@@ -336,6 +336,7 @@ What it shows:
 ## Transformer Text Summarization
 
 - Encoder-Decoder Transformer architecture
+  ![Text Summarizer Architecture](images/Transformer/TransformerTextSummarizer.png?raw=true "Text Summarizer Architecture")
 
 ## Semantic Image Segmentation UNet
 
