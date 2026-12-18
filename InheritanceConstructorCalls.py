@@ -26,8 +26,8 @@ class Calls(Base):
 if __name__ == "__main__":
     nocall:NoCall = NoCall()        # prints only "NoCall.__init__". Base.__init__ never runs, so the object has no .ready
     # Assert attribute IS absent
-    assert not hasattr(nocall, "ready"), "Attribute is missing"
+    assert not hasattr(nocall, "ready"), f"Unexpected 'ready' attribute!"
     print()
     call: Calls = Calls()         # "Calls.__init__ before", "Base.__init__", "Calls.__init__ after"
     # Assert attribute IS present
-    assert hasattr(call, "ready"), "Attribute is missing"
+    assert hasattr(call, "ready"), f"Attribute is missing"
