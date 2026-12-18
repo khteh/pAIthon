@@ -8,12 +8,14 @@ def CreateTensorBoardCallback(name:str):
     logdir = Path(f"logs/{name}/{datetime.now().strftime("%Y-%m-%d-%H%M%S")}")
     return TensorBoard(logdir)
 
-def CreateCircuitBreakerCallback(monitor:str="accuracy", mode:str='max', patience:int = 3, restore_best_weights:bool=True):
+def CreateCircuitBreakerCallback(monitor:str="accuracy", mode:str='max', patience:int = 3, restore_best_weights:bool=True, verbose:int = 1):
     """
     Early-stopping callback which could help prevent overfitting by stopping the training once certain evaluation metrics stop improving / start to plateau.
     Without restore_best_weights, training stops patience epochs after the best epoch, and that later, worse model is the one that gets saved. Over a long run this matters.
+    verbose: 0 prints nothing. Any other value prints "Epoch N: early stopping" when it stops, and "Restoring model weights from the end of the best epoch: M"
+             with restore_best_weights. EarlyStopping only checks verbose > 0: 1 and 2 behave the same. It's an int to match Keras' verbose convention.
     """
-    return EarlyStopping(monitor=monitor, mode=mode, patience=patience, restore_best_weights=restore_best_weights)
+    return EarlyStopping(monitor=monitor, mode=mode, patience=patience, restore_best_weights=restore_best_weights, verbose=verbose)
 
 def CreateLearningRateScheduleCallback(monitor:str="val_loss", mode:str="min", factor:float=0.5, patience:int=5, min_lr:float=1e-6,
                                        strategy:str="plateau", initial_lr:float=None, epochs:int=None):
