@@ -1,4 +1,4 @@
-import tensorflow as tf
+from keras import ops
 def create_look_ahead_mask(sequence_length):
     """
     Returns a lower triangular matrix filled with ones. This helps softmax computation give the appropriate weights to the words in the input sequence.
@@ -7,9 +7,9 @@ def create_look_ahead_mask(sequence_length):
         sequence_length (int): matrix size
     
     Returns:
-        mask (tf.Tensor): binary tensor of size (sequence_length, sequence_length)
+        mask (Tensor): float32 binary tensor of size (1, sequence_length, sequence_length)
     """
-    return tf.linalg.band_part(tf.ones((1, sequence_length, sequence_length)), -1, 0)
+    return ops.tril(ops.ones((1, sequence_length, sequence_length), dtype="float32"))
 
 def create_padding_mask(decoder_token_ids):
     """
@@ -19,10 +19,10 @@ def create_padding_mask(decoder_token_ids):
         decoder_token_ids (matrix like): matrix of size (n, m)
     
     Returns:
-        mask (tf.Tensor): binary tensor of size (n, 1, m)
+        mask (Tensor): float32 binary tensor of size (n, 1, m): 0 where the token id is 0 (padding), 1 elsewhere
     """    
-    seq = 1 - tf.cast(tf.math.equal(decoder_token_ids, 0), tf.float32)
+    seq = 1 - ops.cast(ops.equal(decoder_token_ids, 0), "float32")
 
     # add extra dimensions to add the padding to the attention logits. 
     # this will allow for broadcasting later when comparing sequences
-    return seq[:, tf.newaxis, :] 
+    return ops.expand_dims(seq, axis=1)

@@ -49,6 +49,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "jax[cuda13]>=0.12.1",
     "scikit-surprise>=1.1.5",
+    "sentencepiece>=0.2.3",
 ]
 
 [dependency-groups]

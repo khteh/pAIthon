@@ -1,61 +1,66 @@
-import argparse, json, string, numpy, pandas as pd, tensorflow as tf, matplotlib.pyplot as plt, time, textwrap, tensorflow_text as tf_text
+import argparse, json, os, string, textwrap, numpy
+os.environ.setdefault("KERAS_BACKEND", "jax")
+import tensorflow as tf # tf.data only
+# Google's SentencePiece library: reads the same models/sentencepiece.model as tensorflow_text's SentencepieceTokenizer did, and gives the same token ids.
+# tensorflow_text has no wheel for Python 3.14. This one is plain Python, so it works with any backend.
+import sentencepiece
 from pathlib import Path
-from tqdm import tqdm
-from termcolor import colored
-from tensorflow.keras.models import load_model
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.preprocessing.sequence import pad_sequences
-from tensorflow.keras.preprocessing.text import Tokenizer
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.losses import SparseCategoricalCrossentropy
-from tensorflow.keras.metrics import Mean
-from Transformer.EncoderLayer import EncoderLayer
-from Transformer.Encoder import Encoder
-from Transformer.Decoder import Decoder
-from Transformer.DecoderLayer import DecoderLayer
+from keras.models import load_model
+from keras.optimizers import Adam
+from keras.utils import pad_sequences
 from Transformer.NLPTransformer import NLPTransformer
 from Transformer.CustomSchedule import CustomSchedule
-from Transformer.masks import *
 from utils.GPU import InitializeGPU
+from utils.TermColour import bcolors
+from utils.TrainingMetricsPlot import PlotModelHistory
+from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateTensorBoardCallback
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
-#os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 wrapper = textwrap.TextWrapper(width=70)
 
 class QuestionAnswering():
     """
-    Transformer Text Summarizer
+    Transformer Question Answering, trained from scratch in two phases:
+    1. Pretraining on C4 web texts (data/QuestionAnswering/c4-en-10k.jsonl): T5-style masked-span prediction, where the model learns general English.
+       95% of the texts train the model, 5% are the validation set.
+    2. Fine-tuning on SQuAD 2.0: "question: <Q> context: <P>" -> "answer: <A>".
+       SQuAD publishes only train-v2.0.json and dev-v2.0.json; its own test set is hidden. So 5% of the train-v2.0.json articles are held out as the validation set,
+       split by article so the same paragraph never appears in both, and dev-v2.0.json is the test set: evaluate() once, after training.
+    Each phase stops early when its validation loss stops improving, and keeps the weights of its best epoch.
     """
     _path:str = None
     _model_path:str = None
-    _weights_path:str = None
     _encoder_maxlen: int = None
     _decoder_maxlen: int = None
     _batch_size:int = None
     _buffer_size:int = None
-    # Data
-    _dataset = None
-
-    _train_json_dataset = None
+    _validation_fraction: float = 0.05 # share of the C4 texts and of the SQuAD training articles held out as validation sets
+    # Length the C4 texts are cut to before masking, shorter than encoder_maxlen: a text of n tokens gives a target of about 0.28 n tokens (the masked 15%, their sentinels
+    # and EOS), and targets are cut at decoder_maxlen. Cut to 110 tokens, 99% of the targets have at most 47 tokens, and only 0.2% exceed decoder_maxlen = 50.
+    # Cut to 256 tokens, 64% of them would lose their end: the last masked spans, and the EOS that teaches the model where to stop.
+    _c4_maxlen: int = 110
+    # C4 pretraining data
+    _json_dataset = None
+    _tokenized_text = None
+    _sentinels = None
+    _inputs_targets_pairs = None
+    _c4_dataset = None
+    _c4_val_dataset = None
+    # SQuAD fine-tuning data
     _train_data = None
     _train_targets = None
-    _train_inputs: None
-    _train_labels = None
-    _train_labels = None
-
-    _test_json_dataset = None
+    _val_data = None
+    _val_targets = None
     _test_data = None
     _test_targets = None
-    _test_inputs: None
-    _test_labels = None
-    _test_labels = None
+    _dataset = None
+    _val_dataset = None
+    _test_dataset = None
 
-    _filters: str = '!"#$%&()*+,-./:;<=>?@\\^_`{|}~\t\n'
-    _oov_token:str = '[UNK]'
     _vocab_size: int = None
     _learning_rate: float = None
-    _tokenizer: Tokenizer = None
+    _dropout_rate: float = None
     # Define the model parameters
     _num_layers = 2
     _embedding_dim = 128
@@ -63,21 +68,13 @@ class QuestionAnswering():
     _num_heads = 2
     _positional_encoding_length = 256
 
-    _tokenizer = None
+    _tokenizer: sentencepiece.SentencePieceProcessor = None
     _eos = None
-    _tokenized_text = None
-    _sentinels = None
-    _inputs_targets_pairs = None
     _model: NLPTransformer = None
     _saved_model: bool = False
-    _loss_object: SparseCategoricalCrossentropy = None
-    _train_loss: Mean = None
-    _optimizer = None
-    _losses = None # Store the losses for plotting them against epochs
-    def __init__(self, path, model_path:str, weights_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
+    def __init__(self, path, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
         self._path = path
         self._model_path = model_path
-        self._weights_path = weights_path
         # Define the model parameters
         self._num_layers = num_layers
         self._embedding_dim = embedding_dim
@@ -85,13 +82,20 @@ class QuestionAnswering():
         self._num_heads = num_heads
         self._positional_encoding_length = positional_encoding_length
         self._learning_rate = learning_rate
+        self._dropout_rate = dropout_rate
         self._batch_size = batch_size
         self._buffer_size = buffer_size
         # Limit the size of the input and output data for being able to run it in this environment.
         self._encoder_maxlen = encoder_maxlen
         self._decoder_maxlen = decoder_maxlen
-        self._PrepareData()
-        self._vocab_size = int(self._tokenizer.vocab_size())
+        # Special tokens: PAD, EOS = 0, 1
+        self._tokenizer = sentencepiece.SentencePieceProcessor(model_file="models/sentencepiece.model")
+        self._vocab_size = self._tokenizer.vocab_size()
+        self._eos = self._tokenizer.piece_to_id("</s>")
+        print(f"Vocabulary: {self._vocab_size}, EOS: {self._eos}")
+        self._sentinels = self._get_sentinels(display=True)
+        # SQuAD is needed for the test set even when a saved model is used. The C4 pretraining data is only prepared when the model trains: see TrainModel()
+        self._LoadSquadDataset()
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._saved_model = True
@@ -101,6 +105,7 @@ class QuestionAnswering():
         print(f"\n=== {self.BuildModel.__name__} ===")
         if not self._model:
             # Initialize the model
+            # def __init__(self, num_layers, embedding_dim, num_heads, fully_connected_dim, input_vocab_size, target_vocab_size, max_positional_encoding_input, max_positional_encoding_target, dropout_rate=0.1, layernorm_eps=1e-6, **kwargs):
             self._model = NLPTransformer(
                 self._num_layers, 
                 self._embedding_dim, 
@@ -110,106 +115,105 @@ class QuestionAnswering():
                 self._vocab_size, 
                 self._positional_encoding_length, 
                 self._positional_encoding_length,
+                self._dropout_rate
             )
-            self._LoadWeights(self._weights_path) # Only load a pretrained weights on fresh model.
-        self._model.summary()
+        # A model called with a tuple can't be built from a shape (build()): one call on padding builds the weights
+        self._model((numpy.zeros((1, self._encoder_maxlen), dtype="int32"), numpy.zeros((1, self._decoder_maxlen - 1), dtype="int32")))
+        # summary() and plot_model() can't see inside the subclassed model ("?" shapes): Plot() prints the summary of its functional view, and plots it
+        self._model.Plot(self._encoder_maxlen, self._decoder_maxlen - 1, "output/QuestionAnswering.png")
 
-    def TrainModel(self, epochs:int, retrain:bool = False):
+    def TrainModel(self, pretrain_epochs:int, finetune_epochs:int, retrain:bool = False):
+        """
+        Trains a fresh model in two phases: pretraining on C4, then fine-tuning on SQuAD. The epochs are upper limits: each phase stops early.
+        Then evaluates the model on the test set (dev-v2.0.json).
+
+        Phase	Dataset	                                        Training	                        Validation	                        Test
+        1.      Pretraining	C4 (c4-en-10k.jsonl, 10,000 texts)	9,500 texts (95%)	                500 texts (5%)	                    none
+        2.      Fine-tuning	SQuAD 2.0	                        420 articles of train-v2.0.json: 	22 articles of train-v2.0.json: 	all of dev-v2.0.json: 
+                                                                82,229 question/answer pairs        4,592 pairs                         35 articles, 5,928 pairs
+        How to read it:
+        1. "5%" means different things in the two datasets. For C4, it's 5% of the texts: 500 of 10,000. For SQuAD, it's 5% of the articles (22 of 442), 
+           split by article so the same paragraph is never in both training and validation. Articles have different numbers of questions, 
+           so those 22 articles hold 4,592 pairs, 5.3% of the 86,821 answerable pairs.
+        2. Only answerable questions are used. _ParseSquad() skips the questions SQuAD 2.0 marks as impossible, so the counts above are answerable pairs only.
+        3. C4 has no test set, on purpose. Pretraining isn't the task you want measured. It only prepares the model for fine-tuning, and its validation set exists only to decide when to stop. 
+           The one number that measures the result is the test loss on dev-v2.0.json, after fine-tuning.
+        4. Both splits are fixed. They use numpy.random.default_rng(0), so every run trains and validates on the same texts and articles, and runs stay comparable. 
+           The masking of the C4 texts is still random in each run, since it uses the unseeded rng.
+
+        So in total: 9,500 + 500 C4 texts for pretraining, then 82,229 + 4,592 SQuAD pairs for fine-tuning, and 5,928 SQuAD pairs for the final test.        
+        """
         print(f"\n=== {self.TrainModel.__name__} ===")
         if not self._saved_model or retrain:
-            self._LoadSquadDataset()
-            #self._learning_rate = CustomSchedule(embedding_dim)
-            self._optimizer = Adam(self._learning_rate, beta_1=0.9, beta_2=0.98, epsilon=1e-9)
-            self._loss_object = SparseCategoricalCrossentropy(from_logits=False, reduction='none') # The label is a single integer representing the index of the correct class.
-            self._train_loss = Mean(name='train_loss')
-            self._losses = [] # Here you will store the losses, so you can later plot them
-            for epoch in tqdm(range(epochs)):
-                start = time.time()
-                self._train_loss.reset_states()
-                number_of_batches=len(list(enumerate(self._dataset)))
-                for (batch, (inp, tar)) in enumerate(self._dataset):
-                    print(f'Epoch {epoch+1}, Batch {batch+1}/{number_of_batches}', end='\r')
-                    self._model.train_step(inp, tar, self._loss_object, self._optimizer, self._train_loss)
-                
-                print (f'Epoch {epoch+1}, Loss {self._train_loss.result():.4f}')
-                self._losses.append(self._train_loss.result())
-                print (f'Time taken for one epoch: {time.time() - start} sec')
-            plt.figure(figsize=(10, 10), constrained_layout=True)
-            plt.plot(self._losses)
-            plt.ylabel('Loss')
-            plt.xlabel('Epoch')
-            plt.show()
-            plot_model(
-                self._model,
-                to_file="output/QuestionAnswering.png",
-                show_shapes=True,
-                show_dtype=True,
-                show_layer_names=True,
-                rankdir="TB",
-                expand_nested=True,
-                show_layer_activations=True)
+            self._PrepareData()
+            #self._learning_rate = CustomSchedule(self._embedding_dim)
+            # 1. Pretraining on C4: masked-span prediction
+            self._Fit(self._c4_dataset, self._c4_val_dataset, pretrain_epochs, "QuestionAnswering_C4", "Question Answering C4 Pretraining")
+            # 2. Fine-tuning on SQuAD, from the pretrained weights. A new optimizer: its moment estimates from pretraining belong to a different task
+            self._Fit(self._dataset, self._val_dataset, finetune_epochs, "QuestionAnswering_SQuAD", "Question Answering SQuAD Fine-tuning")
             if self._model_path:
                 self._model.save(self._model_path) #https://github.com/tensorflow/tensorflow/issues/102475
                 print(f"Model saved to {self._model_path}.")
+        if not self._model.compiled:
+            self._model.compile(loss=NLPTransformer.Loss())
+        test_loss = self._model.evaluate(NLPTransformer.TrainingDataset(self._test_dataset), verbose=0)
+        print(f"Test loss: {test_loss:.4f}")
+
+    def _Fit(self, dataset, val_dataset, epochs:int, log_name:str, title:str):
+        """
+        One training phase: compile() with a new Adam optimizer, then fit() with early stopping on the validation loss.
+        """
+        print(f"\n=== {title} ===")
+        optimizer = Adam(self._learning_rate, beta_1=0.9, beta_2=0.98, epsilon=1e-9)
+        # The loss leaves out the padding (ignore_class=0) and takes the logits of the model (from_logits=True). See NLPTransformer.Loss()
+        self._model.compile(optimizer=optimizer, loss=NLPTransformer.Loss())
+        # Stop when the validation loss hasn't improved for 10 epochs, and keep the weights of the epoch with the lowest validation loss
+        circuit_breaker = CreateCircuitBreakerCallback(monitor="val_loss", mode="min", patience=10)
+        # The losses per epoch, for TensorBoard: logs/<log_name>/<date-time>. Run: tensorboard --logdir logs
+        tensorboard = CreateTensorBoardCallback(log_name)
+        # fit() takes ((input, target[:, :-1]), target[:, 1:]): see NLPTransformer.TrainingDataset()
+        history = self._model.fit(NLPTransformer.TrainingDataset(dataset), validation_data=NLPTransformer.TrainingDataset(val_dataset), epochs=epochs, callbacks=[circuit_breaker, tensorboard],
+                                  shuffle=False) # the training datasets already reshuffle every epoch (.shuffle(reshuffle_each_iteration=True)): fit() can't shuffle a tf.data.Dataset
+        PlotModelHistory(title, history)
 
     def GetTestData(self, index):
-        return self._test_inputs[index], self._test_labels[index]
-    
-    def answer_question(self, question):
+        """
+        The question with its context, and the expected answer, of a test pair (dev-v2.0.json)
+        """
+        return self._test_data[index], self._test_targets[index]
+
+    def GetRandomTestData(self):
+        return self.GetTestData(rng.choice(len(self._test_data)))
+
+    def answer_question(self, question:str):
         """
         A function for question answering using the transformer model
         Arguments:
-            question (tf.Tensor): Input data with question and context
-            model (tf.keras.model): The transformer model
-            tokenizer (function): The SentencePiece tokenizer
-            encoder_maxlen (number): Max length of the encoded sequence
-            decoder_maxlen (number): Max length of the decoded sequence
+            question (str): "question: <Q> context: <P>"
         Returns:
-            _ (str): The answer to the question
+            _ (str): The answer to the question, "answer: <A>"
         """
         # QUESTION SETUP
-        
-        # Tokenize the question
-        tokenized_question = self._tokenizer.tokenize(question)
-        
-        # Add an extra dimension to the tensor
-        tokenized_question = tf.expand_dims(tokenized_question, 0) 
-        
-        # Pad the question tensor
-        padded_question = pad_sequences(tokenized_question, maxlen=self._encoder_maxlen, padding='post', truncating='post') 
+        # Tokenize the question, and pad or cut it to encoder_maxlen
+        padded_question = pad_sequences([self._tokenizer.encode(question)], maxlen=self._encoder_maxlen, padding='post', truncating='post').astype("int32")
         # ANSWER SETUP
-        
-        # Tokenize the answer
-        # Hint: All answers begin with the string "answer: "
-        tokenized_answer = self._tokenizer.tokenize("answer: ")
-        
-        # Add an extra dimension to the tensor
-        tokenized_answer = tf.expand_dims(tokenized_answer, 0)
-        
-        # Get the id of the EOS token
-        eos = self._tokenizer.string_to_id("</s>") 
-        
-        # Loop for decoder_maxlen iterations
-        for i in range(self._decoder_maxlen):
-            
-            # Predict the next word using the model, the input document and the current state of output
-            next_word = self._model.NextWord(padded_question, tokenized_answer)
-            
-            # Concat the predicted next word to the output 
-            tokenized_answer = tf.concat([tokenized_answer, next_word], axis=1)
-            
+        # All answers begin with the string "answer: ". The answer so far is padded to the length the model trained on (decoder_maxlen - 1), so every step runs
+        # the same compiled function (predict_on_batch()): an answer that grows by one token per step would compile (JAX) or trace (TensorFlow) once per length.
+        # The padding comes after the last token, and the look-ahead mask stops the model from seeing it. See TextSummarizer.Summarize()
+        prefix = self._tokenizer.encode("answer: ")
+        answer = numpy.zeros((1, self._decoder_maxlen - 1), dtype="int32")
+        answer[0, :len(prefix)] = prefix
+        length = len(prefix)
+        while length < answer.shape[1]:
+            # Predict the next token from the logits at the last position of the answer so far
+            logits = self._model.predict_on_batch((padded_question, answer)) # (1, decoder_maxlen - 1, vocab_size)
+            next_word = int(numpy.argmax(logits[0, length - 1]))
             # The text generation stops if the model predicts the EOS token
-            if next_word == eos:
-                break 
-        return tokenized_answer 
-    
-    def _LoadWeights(self, path:str):
-        """
-        Load a pretrained weights which was trained for a longer period of time. This saves time.
-        """
-        print(f"\n=== {self._LoadWeights.__name__} ===")
-        if self._model and len(path) and Path(path).exists() and Path(path).is_file():
-            self._model.load_weights(path)
+            if next_word == self._eos:
+                break
+            answer[0, length] = next_word
+            length += 1
+        return self._tokenizer.decode(answer[0, :length].tolist())
 
     def _PrepareData(self):
         """
@@ -224,7 +228,9 @@ class QuestionAnswering():
         For the purpose of pretaining the T5 model, you will only use the `content` of each entry. In the following code, you filter only the field `text` from all the entries in the dataset. This is the data that you will use to create the `inputs` and `targets` of your language model.
         The [SentencePieceTokenizer](https://www.tensorflow.org/text/api_docs/python/text/SentencepieceTokenizer), used in the code snippet, tokenizes text into subword units, enhancing handling of complex word structures, out-of-vocabulary words, and multilingual support. 
         It simplifies preprocessing, ensures consistent tokenization, and seamlessly integrates with machine learning frameworks.
-        In this task, a SentencePiece model is loaded from a file, which is used to tokenize text into subwords represented by integer IDs.        
+        In this task, a SentencePiece model is loaded from a file, which is used to tokenize text into subwords represented by integer IDs.
+        Each text is cut to its first _c4_maxlen tokens before it is masked, so that its target fits in decoder_maxlen tokens: see _c4_maxlen.
+        This also keeps every masked span inside the text the encoder reads (_c4_maxlen <= encoder_maxlen).
         """
         print(f"\n=== {self._PrepareData.__name__} ===")
         # Load example jsons
@@ -240,84 +246,73 @@ class QuestionAnswering():
 
         # Print the first text example
         print(natural_language_texts[0])
-
-        # Special tokens
-        # PAD, EOS = 0, 1
-        with open("./models/sentencepiece.model", "rb") as f:
-            pre_trained_tokenizer = f.read()
-            
-        self._tokenizer = tf_text.SentencepieceTokenizer(pre_trained_tokenizer, out_type=tf.int32)
-        self._eos = self._tokenizer.string_to_id("</s>").numpy()
-        print("EOS: " + str(self._eos))
-        self._tokenized_text = [(list(self._tokenizer.tokenize(word).numpy()), word) for word in natural_language_texts[2].split()]
-        self._sentinels = self._get_sentinels(display=True)
-        # Apply tokenize_and_mask
-        self._inputs_targets_pairs = [self._tokenize_and_mask(text.encode('utf-8', errors='ignore').decode('utf-8')) 
-                                for text in natural_language_texts[0:2000]]
+        self._tokenized_text = [(self._tokenizer.encode(word), word) for word in natural_language_texts[2].split()]
+        # Apply tokenize_and_mask to all the texts
+        self._inputs_targets_pairs = [self._tokenize_and_mask(text.encode('utf-8', errors='ignore').decode('utf-8')) for text in natural_language_texts]
         # Print 3 samples. We print inputs with less than 100 tokens. It is just to give you and idea of the process
         self._display_input_target_pairs(filter(lambda x: len(x[0]) < 100, self._inputs_targets_pairs[0:12]), wrapper)
-        self._inputs = pad_sequences([x[0] for x in self._inputs_targets_pairs], maxlen=self._encoder_maxlen, padding='post', truncating='post')
-        self._targets = pad_sequences([x[1] for x in self._inputs_targets_pairs], maxlen=self._decoder_maxlen, padding='post', truncating='post')
+        # Hold out a random validation_fraction of the texts as the validation set
+        order = numpy.random.default_rng(0).permutation(len(self._inputs_targets_pairs)) # a fixed seed: the same split in every run
+        val_count = int(len(order) * self._validation_fraction)
+        val_pairs = [self._inputs_targets_pairs[i] for i in order[:val_count]]
+        train_pairs = [self._inputs_targets_pairs[i] for i in order[val_count:]]
+        print(f"C4: {len(train_pairs)} training texts, {len(val_pairs)} validation texts")
+        self._c4_dataset = self._Dataset([x[0] for x in train_pairs], [x[1] for x in train_pairs]).shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._c4_val_dataset = self._Dataset([x[0] for x in val_pairs], [x[1] for x in val_pairs]).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
 
-        self._inputs = tf.cast(self._inputs, dtype=tf.int32)
-        self._targets = tf.cast(self._targets, dtype=tf.int32)
-
-        # Create the final training dataset.
-        self._dataset = tf.data.Dataset.from_tensor_slices((self._inputs, self._targets)).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
-        
     def _LoadSquadDataset(self):
         """
         Now,  you are going to fine tune the pretrained model for Question Answering using the [SQUad 2.0 dataset](https://rajpurkar.github.io/SQuAD-explorer/).
 
-        SQuAD, short for Stanford Question Answering Dataset, is a dataset designed for training and evaluating question answering systems. It consists of real questions posed by humans on a set of Wikipedia articles, where the answer to each question is a specific span of text within the corresponding article.
+        SQuAD, short for Stanford Question Answering Dataset, is a dataset designed for training and evaluating question answering systems. 
+        It consists of real questions posed by humans on a set of Wikipedia articles, where the answer to each question is a specific span of text within the corresponding article.
 
         SQuAD 1.1, the previous version of the SQuAD dataset, contains 100,000+ question-answer pairs on about 500 articles.
         SQuAD 2.0, contains 50.000 additional questions that are not meant to be answered. This extra set of questions can help to train models to detect unanswerable questions.
+        SQuAD publishes only train-v2.0.json and dev-v2.0.json: its test set is hidden. A random validation_fraction of the train-v2.0.json articles is the validation set,
+        split by article so the same paragraph never appears in both, and dev-v2.0.json is the test set.
         """
         print(f"\n=== {self._LoadSquadDataset.__name__} ===")
         with open(f'{self._path}/train-v2.0.json', 'r') as f:
-            self._train_json_dataset = json.load(f)
-        self._train_json_dataset = self._train_json_dataset['data']
-        print('Number of articles (training): ' + str(len(self._train_json_dataset)))
-        self._train_data, self._train_targets = self._ParseSquad(self._train_json_dataset)
-        print("Number of question/answer pairs: " + str(len(self._train_data)))
-        print('\nFirst Q/A pair:\n\ninputs: ' + colored(self._train_data[0], 'blue'))
-        print('\ntargets (training): ' + colored(self._train_targets[0], 'green'))
-        print('\nLast Q/A pair:\n\ninputs: ' + colored(self._train_data[-1], 'blue'))
-        print('\ntargets: ' + colored(self._train_targets[-1], 'green'))
+            train_json_dataset = json.load(f)['data']
+        order = numpy.random.default_rng(0).permutation(len(train_json_dataset)) # a fixed seed: the same split in every run
+        val_count = max(1, int(len(order) * self._validation_fraction))
+        val_articles = [train_json_dataset[i] for i in order[:val_count]]
+        train_articles = [train_json_dataset[i] for i in order[val_count:]]
+        print(f'Number of articles: {len(train_articles)} training, {len(val_articles)} validation')
+        self._train_data, self._train_targets = self._ParseSquad(train_articles)
+        self._val_data, self._val_targets = self._ParseSquad(val_articles)
+        print(f"Number of question/answer pairs: {len(self._train_data)} training, {len(self._val_data)} validation")
+        print(f'\nFirst Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._train_data[0]}{bcolors.DEFAULT}')
+        print(f'\ntargets (training): {bcolors.OKGREEN}{self._train_targets[0]}{bcolors.DEFAULT}')
+        print(f'\nLast Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._train_data[-1]}{bcolors.DEFAULT}')
+        print(f'\ntargets: {bcolors.OKGREEN}{self._train_targets[-1]}{bcolors.DEFAULT}')
 
         with open(f'{self._path}/dev-v2.0.json', 'r') as f:
-            self._test_json_dataset = json.load(f)
-        self._test_json_dataset = self._test_json_dataset['data']
-        print('Number of articles (test): ' + str(len(self._test_json_dataset)))
-        self._test_data, self._test_targets = self._ParseSquad(self._test_json_dataset)
+            test_json_dataset = json.load(f)['data']
+        print('Number of articles (test): ' + str(len(test_json_dataset)))
+        self._test_data, self._test_targets = self._ParseSquad(test_json_dataset)
         print("Number of question/answer pairs: " + str(len(self._test_data)))
-        print('\nFirst Q/A pair:\n\ninputs: ' + colored(self._test_data[0], 'blue'))
-        print('\ntargets (test): ' + colored(self._test_targets[0], 'green'))
-        print('\nLast Q/A pair:\n\ninputs: ' + colored(self._test_data[-1], 'blue'))
-        print('\ntargets: ' + colored(self._test_targets[-1], 'green'))
+        print(f'\nFirst Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._test_data[0]}{bcolors.DEFAULT}')
+        print(f'\ntargets (test): {bcolors.OKGREEN}{self._test_targets[0]}{bcolors.DEFAULT}')
+        print(f'\nLast Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._test_data[-1]}{bcolors.DEFAULT}')
+        print(f'\ntargets: {bcolors.OKGREEN}{self._test_targets[-1]}{bcolors.DEFAULT}')
 
-        # pairs for training
-        inputs_str = [self._tokenizer.tokenize(s) for s in self._train_data]
-        targets_str = [tf.concat([self._tokenizer.tokenize(s), [1]], 0) for s in self._train_targets]
+        # Tokenize, and end every target with EOS
+        tokenize = lambda inputs, targets: (self._tokenizer.encode(inputs), [t + [self._eos] for t in self._tokenizer.encode(targets)])
+        self._dataset = self._Dataset(*tokenize(self._train_data, self._train_targets)).shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        # The order wouldn't change the loss. So, there is no need to shuffle the validation and test datasets.
+        self._val_dataset = self._Dataset(*tokenize(self._val_data, self._val_targets)).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
+        self._test_dataset = self._Dataset(*tokenize(self._test_data, self._test_targets)).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
 
-        self._train_inputs = tf.keras.preprocessing.sequence.pad_sequences(inputs_str, maxlen=self._encoder_maxlen, padding='post', truncating='post')
-        self._train_labels = tf.keras.preprocessing.sequence.pad_sequences(targets_str, maxlen=self._decoder_maxlen, padding='post', truncating='post')
-
-        self._train_inputs = tf.cast(self._train_inputs, dtype=tf.int32)
-        self._train_labels = tf.cast(self._train_labels, dtype=tf.int32)
-        
-        self._dataset = tf.data.Dataset.from_tensor_slices((self._train_inputs, self._train_labels)).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
-
-        # pairs for training
-        inputs_str = [self._tokenizer.tokenize(s) for s in self._test_data]
-        targets_str = [tf.concat([self._tokenizer.tokenize(s), [1]], 0) for s in self._test_targets]
-
-        self._test_inputs = tf.keras.preprocessing.sequence.pad_sequences(inputs_str, maxlen=self._encoder_maxlen, padding='post', truncating='post')
-        self._test_labels = tf.keras.preprocessing.sequence.pad_sequences(targets_str, maxlen=self._decoder_maxlen, padding='post', truncating='post')
-
-        self._test_inputs = tf.cast(self._test_inputs, dtype=tf.int32)
-        self._test_labels = tf.cast(self._test_labels, dtype=tf.int32)
+    def _Dataset(self, inputs, targets):
+        """
+        The (input, target) token ids as a tf.data.Dataset, not batched yet: padded or cut to encoder_maxlen and decoder_maxlen.
+        No .cache(): the arrays are already in memory, so a cache would only hold a second copy of them
+        """
+        inputs = pad_sequences(inputs, maxlen=self._encoder_maxlen, padding='post', truncating='post').astype("int32")
+        targets = pad_sequences(targets, maxlen=self._decoder_maxlen, padding='post', truncating='post').astype("int32")
+        return tf.data.Dataset.from_tensor_slices((inputs, targets))
 
     def _ParseSquad(self, dataset):
         """
@@ -386,8 +381,8 @@ class QuestionAnswering():
     def _display_input_target_pairs(self, inputs_targets_pairs, wrapper=textwrap.TextWrapper(width=70)):
         for i, inp_tgt_pair in enumerate(inputs_targets_pairs, 1):
             inps, tgts = inp_tgt_pair
-            inps = str(self._pretty_decode(inps, self._sentinels, self._tokenizer).numpy(), encoding='utf-8')
-            tgts = str(self._pretty_decode(tgts, self._sentinels, self._tokenizer).numpy(), encoding='utf-8')
+            inps = self._pretty_decode(inps)
+            tgts = self._pretty_decode(tgts)
             print(f'[{i}]\n\n'
                 f'inputs:\n{wrapper.fill(text=inps)}\n\n'
                 f'targets:\n{wrapper.fill(text=tgts)}\n\n\n')
@@ -424,22 +419,16 @@ class QuestionAnswering():
         # Inputs and targets
         inps, targs = [], []
 
-        # Vocab_size
-        vocab_size = int(self._tokenizer.vocab_size())
-        
-        # EOS token id 
-        # Must be at the end of each target!
-        eos = self._tokenizer.string_to_id("</s>").numpy()
-        
         # prev_no_mask is True if the previous token was NOT masked, False otherwise
         # set prev_no_mask to True
         prev_no_mask = True
         
+        # Tokenize the text, and cut it to _c4_maxlen tokens, so that the target fits in decoder_maxlen tokens: see _c4_maxlen
+        tokens = self._tokenizer.encode(text)[:self._c4_maxlen]
+        # A random value between 0 and 1 for every token, drawn at once: the same weighted coin flips as one rng.uniform() call per token, much faster
+        rnd_vals = rng.uniform(size=len(tokens))
         # Loop over the tokenized text
-        for token in self._tokenizer.tokenize(text).numpy():
-            # Generate a random value between 0 and 1
-            rnd_val = rng.uniform() 
-            
+        for token, rnd_val in zip(tokens, rnd_vals):
             # Check if the noise is greater than a random value (weighted coin flip)
             if noise > rnd_val:
                 # Check if previous token was NOT masked
@@ -447,7 +436,7 @@ class QuestionAnswering():
                     # Current sentinel increases by 1
                     cur_sentinel_num += 1
                     # Compute end_id by subtracting current sentinel value out of the total vocabulary size
-                    end_id = vocab_size - cur_sentinel_num
+                    end_id = self._vocab_size - cur_sentinel_num
                     # Append end_id at the end of the targets
                     targs.append(end_id)
                     # Append end_id at the end of the inputs
@@ -461,8 +450,8 @@ class QuestionAnswering():
                 inps.append(token)
                 # Set prev_no_mask accordingly
                 prev_no_mask = True
-        # Add EOS token to the end of the targets
-        targs.append(eos)
+        # Add EOS token to the end of the targets. EOS must be at the end of each target!
+        targs.append(self._eos)
         return inps, targs
     
     def _get_sentinels(self, display=False):
@@ -475,9 +464,8 @@ class QuestionAnswering():
         It assigns every word a `chr`.
         """
         sentinels = {}
-        vocab_size = self._tokenizer.vocab_size(name=None)
         for i, char in enumerate(reversed(string.ascii_letters), 1):
-            decoded_text = self._tokenizer.detokenize([vocab_size - i]).numpy().decode("utf-8")
+            decoded_text = self._tokenizer.decode([self._vocab_size - i])
             
             # Sentinels, ex: <Z> - <a>
             sentinels[decoded_text] = f'<{char}>'    
@@ -486,18 +474,26 @@ class QuestionAnswering():
                 print(f'The sentinel is <{char}> and the decoded token is:', decoded_text)
         return sentinels
 
-    def _pretty_decode(self, encoded_str_list, sentinels):
+    def _pretty_decode(self, token_ids):
         """
-        Helps in handling the type when decoding.
+        Decodes token ids to text, and shows each sentinel as its <Z>, <Y>, ... letter.
+        The sentinels are found by their ids (the last ids of the vocabulary), so a sentinel is replaced only where it was a token, not where its text
+        happens to appear inside other words. The runs of ids between the sentinels are decoded together, so their subwords join back into words.
         """
-        # If already a string, just do the replacements.
-        if tf.is_tensor(encoded_str_list) and encoded_str_list.dtype == tf.string:
-            for token, char in sentinels.items():
-                encoded_str_list = tf.strings.regex_replace(encoded_str_list, token, char)
-            return encoded_str_list
-    
-        # We need to decode and then prettyfy it.
-        return self._pretty_decode(self._tokenizer.detokenize(encoded_str_list), sentinels, self._tokenizer)
+        sentinel_ids = {self._vocab_size - i: f"<{char}>" for i, char in enumerate(reversed(string.ascii_letters), 1)}
+        parts, run = [], []
+        for t in token_ids:
+            t = int(t)
+            if t in sentinel_ids:
+                if run:
+                    parts.append(self._tokenizer.decode(run))
+                    run = []
+                parts.append(sentinel_ids[t])
+            else:
+                run.append(t)
+        if run:
+            parts.append(self._tokenizer.decode(run))
+        return " ".join(parts)
     
 if __name__ == "__main__":
     """
@@ -516,27 +512,16 @@ if __name__ == "__main__":
     _num_heads = 2
     _positional_encoding_length = 256
     """
-    qa = QuestionAnswering("data/QuestionAnswering", "models/QuestionAnswering.keras", "models/QuestionAnswering/model_c4", 4, 128,128,4,256,0.0002, 150, 50, 64, 10000)
+    # def __init__(self, path, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
+    # encoder_maxlen = 256, the most the positional encoding allows (positional_encoding_length): 16% of the SQuAD training inputs are cut, and 2.2% lose their answer.
+    # With 150, it was 71% and 17%. If the GPU runs out of memory, halve batch_size to 32
+    qa = QuestionAnswering("data/QuestionAnswering", "models/QuestionAnswering.keras", 4, 128, 128, 4, 256, 0.0002, 0.1, 256, 50, 64, 10000)
     qa.BuildModel()
-    qa.TrainModel(10, args.retrain)
+    # Upper limits: each phase stops early when its validation loss stops improving
+    qa.TrainModel(100, 100, args.retrain)
 
-    idx = 1234
-    question, label = qa.GetTestData(idx)
-    result = qa.answer_question(idx)
-    print(f"\nQuestion: {question}")
-    print(f"Answer: {label}")
-    print(f"Prediction: {result}")
-
-    idx = 5678
-    question, label = qa.GetTestData(idx)
-    result = qa.answer_question(idx)
-    print(f"\nQuestion: {question}")
-    print(f"Answer: {label}")
-    print(f"Prediction: {result}")
-
-    idx = 90123
-    question, label = qa.GetTestData(idx)
-    result = qa.answer_question(idx)
-    print(f"\nQuestion: {question}")
-    print(f"Answer: {label}")
-    print(f"Prediction: {result}")
+    for question, label in (qa.GetTestData(1234), qa.GetTestData(5678), qa.GetRandomTestData()):
+        result = qa.answer_question(question)
+        print(f"\nQuestion: {question}")
+        print(f"Answer: {label}")
+        print(f"Prediction: {result}")
