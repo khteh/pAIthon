@@ -70,6 +70,7 @@ class QuestionAnswering():
 
     _tokenizer: sentencepiece.SentencePieceProcessor = None
     _eos = None
+    _circuit_breaker = None
     _model: NLPTransformer = None
     _saved_model: bool = False
     def __init__(self, path, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
@@ -94,6 +95,8 @@ class QuestionAnswering():
         self._eos = self._tokenizer.piece_to_id("</s>")
         print(f"Vocabulary: {self._vocab_size}, EOS: {self._eos}")
         self._sentinels = self._get_sentinels(display=True)
+        # Stop when the validation loss hasn't improved for 10 epochs, and keep the weights of the epoch with the lowest validation loss
+        self._circuit_breaker = CreateCircuitBreakerCallback(monitor="val_loss", mode="min", patience=10)
         # SQuAD is needed for the test set even when a saved model is used. The C4 pretraining data is only prepared when the model trains: see TrainModel()
         self._LoadSquadDataset()
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
@@ -167,12 +170,10 @@ class QuestionAnswering():
         optimizer = Adam(self._learning_rate, beta_1=0.9, beta_2=0.98, epsilon=1e-9)
         # The loss leaves out the padding (ignore_class=0) and takes the logits of the model (from_logits=True). See NLPTransformer.Loss()
         self._model.compile(optimizer=optimizer, loss=NLPTransformer.Loss())
-        # Stop when the validation loss hasn't improved for 10 epochs, and keep the weights of the epoch with the lowest validation loss
-        circuit_breaker = CreateCircuitBreakerCallback(monitor="val_loss", mode="min", patience=10)
         # The losses per epoch, for TensorBoard: logs/<log_name>/<date-time>. Run: tensorboard --logdir logs
         tensorboard = CreateTensorBoardCallback(log_name)
         # fit() takes ((input, target[:, :-1]), target[:, 1:]): see NLPTransformer.TrainingDataset()
-        history = self._model.fit(NLPTransformer.TrainingDataset(dataset), validation_data=NLPTransformer.TrainingDataset(val_dataset), epochs=epochs, callbacks=[circuit_breaker, tensorboard],
+        history = self._model.fit(NLPTransformer.TrainingDataset(dataset), validation_data=NLPTransformer.TrainingDataset(val_dataset), epochs=epochs, callbacks=[self._circuit_breaker, tensorboard],
                                   shuffle=False) # the training datasets already reshuffle every epoch (.shuffle(reshuffle_each_iteration=True)): fit() can't shuffle a tf.data.Dataset
         PlotModelHistory(title, history)
 
