@@ -253,35 +253,35 @@ What it shows:
 - Bidirection LSTM
 - Translate from human-readable date locale string to ISO-format date string.
 - Architecture:
-  ![Machine Translation](images/MachineTranslation.png?raw=true "Machine Translation")
+  ![Machine Translation](images/Sequence/MachineTranslation.png?raw=true "Machine Translation")
 - Attention Map:
-  ![Attention Map](images/MachineTranslationAttentionMap.png?raw=true "Attention Map")
+  ![Attention Map](images/Sequence/MachineTranslationAttentionMap.png?raw=true "Attention Map")
 
 ## GRU Character Generation
 
 - Architecture:
-  ![GRU Character Generation Architecure](images/GRU_CharacterGeneration.png?raw=true "GRU Character Generation Architecure")
+  ![GRU Character Generation Architecure](images/Sequence/GRU_CharacterGeneration.png?raw=true "GRU Character Generation Architecure")
 
 - Log Perplexity and Loss:
-  ![GRU Character Generation Log Perplexity](images/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
+  ![GRU Character Generation Log Perplexity](images/Sequence/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
 
 ## GRU Trigger Word Detection
 
 - Architecture:
-  ![GRU Trigger Word Detection Architecure](images/TriggerWordDetection.png?raw=true "GRU Trigger Word Detection Architecure")
+  ![GRU Trigger Word Detection Architecure](images/Sequence/TriggerWordDetection.png?raw=true "GRU Trigger Word Detection Architecure")
 - Spectogram and prediction of single "activate" word:
-  ![GRU Trigger Word Detection single trigger](images/Trigger_Word_Detection_dev_1.png?raw=true "GRU Trigger Word Detection single trigger")
+  ![GRU Trigger Word Detection single trigger](images/Sequence/Trigger_Word_Detection_dev_1.png?raw=true "GRU Trigger Word Detection single trigger")
   - `output/1_chime.wav`: WAV file with a chime inserted after the single "activate" word detected.
 - Spectogram and prediction of 2 "activate" words:
-  ![GRU Trigger Word Detection double triggers](images/Trigger_Word_Detection_dev_2.png?raw=true "GRU Trigger Word Detection double triggers")
+  ![GRU Trigger Word Detection double triggers](images/Sequence/Trigger_Word_Detection_dev_2.png?raw=true "GRU Trigger Word Detection double triggers")
   - `output/2_chime.wav`: WAV file with a chimes inserted after the 2 "activate" words detected.
 
 ## LSTM Music Generation
 
 - Model:
-  ![LSTM Jazz Solo Model](images/LSTM_Jazz_Solo.png?raw=true "LSTM Jazz Solo Model")
+  ![LSTM Jazz Solo Model](images/Sequence/LSTM_Jazz_Solo.png?raw=true "LSTM Jazz Solo Model")
 - Training "loss" history:
-  ![LSTM Jazz Solo Training Loss](images/LSTM_Jazz_Solo_history.png?raw=true "LSTM Jazz Solo Training Loss")
+  ![LSTM Jazz Solo Training Loss](images/Sequence/LSTM_Jazz_Solo_history.png?raw=true "LSTM Jazz Solo Training Loss")
 - 2 files saved in the `models/` folder after a successful training:
   1. The model.
   2. Dictinoary of the vocabulary (.json) learnt and used by the model.
@@ -292,7 +292,7 @@ What it shows:
 
 - Unidirection LSTM
 - Identify name entities in input seqeunce
-  ![LSTM Name Entity Recognition](images/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition")
+  ![LSTM Name Entity Recognition](images/Sequence/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition")
 - Example:
   - Inpuut: "Peter Parker , the White House director of trade and manufacturing policy of U.S , said in an interview on Sunday morning that the White House was working to prepare for the possibility of a second wave of the coronavirus in the fall , though he said it wouldn ’t necessarily come"
   - Output:
@@ -313,7 +313,7 @@ What it shows:
 ## LSTM Emojifier
 
 - Sentiment analysis of input sentence with an emoji output using GloVe vectors.
-  ![LSTM Emojifier](images/LSTM_Emojifier.png?raw=true "LSTM Emojifier")
+  ![LSTM Emojifier](images/Sequence/LSTM_Emojifier.png?raw=true "LSTM Emojifier")
 - Examples (Some of them are mislabelled):
   ```
   The meal was great!:  🍴
