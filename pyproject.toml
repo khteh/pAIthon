@@ -16,7 +16,6 @@ dependencies = [
     "polars[numpy,pandas]",
     "requests",
     "pillow",
-    "keras-preprocessing",
     "python-magic",
     "tf-keras",
     "tabulate",
