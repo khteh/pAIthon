@@ -1,14 +1,16 @@
-import argparse,cv2, os, sys, numpy as np, tensorflow as tf
+import argparse, cv2, os, numpy as np
+os.environ.setdefault("KERAS_BACKEND", "jax")
+import keras, tensorflow as tf # tf.data only
 from pathlib import Path
 from utils.GPU import InitializeGPU
-from tensorflow.keras import regularizers, models
-from tensorflow.keras.models import load_model
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.layers import Dense, Conv2D, MaxPooling2D, Flatten, Dropout, Input, BatchNormalization, Rescaling
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.callbacks import TerminateOnNaN
+from keras import models
+from keras.models import load_model
+from keras.regularizers import l2
+from keras.layers import Dense, Conv2D, MaxPooling2D, Flatten, Dropout, Input, BatchNormalization, Rescaling
+from keras.losses import CategoricalCrossentropy
+from keras.optimizers import Adam
+from keras.utils import plot_model, to_categorical
+from keras.callbacks import TerminateOnNaN
 from utils.DataAugmentation import AugmentData
 from utils.TrainingUtils import CreateLearningRateScheduleCallback, CreateTensorBoardCallback, CreateCircuitBreakerCallback
 from utils.TrainingMetricsPlot import PlotModelHistory
@@ -28,7 +30,7 @@ TEST_SIZE = 0.15 # Fraction of each class's tracks used for testing. The rest (7
 SPLIT_SEED = 1 # Makes the split reproducible
 BATCH_SIZE = 32
 def main(data_dir, model_path, retrain:bool = False):
-    print(f"TF v{tf.version.VERSION}")
+    print(f"Keras v{keras.__version__}, backend: {keras.config.backend()}")
     # Get image arrays and labels for all image files
     X_train, Y_train, X_test, Y_test, train_dataset, validation_dataset, test_dataset = prepare_data(data_dir)
 
@@ -131,7 +133,7 @@ def prepare_data(data_dir):
     labels = np.array(labels, dtype=int)
     images = np.array(images)
     train_idx, cv_idx, test_idx = split_by_track(labels, np.array(tracks), VALIDATION_SIZE, TEST_SIZE, SPLIT_SEED)
-    Y = tf.keras.utils.to_categorical(labels, NUM_CATEGORIES)
+    Y = to_categorical(labels, NUM_CATEGORIES)
     X_train, Y_train = images[train_idx], Y[train_idx]
     X_cv, Y_cv = images[cv_idx], Y[cv_idx]
     X_test, Y_test = images[test_idx], Y[test_idx]
@@ -279,7 +281,7 @@ def build_model():
     CategoricalCrossEntropy: Expects the target value of an example to be one-hot encoded where the value at the target index is 1 while the other N-1 entries are zero. An example with 10 potential target values, where the target is 2 would be [0,0,1,0,0,0,0,0,0,0].    
     """
     model.compile(optimizer=Adam(0.001), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
-                loss=CategoricalCrossentropy(from_logits=False),  # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification. CategoricalCrossEntropy is used here as the labels are provided as integers representing each class.
+                loss=CategoricalCrossentropy(from_logits=False),  # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification. CategoricalCrossEntropy is used here as the labels are one-hot encoded (to_categorical() in prepare_data()).
                 metrics=['accuracy'])
     return model
 """
