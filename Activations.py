@@ -123,6 +123,14 @@ def softmax(z):
     Subtracting the maximum makes the largest exponent e⁰ = 1, so nothing can overflow, and by the cancellation above, the result is unchanged.
 
     softmax doesn't care about a constant shift, and that the implementation avoids overflow by shifting by the maximum itself.
+
+    Same for log_softmax() which subtracts one number from all the logits    
+    log_softmax(z)_i = log(softmax(z)_i) 
+                    = log( exp(z_i) / sum_j exp(z_j) ) 
+                    = log(exp(z_i)) - log(sum_j exp(z_j))
+                    = z_i − log(sum_j exp(z_j))
+                    = z_i - log(sum of exp(input)) from every value and for log probabilities that sum is 1, so it subtracts log(1) = 0.
+    The last term, c = log(sum_j exp(z_j)), is the same for every i. So log_softmax(z) = z − c: every logit shifted down by the same amount.
     """
     try:
         ez = numpy.exp(z - numpy.max(z)) # Element-size exponential. math.exp won't work as it expects scalar input parameter
