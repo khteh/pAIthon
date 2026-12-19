@@ -1,7 +1,10 @@
-import numpy, math, tensorflow as tf, matplotlib.pyplot as plt
+import os, numpy, math, matplotlib.pyplot as plt
+os.environ.setdefault("KERAS_BACKEND", "jax")
+from keras import ops
 from math import floor
 from pathlib import Path
 from utils.GPU import InitializeGPU
+from utils.FigureUtils import SaveOrShow
 import numpy.lib.recfunctions as reconcile
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -308,8 +311,9 @@ def Tensors():
     ])
     array1 = numpy.array([[2.,4.,6.]])
     array2 = numpy.array([[1.],[3.],[5.]])
-    result = tf.multiply(tf.convert_to_tensor(array1), tf.convert_to_tensor(array2))
-    print("\ntf.multiply result: ")
+    # keras.ops: the same tensor operations on any backend (JAX, TensorFlow, PyTorch). Here, broadcasting (1,3) * (3,1) gives (3,3)
+    result = ops.multiply(ops.convert_to_tensor(array1), ops.convert_to_tensor(array2))
+    print("\nops.multiply result: ")
     print(result)
 
 @numpy.vectorize
@@ -487,17 +491,18 @@ def NoisySineWave(samples: int):
     x_values = rng.uniform(low=0, high=(2 * math.pi), size=samples)
     plt.plot(x_values)
     plt.title("X Axis")
-    plt.show()
+    SaveOrShow(plt.gcf(), "output/Numpy_NoisySineWave_XAxis.png")
     # Create a noisy sinewave with these values
     y_values = numpy.sin(x_values) + (0.1 * rng.standard_normal(x_values.shape[0]))
     plt.plot(x_values, y_values, '.')    
     plt.title("Noisy Sine Wave")
-    plt.show()
+    SaveOrShow(plt.gcf(), "output/Numpy_NoisySineWave.png")
 
 def NoisySineWaveNoise(samples: int):
     print(f"\n=== {NoisySineWaveNoise.__name__} ===")
     # Generate some random samples
-    fig, axes = plt.subplots(3, 3, figsize=(16,16)) # figsize = (width, height)
+    # layout="constrained": fits the subplots and the suptitle together, so the title sits right above the plots
+    fig, axes = plt.subplots(3, 3, layout="constrained", figsize=(16,16)) # figsize = (width, height)
     print(f"ax type: {type(axes)}, {axes.shape}")
     for i, ax in enumerate(axes.flat):
         x_values = rng.uniform(low=0, high=(2 * math.pi), size=samples)
@@ -507,14 +512,15 @@ def NoisySineWaveNoise(samples: int):
         # Display the label above the image
         ax.set_title(f"Multiplier: {multiplier}")
         ax.plot(x_values, y_values, '.')
-    fig.suptitle("Noise", fontsize=22, fontweight="bold")
-    plt.show()
+    fig.suptitle("Sine Wave Noise", fontsize=22, fontweight="bold")
+    SaveOrShow(fig, "output/Numpy_NoisySineWaveNoise.png")
 
 def NoisySineWaves(samples: int):
     print(f"\n=== {NoisySineWaves.__name__} ===")
     # Generate some random samples
-    fig, axes = plt.subplots(3, 3, constrained_layout=True, figsize=(16,16)) # figsize = (width, height)
-    fig.tight_layout(pad=5, rect=[0, 0.03, 1, 0.95]) #[left, bottom, right, top]
+    # layout="constrained": fits the subplots and the suptitle together, so the title sits right above the plots.
+    # No tight_layout(): it replaced the constrained layout, and its pad=5 and rect top=0.95 left the gap under the title
+    fig, axes = plt.subplots(3, 3, layout="constrained", figsize=(16,16)) # figsize = (width, height)
     print(f"ax type: {type(axes)}, {axes.shape}")
     for i, ax in enumerate(axes.flat):
         x_values = rng.uniform(low=0, high=(2 * math.pi), size=samples)
@@ -524,7 +530,7 @@ def NoisySineWaves(samples: int):
         ax.set_title(f"Multiplier: {multiplier}")
         ax.plot(x_values, y_values, '.')
     fig.suptitle("Noisy Sine Wave", fontsize=22, fontweight="bold")
-    plt.show()
+    SaveOrShow(fig, "output/Numpy_NoisySineWaves.png")
 
 def ShapeTests():
     print(f"\n=== {ShapeTests.__name__} ===")
@@ -537,7 +543,7 @@ def ShapeTests():
     a = numpy.ndarray((5,3,4,2))
     print(f"a.shape: {a.shape}")
     assert (5,3,4,2) == a.shape
-    a = tf.transpose(a, perm=[2,1,3,0]) # f.transpose can be used to change the order of the dimension.
+    a = ops.transpose(a, axes=[2,1,3,0]) # ops.transpose can be used to change the order of the dimension.
     print(f"a.shape (after transpose with indices [2,1,3,0]): {a.shape}")
     assert (4,3,2,5) == a.shape
 
