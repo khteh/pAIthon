@@ -1,4 +1,4 @@
-import argparse, textwrap, shap, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, random
+import argparse, textwrap, shap, numpy, pandas as pd, matplotlib.pyplot as plt, random
 from utils.CIndex import CIndex
 from utils.Plots import PlotHistogram
 from utils.FigureUtils import SaveOrShow
