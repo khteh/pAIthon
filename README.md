@@ -290,7 +290,7 @@ What it shows:
 
 ## LSTM Name Entity Recognition
 
-- Unidirection LSTM
+- Bidirection LSTM
 - Identify name entities in input seqeunce
   ![LSTM Name Entity Recognition](images/Sequence/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition")
 - Example:
@@ -301,13 +301,11 @@ What it shows:
     Parker: I-per
     White: B-org
     House: I-org
+    U.S: B-org
     Sunday: B-tim
     morning: I-tim
     White: B-org
     House: I-org
-    coronavirus: B-org
-    ’t: I-per
-    necessarily: I-per
     ```
 
 ## LSTM Emojifier
