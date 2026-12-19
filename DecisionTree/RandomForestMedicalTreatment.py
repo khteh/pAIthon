@@ -1,18 +1,12 @@
-import argparse, textwrap, shap, sklearn, itertools, lifelines, pydotplus, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, pickle, random
+import argparse, textwrap, shap, numpy, pandas as pd, seaborn as sb, matplotlib.pyplot as plt, random
 from utils.CIndex import CIndex
 from utils.Plots import PlotHistogram
 from utils.FigureUtils import SaveOrShow
-from pathlib import Path
 from pandas import DataFrame
-from sklearn.tree import export_graphviz
-from six import StringIO
-from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
-from sklearn.experimental import enable_iterative_imputer
-from sklearn.impute import IterativeImputer, SimpleImputer
-from xgboost import XGBClassifier
-from utils.DecisionTreeViz import PlotDecisionTree
+from sklearn.experimental import enable_iterative_imputer # This is needed by the ItratativeImputer import. Do NOT remove it!
+from sklearn.impute import IterativeImputer
 from .DecisionTree import DecisionTree
 class MedicalTreatmentTLearner(DecisionTree):
     """

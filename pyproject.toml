@@ -37,7 +37,6 @@ dependencies = [
     "datasets",
     "music21",
     "nibabel",
-    "pydotplus",
     "shap",
     "numba",
     "lifelines",
