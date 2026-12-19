@@ -15,7 +15,22 @@ def positional_encoding(positions, d_model):
     k = numpy.arange(d_model)[numpy.newaxis, :]
     i = k // 2
     
-    # initialize a matrix angle_rads of all the angles 
+    # initialize a matrix angle_rads of all the angles
+    # So for dimension pair i (dimensions 2i and 2i + 1), the angle at position pos is:
+    # angle = pos × ω_i, with ω_i = 1 / 10000^(2i / d_model)
+    # ω_i is how fast that dimension turns per position. Its wavelength, the number of positions for one full cycle, is 2π / ω_i = 2π × 10000^(2i / d_model). With d_model = 512:
+
+    # Dimension d (= 2i)	ω, radians per position	Wavelength, in positions	Over your 50 positions
+    # 0	                    1	                    6.3	                        about 8 full cycles: the fast stripes on the left
+    # 116	                0.12	                50	                        about one cycle
+    # 256	                0.01	                628	                        less than a tenth of a cycle
+    # 510	                0.0001	                about 60,600	            0.005 radians: sin stays about 0, cos about 1, the flat band on the right
+
+    # The wavelength grows by the same factor with every step in d, from 2π up to about 10,000 × 2π. That matches your heat map: the stripes run out around d = 120–200, where the wavelength passes the 50 positions plotted.
+    # The authors chose this on purpose:
+    # - Each position gets its own pattern, like the hands of a clock running at very different speeds: the fast dimensions tell nearby positions apart, and the slow ones still differ over long distances.
+    # - Relative offsets are easy to learn. For any fixed offset k, the encoding of pos + k is a fixed rotation of the encoding of pos, the same for every pos. So attention can learn "three words back" once, rather than for every position.
+    # - 10,000 is a design choice, not a mathematical necessity. It sets the longest wavelength, so that sequences far longer than the training data still get distinct positions.    
     angle_rates = 1 / numpy.power(10000, (2 * i) / numpy.float32(d_model))
     angle_rads = position * angle_rates
 
