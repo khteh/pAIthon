@@ -14,6 +14,9 @@ def CreateCircuitBreakerCallback(monitor:str="accuracy", mode:str='max', patienc
     Without restore_best_weights, training stops patience epochs after the best epoch, and that later, worse model is the one that gets saved. Over a long run this matters.
     verbose: 0 prints nothing. Any other value prints "Epoch N: early stopping" when it stops, and "Restoring model weights from the end of the best epoch: M"
              with restore_best_weights. EarlyStopping only checks verbose > 0: 1 and 2 behave the same. It's an int to match Keras' verbose convention.
+
+    Why it matters: with the best-epoch model, the probability is meaningful. A prediction of 0.95 is very likely right, while 0.55 really means the model is unsure. 
+    With the overfitted model without early stopping, nearly everything came out as 0.99 or 0.01, so you couldn't tell its reliable answers from its mistakes.
     """
     return EarlyStopping(monitor=monitor, mode=mode, patience=patience, restore_best_weights=restore_best_weights, verbose=verbose)
 

@@ -230,10 +230,10 @@ class SignsLanguageDigits():
         # X1: (1080, 64, 64, 3), X2: (120, 64, 64, 3), X: (2062, 64, 64, 3), total: (3262, 64, 64, 3)
         print(f"X1: {_X_train.shape}, X2: {_X_test.shape}, X: {X.shape}, total: {X_dataset.shape}")
         #print(f"X mean: {numpy.mean(X_dataset, axis=-1)}, min: {numpy.min(X_dataset, axis=-1)}, max: {numpy.max(X_dataset, axis=-1)}")
-        # Get 60% of the dataset as the training set. Put the remaining 40% in temporary variables: x_ and y_.
+        # Get 70% of the dataset as the training set. Put the remaining 30% in temporary variables: x_ and y_.
         self._X_train, x_, self._Y_train, y_ = train_test_split(X_dataset, Y_dataset, test_size=0.30, random_state=1)
 
-        # Split the 40% subset above into two: one half for cross validation and the other for the test set
+        # Split the 30% subset above into two: one half for cross validation and the other for the test set
         self._X_cv, self._X_test, self._Y_cv, self._Y_test = train_test_split(x_, y_, test_size=0.50, random_state=1)
 
         # Delete temporary variables
