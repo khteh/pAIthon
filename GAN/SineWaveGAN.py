@@ -1,15 +1,29 @@
-import glob, imageio, matplotlib.pyplot as plt, os, time, numpy, math, tensorflow as tf
+import matplotlib.pyplot as plt, os, time, math
+# The training step is written for JAX (stateless calls, jax.vjp, jax.jit). TensorFlow is used only by the data pipeline (tf.data).
+# The backend must be chosen before anything imports keras.
+os.environ["KERAS_BACKEND"] = "jax"
+# Share of GPU memory JAX reserves up front (utils.GPU.InitializeGPU's default is 0.75). An exported value wins.
+# On a 4 GiB GPU, 0.85 reserves 3.4 GiB and leaves room for the driver and the CUDA/cuDNN workspaces outside JAX's pool.
+# JAX reads this when it first uses the GPU, so it must be set before any model is built.
+os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.85")
+import numpy, keras, jax
+if keras.config.backend() != "jax":
+    raise RuntimeError(f"SineWaveGAN needs the JAX Keras backend, but keras was already imported with '{keras.config.backend()}'. "
+                       "Import GAN.SineWaveGAN before anything else that imports keras, or export KERAS_BACKEND=jax.")
+import tensorflow as tf # tf.data only
 from tqdm import tqdm
 from pathlib import Path
-from utils.Image import CreateGIF, ShowImage
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Input, Conv2D, LeakyReLU, Dropout, Flatten, Dense, BatchNormalization, Reshape, Conv2DTranspose
-from tensorflow.keras import layers, losses, optimizers, regularizers
-from tensorflow.keras.regularizers import l2
+from keras import ops
+from keras.models import Sequential
+from keras.layers import Input, Dropout, Dense
+from keras.optimizers import Adam
+from keras.losses import BinaryCrossentropy
+from utils.Image import CreateGIF
+from utils.FigureUtils import SaveOrShow
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotGANLossHistory
-from numpy.random import Generator, PCG64DXSM
-rng = Generator(PCG64DXSM())
+# numpy.random.Generator in full: this module's Generator class (the GAN's generator) would hide it
+rng = numpy.random.Generator(numpy.random.PCG64DXSM())
 # https://jonathan-hui.medium.com/gan-how-to-measure-gan-performance-64b988c47732
 class Discriminator():
     _samples: int = None
@@ -33,11 +47,11 @@ class Discriminator():
         self._samples = samples
         self.model = Sequential([
             Input(shape=(self._samples, 2)),
-            Dense(256, activation='relu', name="L1", kernel_regularizer=l2(0.01)), # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
+            Dense(256, activation='relu', name="L1"), # Densely connected, or fully connected
             Dropout(0.3),
-            Dense(128, activation='relu', name="L2", kernel_regularizer=l2(0.01)),
+            Dense(128, activation='relu', name="L2"),
             Dropout(0.3),
-            Dense(64, activation='relu', name="L3", kernel_regularizer=l2(0.01)),
+            Dense(64, activation='relu', name="L3"),
             Dropout(0.3),
             Dense(1, activation='linear', name="L4")]) # Just compute z. Puts both the activation function g(z) and cross entropy loss into the specification of the loss function below. This gives less roundoff error.
         """
@@ -49,8 +63,8 @@ class Discriminator():
         In the preferred organization the final layer has a linear activation. For historical reasons, the outputs in this form are referred to as *logits*. The loss function has an additional argument: `from_logits = True`. This informs the loss function that the sigmoid/softmax operation should be included in the loss calculation. This allows for an optimized implementation.
         logit = z. from_logits=True gives Tensorflow more flexibility in terms of how to compute this and whether or not it wants to compute g(z) explicitly. TensorFlow will compute z as an intermediate value, but it can rearrange terms to make this become computed more accurately with a little but less numerical roundoff error.
         """
-        self._cross_entropy = losses.BinaryCrossentropy(from_logits=True) # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) 
-        self.optimizer = optimizers.Adam(1e-4) # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
+        self._cross_entropy = BinaryCrossentropy(from_logits=True) # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) 
+        self.optimizer = Adam(1e-4) # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
 
     def forward(self, input, training: bool):
         """
@@ -64,16 +78,10 @@ class Discriminator():
         """
         This method quantifies how well the discriminator is able to distinguish real images from fakes. It compares the discriminator's predictions on real images to an array of 1s, and the discriminator's predictions on fake (generated) images to an array of 0s.
         """
-        real_loss = self._cross_entropy(tf.ones_like(real), real)
-        fake_loss = self._cross_entropy(tf.zeros_like(fake), fake)
+        real_loss = self._cross_entropy(ops.ones_like(real), real)
+        fake_loss = self._cross_entropy(ops.zeros_like(fake), fake)
         return real_loss + fake_loss
-    
-    def UpdateParameters(self, tape, loss):
-        # Use the gradient tape to automatically retrieve the gradients of the loss with respect to the trainable variables, dJ/dw.
-        gradients = tape.gradient(loss, self.model.trainable_variables)
-        # Run one step of gradient descent by updating the value of the variable to minimize the loss
-        self.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
-   
+
 class Generator():
     """
     Takes samples from a latent space as its input and generates data resembling data in the training dataset.
@@ -103,8 +111,8 @@ class Generator():
         self._samples = samples
         self.model = Sequential([
                 Input(shape=(self._samples,2)),
-                Dense(16, activation='relu', name="L1", kernel_regularizer=l2(0.01)), # Decrease to fix high bias; Increase to fix high variance.
-                Dense(32, activation='relu', name="L2", kernel_regularizer=l2(0.01)),
+                Dense(16, activation='relu', name="L1"),
+                Dense(32, activation='relu', name="L2"),
                 # Just compute z. Puts both the activation function g(z) and cross entropy loss into the specification of the loss function below. This gives less roundoff error.
                 # The output will consist of a vector with two elements that can be any value ranging from negative infinity to infinity, which will represent (x̃₁, x̃₂).
                 Dense(2, name="L3")]) # Linear activation ("pass-through") if not specified
@@ -119,8 +127,8 @@ class Generator():
         In the preferred organization the final layer has a linear activation. For historical reasons, the outputs in this form are referred to as *logits*. The loss function has an additional argument: `from_logits = True`. This informs the loss function that the sigmoid/softmax operation should be included in the loss calculation. This allows for an optimized implementation.
         logit = z. from_logits=True gives Tensorflow more flexibility in terms of how to compute this and whether or not it wants to compute g(z) explicitly. TensorFlow will compute z as an intermediate value, but it can rearrange terms to make this become computed more accurately with a little but less numerical roundoff error.
         """
-        self._cross_entropy = losses.BinaryCrossentropy(from_logits=True) # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) 
-        self.optimizer = optimizers.Adam(1e-4) # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
+        self._cross_entropy = BinaryCrossentropy(from_logits=True) # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) 
+        self.optimizer = Adam(1e-4) # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
 
     def forward(self, input, training: bool):
         """
@@ -134,13 +142,7 @@ class Generator():
         """
         This method quantifies how well the discriminator is able to distinguish real images from fakes. It compares the discriminator's predictions on real images to an array of 1s, and the discriminator's predictions on fake (generated) images to an array of 0s.
         """
-        return self._cross_entropy(tf.ones_like(fake), fake)
-    
-    def UpdateParameters(self, tape, loss):
-        # Use the gradient tape to automatically retrieve the gradients of the loss with respect to the trainable variables, dJ/dw.
-        gradients = tape.gradient(loss, self.model.trainable_variables)
-        # Run one step of gradient descent by updating the value of the variable to minimize the loss
-        self.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
+        return self._cross_entropy(ops.ones_like(fake), fake)
 
 class SineWaveGAN():
     """
@@ -167,36 +169,66 @@ class SineWaveGAN():
         self._checkpoint_path = checkpoint_path
         self._discriminator = Discriminator(self._samples)
         self._generator = Generator(self._samples)
-        self._checkpoint = tf.train.Checkpoint(generator_optimizer = self._generator.optimizer,
-                                        discriminator_optimizer = self._discriminator.optimizer,
-                                        generator = self._generator.model,
-                                        discriminator = self._discriminator.model)
-    # Notice the use of `tf.function`
-    # This annotation causes the function to be "compiled".
-    # @tf.function decorator to increase performance. Without this decorator our training will take twice as long. If you would like to know more about how to increase performance with @tf.function take a look at the TensorFlow documentation.
-    @tf.function
-    def _TrainStep(self, data_batch):
+        for model in (self._generator, self._discriminator):
+            # build() creates the optimizer's variables (moments, iteration count), which the stateless training step carries
+            model.optimizer.build(model.model.trainable_variables)
+        self._train_step = self._MakeTrainStep()
+
+    def _MakeTrainStep(self):
         """
-        The training loop begins with generator receiving a random seed as input. That seed is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
+        Builds a jitted, stateless JAX training step, like GAN/GauGAN.py's.
+        The training loop begins with generator receiving random noise as input, and produces fake data. The discriminator is then used to classify real data (drawn from the training set) and the fake data produced by the generator.
         The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
+        Under JAX, Keras variables can't be changed inside a jitted function, so the step takes the values of all the variables (the state) and returns their new values.
+        State: (generator weights, generator non-trainable variables, discriminator weights, discriminator non-trainable variables (the Dropout layers' random seeds),
+                generator optimizer variables, discriminator optimizer variables, random key for the noise)
         """
-        noise = numpy.empty((data_batch.shape[0], self._samples, 2))
-        noise[:,:,0] = rng.uniform(low=0, high=(2 * math.pi), size=self._samples)
-        noise[:,:,1] = rng.uniform(low=0.1, high=0.9) * rng.standard_normal(noise[0,:,0].shape[0])
-        # TensorFlow has the marvelous capability of calculating the derivatives for you. This is shown below. Within the tf.GradientTape() section, operations on Tensorflow Variables are tracked. When tape.gradient() is later called, it will return the gradient of the loss relative to the tracked variables. The gradients can then be applied to the parameters using an optimizer.
-        # Tensorflow GradientTape records the steps used to compute cost J to enable auto differentiation.
-        with tf.GradientTape() as gen_tape, tf.GradientTape() as disc_tape:
-            generated_images = self._generator.forward(noise, training=True)
-            real_output = self._discriminator.forward(data_batch, training=True)
-            fake_output = self._discriminator.forward(generated_images, training=True)
+        generator, discriminator = self._generator, self._discriminator
+        samples = self._samples
 
-            gen_loss = self._generator.loss(real_output, fake_output)
-            disc_loss = self._discriminator.loss(real_output, fake_output)
+        def losses(g_weights, d_weights, g_other, d_other, data_batch, noise):
+            generated, g_other = generator.model.stateless_call(g_weights, g_other, noise, training=True)
+            real_output, d_other = discriminator.model.stateless_call(d_weights, d_other, data_batch, training=True)
+            fake_output, d_other = discriminator.model.stateless_call(d_weights, d_other, generated, training=True)
+            gen_loss = generator.loss(real_output, fake_output)
+            disc_loss = discriminator.loss(real_output, fake_output)
+            return (gen_loss, disc_loss), (g_other, d_other)
 
-        self._generator.UpdateParameters(gen_tape, gen_loss)
-        # Use the GradientTape to calculate the gradients of the cost with respect to the parameter w: dJ/dw.
-        self._discriminator.UpdateParameters(disc_tape, disc_loss)
-        return gen_loss, disc_loss
+        def step(state, data_batch):
+            g_weights, g_other, d_weights, d_other, g_opt, d_opt, key = state
+            # Fresh noise for every wave of the batch, every step: the x values uniform in [0, 2π), the y values normal, with a standard deviation from 0.1 to 0.9 per wave
+            key, x_key, scale_key, y_key = jax.random.split(key, 4)
+            batch = data_batch.shape[0]
+            noise = ops.stack([jax.random.uniform(x_key, (batch, samples), minval=0, maxval=2 * math.pi),
+                               jax.random.uniform(scale_key, (batch, 1), minval=0.1, maxval=0.9) * jax.random.normal(y_key, (batch, samples))], axis=-1)
+            # One forward pass. Then the generator loss is differentiated with respect to the generator's weights, and the discriminator loss with respect to the discriminator's.
+            # As with the 2 GradientTapes this replaces, both gradients come from the same pass, before either model is updated.
+            (gen_loss, disc_loss), vjp, (g_other, d_other) = jax.vjp(
+                lambda g, d: losses(g, d, g_other, d_other, data_batch, noise), g_weights, d_weights, has_aux=True)
+            g_grads, _ = vjp((ops.ones_like(gen_loss), ops.zeros_like(disc_loss)))
+            _, d_grads = vjp((ops.zeros_like(gen_loss), ops.ones_like(disc_loss)))
+            g_weights, g_opt = generator.optimizer.stateless_apply(g_opt, g_grads, g_weights)
+            d_weights, d_opt = discriminator.optimizer.stateless_apply(d_opt, d_grads, d_weights)
+            return (g_weights, g_other, d_weights, d_other, g_opt, d_opt, key), gen_loss, disc_loss
+
+        self._state_variables = (generator.model.trainable_variables, generator.model.non_trainable_variables,
+                                 discriminator.model.trainable_variables, discriminator.model.non_trainable_variables,
+                                 generator.optimizer.variables, discriminator.optimizer.variables)
+        return jax.jit(step, donate_argnums=0)
+
+    def _GetState(self):
+        """
+        The current values of the models' and optimizers' variables, and a new random key for the noise
+        """
+        return tuple([v.value for v in group] for group in self._state_variables) + (jax.random.key(int(rng.integers(2 ** 31))),)
+
+    def _SetState(self, state):
+        """
+        Writes the trained values back into the Keras variables, so that forward() and save() use them
+        """
+        for group, values in zip(self._state_variables, state[:-1]):
+            for variable, value in zip(group, values):
+                variable.assign(value)
 
     def Train(self):
         # Reuse this seed overtime so that it's easier to visualize progress in the animated GIF
@@ -209,33 +241,35 @@ class SineWaveGAN():
         """
         gen_losses = []
         disc_losses = []
+        state = self._GetState()
         for epoch in tqdm(range(self._epochs)):
             start = time.time()
             ave_gen_loss = 0
             ave_disc_loss = 0
             count = 0
-            for data_batch in self._batch_dataset:
-                gen_loss, disc_loss = self._TrainStep(data_batch)
+            for data_batch in self._batch_dataset.as_numpy_iterator():
+                state, gen_loss, disc_loss = self._train_step(state, data_batch)
                 count += 1
-                ave_gen_loss += gen_loss
-                ave_disc_loss += disc_loss
+                ave_gen_loss += float(gen_loss)
+                ave_disc_loss += float(disc_loss)
+            self._SetState(state)
 
             # Produce images for the GIF as you go
-            self._save_images(self._generator.forward(seed, training=False), f"Generated Image at Epoch {epoch}", f'sinewave_gan_epoch_{epoch+1:04d}.png')
+            self._save_images(self._generator.forward(seed, training=False), f"Generated Image at Epoch {epoch + 1}", f'sinewave_gan_epoch_{epoch+1:04d}.png')
 
-            # Save the model every 15 epochs
+            # Save the models every 15 epochs
             if (epoch + 1) % 15 == 0:
-                self._checkpoint.save(file_prefix = self._checkpoint_path)
+                self._generator.model.save(f"{self._checkpoint_path}_generator.keras")
+                self._discriminator.model.save(f"{self._checkpoint_path}_discriminator.keras")
 
             ave_gen_loss /= count
             ave_disc_loss /= count
             gen_losses.append(ave_gen_loss)
             disc_losses.append(ave_disc_loss)
-            print(f"Epoch {epoch + 1} : {time.time()-start}s Generator Loss: {ave_gen_loss} Discriminator Loss: {ave_disc_loss}")
+            # tqdm.write(), not print(): it clears the progress bar, prints the line, and redraws the bar below it. print() would append the line to the end of the bar
+            tqdm.write(f"Epoch {epoch + 1}: {time.time()-start:.1f}s, Generator Loss: {ave_gen_loss:.4f}, Discriminator Loss: {ave_disc_loss:.4f}")
 
-        # Generate after the final epoch
         PlotGANLossHistory("Sine Wave GAN", gen_losses, disc_losses)
-        self._save_images(self._generator.forward(seed, training=False), f"Generated Image at Epoch {self._epochs}", f'sinewave_gan_epoch_{self._epochs:04d}.png')
 
     def _save_images(self, data, title:str, filename: str):
         # Notice `training` is set to False. This is so all layers forward in inference mode (batchnorm).
@@ -246,14 +280,13 @@ class SineWaveGAN():
         plt.close()
 
     def _ShowSineWaves(self, data):
-        fig, axes = plt.subplots(3,3, constrained_layout=True, figsize=(10,10))
-        fig.tight_layout(pad=5, rect=[0, 0.03, 1, 0.95]) #[left, bottom, right, top]
+        fig, axes = plt.subplots(3,3, layout="constrained", figsize=(10,10))
         for i, ax in enumerate(axes.flat):
             index = rng.choice(len(data))
             ax.plot(data[index, :, 0], data[index, :, 1], ".", color="blue")
             ax.set_axis_off()
         fig.suptitle("Noisy Sine Waves", fontsize=22, fontweight="bold")
-        plt.show()
+        SaveOrShow(fig, "output/SineWaveGAN/NoisySineWaves.png")
 
     def PrepareTrainingData(self):
         """
@@ -267,7 +300,8 @@ class SineWaveGAN():
         self._ShowSineWaves(dataset)
         assert dataset.shape == (self._num_sine_waves, self._samples, 2)
         print(f"dataset type: {type(dataset)}, shape: {dataset.shape}") # <class 'numpy.ndarray'>, shape: (10000, 1024, 2)
-        self._batch_dataset = tf.data.Dataset.from_tensor_slices(tf.constant(dataset)).cache().shuffle(self._num_sine_waves, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE) # train_dataset: TensorSpec(shape=(None, 2), dtype=tf.float64, name=None)
+        # float32: JAX computes in 32 bits by default, and the generator's output is float32
+        self._batch_dataset = tf.data.Dataset.from_tensor_slices(tf.constant(dataset, dtype=tf.float32)).cache().shuffle(self._num_sine_waves, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE) # batches of shape (batch_size, samples, 2), float32
 
 if __name__ == "__main__":
     NUM_SINE_WAVES = 25000
@@ -275,12 +309,11 @@ if __name__ == "__main__":
     BATCH_SIZE = 100
     EPOCHS = 150
     InitializeGPU()
-    checkpoint_dir = './checkpoints'
-    checkpoint_prefix = os.path.join(checkpoint_dir, "sinewave_gan")
+    checkpoint_prefix = os.path.join("models", "SineWaveGAN")
+    Path("models").mkdir(parents=True, exist_ok=True)
     Path("output/SineWaveGAN").mkdir(parents=True, exist_ok=True)
     Path("output/SineWaveGAN").is_dir()
     sinewaveGAN = SineWaveGAN(NUM_SINE_WAVES, BATCH_SIZE, SAMPLES, EPOCHS, checkpoint_prefix)
     sinewaveGAN.PrepareTrainingData()
     sinewaveGAN.Train()
-    ShowImage(f'output/SineWaveGAN/sinewave_gan_epoch_{EPOCHS:04d}.png')
     CreateGIF("output/SineWaveGAN/sinewave_gan.gif", 'output/SineWaveGAN/sinewave_gan_epoch_*.png')

@@ -393,6 +393,9 @@ What it shows:
 
 ## Sine Wave GAN
 
+- The final losses sit exactly where theory puts a GAN at equilibrium.
+  ![Sine Wave GAN Losses](images/Sine_Wave_GAN_history.png?raw=true "Sine Wave GAN Losses")
+
 - https://medium.com/@khteh/sine-wave-generative-adversarial-network-gan-8858bf5c867a
   ![Sine Wave GAN](images/sinewave_gan.gif?raw=true "Sine Wave GAN")
 
