@@ -2324,3 +2324,83 @@ The 1.0 isn't derived from your models. It's a common default that sits above ty
 Adam divides each update by a running average of past squared gradients, so a single spike, however large, moves each weight by at most about 3 times the learning rate (with the default settings). Two consequences:
 1. Why clipping still helps with Adam: a spike inflates that running average, which then shrinks every following step for roughly the next 1,000 steps. Clipping prevents that. This is why it's standard for recurrent networks like GRU_CharacterGeneration, where gradients through long sequences spike more often. It also does no harm in ResNet-50.
 2. Why it probably won't stop this NaN: if Adam can't take a runaway step, the NaN most likely came from a gradient or loss value that was already inf or NaN. Clipping can't fix that, because scaling inf gives NaN.
+
+============================================================================================================================================================================
+Comparing two models: Each accuracy has its own SE (Stabdard Error):
+
+It comes from how uncertainties combine when you subtract two measurements. It's the "√2" you get when both have the same uncertainty.
+
+Step 1: variances add, even when you subtract. For two independent random quantities A₁ and A₂:
+
+Var(A₂ − A₁) = Var(A₂) + Var(A₁)
+
+It's a plus even though it's a difference, because each measurement can be off in either direction, independently. Sometimes the errors cancel, and sometimes they pile up, 
+so on average the difference wobbles more than either one alone. Formally, Var(−A₁) = (−1)² × Var(A₁) = Var(A₁), so subtracting adds variance just like adding does.
+
+Step 2: the SE of the difference. Take the square root:
+
+SE_diff = √( SE₁² + SE₂² )
+
+Step 3: where √2 comes from. If both SEs are the same, SE:
+
+SE_diff = √( SE² + SE² ) = √( 2 · SE² ) = √2 · SE ≈ 1.414 × SE
+
+With SE ≈ 0.05 points, that's 1.414 × 0.05 ≈ 0.07 points.
+
+With the exact SEs for the two NER models (0.049 points at p = 0.959 and 0.046 points at p = 0.966), it's √(0.049² + 0.046²) ≈ 0.067 points, also about 0.07. The shortcut is accurate whenever the two SEs are close.
+
+One caveat: step 1 assumes the two accuracies are independent, as if each model had been scored on its own random set of words. Both models were scored on the same validation words. 
+Hard words tend to trip up both models, so their errors go up and down together. In that case:
+
+Var(A₂ − A₁) = Var(A₂) + Var(A₁) − 2 · Cov(A₁, A₂)
+
+The covariance term is positive, so the real uncertainty of the difference is smaller than √2 · SE. The √2 version is therefore cautious. It still showed the bidirectional model's gain to be significant, so the more exact calculation would only make the case stronger.
+
+The exact comparison on the same words is a paired test, called McNemar's test. It looks only at the words where the two models disagree: tagged right by one model and wrong by the other.
+
+--------------------------------------
+The uncertainty of an accuracy near X:
+Estimates how much an accuracy would vary just from which examples happen to be in the evaluation set.
+Treat each validation word as a coin flip that the model gets right with probability p. Over n words, the number it gets right varies from sample to sample, with variance n·p·(1 − p). 
+The accuracy is that count divided by n, so its standard deviation, called the standard error, is:
+
+SE = √( p·(1 − p) / n )
+
+The general form: Give each test example i a number Xᵢ, its score on that example. If the metric is the average of those scores:
+
+metric = (X₁ + X₂ + … + Xₙ) / n
+
+then its standard error is:
+
+SE = s / √n
+
+where s is the standard deviation of the n per-example scores, computed from the data.
+
+Accuracy is the case where each score is 0 or 1: Then the sum of the Xᵢ is your count K, the average is K / n, and s² works out to p · (1 − p). 
+So SE = √(p · (1 − p) / n) is the s / √n formula with s² = p · (1 − p) filled in.
+
+How it applies in this repo:
+
+Metric	                                                  Per-example score Xᵢ	                                                SE
+Accuracy (SentimentAnalysis.py, traffic.py, SiameseNN.py)	1 if example i is right, 0 if wrong	                                  √(p · (1 − p) / n)
+Test loss (cross-entropy, triplet loss)	                  the loss of example i	                                                s / √n, with s from the per-example losses. evaluate() only reports the mean, so you'd compute the losses with reduction="none".
+Regression error (MSE, as in ModelEvaluationSelection/)	  the squared error of example i	                                      s / √n
+NER accuracy, counted by sentence	                        the share of words tagged right in sentence i, weighted by its length	s / √n, with n = number of sentences: the cautious version from before
+
+Choosing what counts as one example matters: The formula assumes the n scores are independent. For the NER model, words in one sentence aren't, so the sentence is the safer unit. 
+For the Siamese model, a question can appear in several pairs, so strictly speaking, the pairs aren't fully independent either.
+
+Metrics that aren't averages (precision, recall, F1, AUC, a confusion-matrix ratio) don't fit s / √n directly. For those, the general tool is the bootstrap: resample the test examples with replacement, recompute the metric on each resample, and take the standard deviation of the results:
+
+python code:
+rng = numpy.random.default_rng(0)
+scores = [f1_score(y_test[i], y_pred[i]) for i in (rng.integers(0, n, n) for _ in range(1000))]
+se = numpy.std(scores)
+
+It works for averages too, and gives about s / √n for them.
+
+Comparing two models on the same test set: use the per-example differences, Dᵢ = Xᵢ(model B) − Xᵢ(model A). Then:
+
+SE of the difference = s_D / √n
+
+This automatically accounts for both models finding the same examples hard, so it's the exact version of the cautious √2 shortcut. For 0/1 scores, McNemar's test is the same idea.
