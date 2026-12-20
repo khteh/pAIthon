@@ -13,7 +13,7 @@ from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.losses import MeanAbsoluteError
 from tensorflow.keras import layers, losses, optimizers, regularizers
 from tensorflow.keras.regularizers import l2
-from .GauGANCityscapeDataGenerator import GauGANCityscapeDataGenerator
+from .CityscapesDataGenerator import GauGANCityscapeDataGenerator
 from utils.Image import show_tensor_images
 from utils.GPU import InitializeGPU, UseCPU
 from utils.TrainingMetricsPlot import PlotGANLossHistory

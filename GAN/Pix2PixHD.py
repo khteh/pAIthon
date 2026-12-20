@@ -16,7 +16,7 @@ from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.optimizers.schedules import LearningRateSchedule
 from tensorflow.keras import layers, losses, optimizers, regularizers
 from tensorflow.keras.regularizers import l2
-from .Pix2PixCityscapeDataGenerator import Pix2PixCityscapeDataGenerator
+from .CityscapesDataGenerator import Pix2PixCityscapeDataGenerator
 from utils.GPU import InitializeGPU, UseCPU
 from utils.Image import show_tensor_images
 from utils.TrainingMetricsPlot import PlotGANLossHistory
