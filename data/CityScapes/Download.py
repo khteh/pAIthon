@@ -7,7 +7,7 @@ Credentials are read from the environment (or a .env file) if present:
 otherwise you are prompted for them.
 
 Usage:
-    python LoadCityScapesDataset.py [output_dir]      # default: ./data
+    python Download.py [output_dir]      # default: ./data
 """
 import os, sys, re, zipfile, getpass
 import requests
