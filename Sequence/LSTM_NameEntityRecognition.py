@@ -167,7 +167,7 @@ class LSTM_NameEntityRecognition():
                 SpatialDropout1D(0.3),
                 # Reads each sentence both ways: one LSTM from the first word, one from the last, their outputs joined (2 x embedding_dim per word).
                 # A word's tag often depends on the words after it: "White" is an organisation because "House" follows. A one-way LSTM only sees the words before.
-                Bidirectional(LSTM(self._embedding_dim, return_sequences=True)),
+                Bidirectional(LSTM(self._embedding_dim, return_sequences=True), name="BiLSTM"),
                 Dense(len(self._tag_map)) # No activation: raw logits. masked_loss() applies log_softmax (from_logits=True); masked_accuracy() and Predict() only take the argmax, which the logits give directly
             ], name = 'NameEntityRecognition')
             self.model.compile(optimizer=Adam(self._learning_rate), 
