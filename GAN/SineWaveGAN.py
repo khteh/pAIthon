@@ -206,14 +206,42 @@ class SineWaveGAN():
             return (gen_loss, disc_loss), (g_other, d_other)
 
         def step(state, data_batch):
+            """
+            Fresh noise for every wave of the batch, every step: the x values uniform in [0, 2π), the y values normal, with a standard deviation from 0.1 to 0.9 per wave
+            Inside the training step: state carries a JAX random key, split into new keys at every step
+            The noise is drawn inside the jitted training step with jax.random, so every wave of every batch gets fresh noise at every step:
+            JAX random functions are pure: the same key always gives the same numbers.
+            So the step splits its key into 4 new ones at every call, uses 3 of them for the noise, and returns the fourth in its state for the next step.
+            """
             g_weights, g_other, d_weights, d_other, g_opt, d_opt, key = state
-            # Fresh noise for every wave of the batch, every step: the x values uniform in [0, 2π), the y values normal, with a standard deviation from 0.1 to 0.9 per wave
-            # Inside the training step: state carries a JAX random key, split into new keys at every step
-            # The noise is drawn inside the jitted training step with jax.random, so every wave of every batch gets fresh noise at every step:
-            # JAX random functions are pure: the same key always gives the same numbers.
-            # So the step splits its key into 4 new ones at every call, uses 3 of them for the noise, and returns the fourth in its state for the next step.
+            # NumPy's rng has hidden internal state. Every call advances it, which is why two calls give different numbers. 
+            # A jitted JAX function can't change hidden state (it can only compute outputs from inputs), so JAX has no hidden random state. 
+            # Instead, every random function takes a key argument, and the same key always gives the same numbers.
+            # To get different numbers, you need different keys. jax.random.split(key, 4) turns one key into 4 new, independent keys, deterministically from the old one:
+            #
+            # Key	                                    Used for
+            # x_key	                                    the x values
+            # scale_key	                                one scale per wave
+            # y_key	                                    the Gaussian part of the y values
+            # key (the first one, overwriting the old)	nothing here: it goes back into state, so the next step can split it again
+            #
+            # Each draw needs its own key, so that the x values, the scales and the y values are independent of one another. 
+            # The old key is never used again, so every step's noise is different.
             key, x_key, scale_key, y_key = jax.random.split(key, 4)
             batch = data_batch.shape[0]
+            # 2. The shapes: one wave = one row
+            #
+            # With batch = 100 waves and samples = 1,024 points:
+            #
+            # Draw	                                                Shape	        What it is
+            # jax.random.uniform(x_key, (batch, samples), 0, 2π)	(100, 1024)	    an x for every point of every wave
+            # jax.random.uniform(scale_key, (batch, 1), 0.1, 0.9)	(100, 1)	    one scale per wave
+            # jax.random.normal(y_key, (batch, samples))	        (100, 1024)	    a standard normal number for every point
+            # scale × normal	                                    (100, 1024)	    y: the (100, 1) column is broadcast across the 1,024 points, so all the points of a wave share that wave's scale
+            # ops.stack([x, y], axis=-1)	                        (100, 1024, 2)	pairs each point's x and y on a new last axis, matching the training data's shape
+            #
+            # The (batch, 1) shape is the part that's easy to miss: because the second axis has size 1, it stretches across all 1,024 points when multiplied. 
+            # Some waves get a narrow band of noise (scale near 0.1), others a wide one (near 0.9).
             noise = ops.stack([jax.random.uniform(x_key, (batch, samples), minval=0, maxval=2 * math.pi),
                                jax.random.uniform(scale_key, (batch, 1), minval=0.1, maxval=0.9) * jax.random.normal(y_key, (batch, samples))], axis=-1)
             # One forward pass. Then the generator loss is differentiated with respect to the generator's weights, and the discriminator loss with respect to the discriminator's.
