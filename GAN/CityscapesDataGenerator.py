@@ -1,7 +1,7 @@
 import math, os
-import numpy, tensorflow as tf
+import numpy
 from PIL import Image
-from tensorflow.keras.utils import Sequence
+from keras.utils import PyDataset
 
 IMG_SUFFIX = '_leftImg8bit.png'
 LABEL_SUFFIX = '_gtFine_labelIds.png'
@@ -16,7 +16,7 @@ def scale_width(img, target_width, method):
     target_height = target_width * h // w
     return img.resize((target_width, target_height), method)
 
-class CityscapesDataGenerator(Sequence):
+class CityscapesDataGenerator(PyDataset):
     '''
     Cityscapes data generator for GauGAN and Pix2PixHD (channels-last / NHWC).
     Values:
@@ -144,7 +144,8 @@ class CityscapesDataGenerator(Sequence):
 
     @staticmethod
     def collate_fn(batch):
-        return tuple(tf.convert_to_tensor(numpy.stack(parts, axis=0)) for parts in zip(*batch))
+        # NumPy arrays: JAX takes them as they are, and TensorFlow ops convert them
+        return tuple(numpy.stack(parts, axis=0) for parts in zip(*batch))
 
 class GauGANCityscapeDataGenerator(CityscapesDataGenerator):
     '''GauGAN defaults: fixed 256x512, returns (img, label).'''
