@@ -140,7 +140,6 @@ def prepare_data(data_dir):
     print(f"X_train: {X_train.shape}, Y_train: {Y_train.shape}, X_cv: {X_cv.shape}, Y_cv: {Y_cv.shape}, X_test: {X_test.shape}, Y_test: {Y_test.shape}")
     for name, idx in (("train", train_idx), ("validation", cv_idx), ("test", test_idx)):
         print(f"{name}: {len(set(np.array(tracks)[idx]))} tracks, {len(np.unique(labels[idx]))}/{NUM_CATEGORIES} classes")
-    # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
     # cache → shuffle → batch → augment → prefetch.
     train_dataset = AugmentData(tf.data.Dataset.from_tensor_slices((X_train, Y_train)).cache().shuffle(Y_train.shape[0], reshuffle_each_iteration=True).batch(BATCH_SIZE), augment=True, flip=False, rotation=0.05) # AugmentData adds the prefetch after augmenting. No flips: a mirrored "turn left" sign is a "turn right" sign. Rotation up to ±18 degrees.
     validation_dataset = tf.data.Dataset.from_tensor_slices((X_cv, Y_cv)).cache().batch(BATCH_SIZE).prefetch(buffer_size=tf.data.AUTOTUNE) # No shuffle: the order doesn't affect validation loss or accuracy

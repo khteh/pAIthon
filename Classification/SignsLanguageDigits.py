@@ -241,7 +241,6 @@ class SignsLanguageDigits():
 
         print(f"X_train: {self._X_train.shape}, Y_train: {self._Y_train.shape}, X_cv: {self._X_cv.shape}, Y_cv: {self._Y_cv.shape}, X_test: {self._X_test.shape}, Y_test: {self._Y_test.shape}")
         # X_train: (2283, 64, 64, 3), Y_train: (2283, 10), X_cv: (489, 64, 64, 3), Y_cv: (489, 10), X_test: (490, 64, 64, 3), Y_test: (490, 10)
-        # Note: Using ResizeRescale results in high variance and low accuracy on test dataset. Do NOT use it in this usecase!
         # Data augmentation, for this model and the two ResNet subclasses, which inherit _PrepareData: each epoch, every training image is shown
         # randomly rotated (up to +/- 0.08 * 360 = ~29 degrees), shifted (up to 10% of height / width) and zoomed (up to 10%). No flips: a mirrored hand
         # could be a different sign. Only the training set is augmented; validation and test are not.

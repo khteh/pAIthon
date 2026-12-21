@@ -1,18 +1,11 @@
-import tensorflow as tf
-from tensorflow.keras import Sequential
-from tensorflow.keras.layers import Resizing, Rescaling, RandomFlip, RandomRotation, RandomTranslation, RandomZoom
+import tensorflow as tf # tf.data only
+from keras import Sequential
+from keras.layers import RandomFlip, RandomRotation, RandomTranslation, RandomZoom
 # https://www.tensorflow.org/tutorials/images/data_augmentation
-
-def ResizeRescale(ds, size: int):
-    resize_rescale = Sequential([
-        Resizing(size, size),
-        Rescaling(1./255)
-    ])
-    return ds.map(lambda x, y: (resize_rescale(x, training = True), y), num_parallel_calls = tf.data.AUTOTUNE)
 
 def data_augmenter(flip: bool = True, rotation: float = 0.2, translation: float = 0.2, zoom: float = 0.2, keep_aspect_ratio: bool = False):
     '''
-    Create a Sequential model composed of 2 layers
+    Create a Sequential model of the augmentation layers: a horizontal flip (optional), a rotation, a translation and a zoom
     Arguments:
         flip -- randomly flip images horizontally. Turn this off when a mirrored image would belong to a different class, e.g. "turn left" vs "turn right" road signs.
         rotation -- maximum random rotation as a fraction of a full circle: 0.2 = up to ±72 degrees, 0.05 = up to ±18 degrees.
@@ -21,15 +14,7 @@ def data_augmenter(flip: bool = True, rotation: float = 0.2, translation: float 
         keep_aspect_ratio -- True: zoom height and width by the same random amount, so shapes keep their proportions.
                              False: zoom each by its own random amount, which can also stretch or squash the image.
     Returns:
-        tf.keras.Sequential
-    datagen = ImageDataGenerator(
-        rotation_range=40, #
-        width_shift_range=0.2, #
-        height_shift_range=0.2, #
-        shear_range=0.2, # deprecated
-        zoom_range=0.2, #
-        horizontal_flip=True, #
-        fill_mode='nearest' #)
+        keras.Sequential
     '''
     layers = [RandomFlip('horizontal')] if flip else []
     layers += [RandomRotation(rotation),
