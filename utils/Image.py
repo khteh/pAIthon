@@ -57,14 +57,28 @@ def make_image_grid(images, num_rows, num_cols):
     plt.tight_layout()
     plt.show()
 
-def show_tensor_images(self, image_tensor, num_images=16, nrow=3):
+def show_tensor_images(image_tensor, num_images=16, nrow=4, to_file: str = None):
     '''
-    Function for visualizing images: Given a tensor of images, number of images,
-    size per image, and images per row, plots and prints the images in an uniform grid.
+    Function for visualizing images: Given a tensor of images in [-1, 1] with shape (batch_size, H, W, C), number of images,
+    and images per row, plots the images in an uniform grid.
+    to_file: save the grid to this file instead of showing it, so training scripts don't stop and wait for a window to be closed.
     '''
-    image_tensor = (image_tensor + 1) / 2
-    image_unflat = image_tensor.clip_by_value(0, 1)
-    image_grid = make_image_grid(image_unflat[:num_images], nrow=nrow, padding=0)
-    plt.imshow(image_grid.permute(1, 2, 0).squeeze())
+    import numpy
+    from pathlib import Path
+    images = numpy.clip((numpy.asarray(image_tensor, dtype=numpy.float32)[:num_images] + 1) / 2, 0, 1)
+    n, h, w, c = images.shape
+    ncol = min(nrow, n)
+    rows = -(-n // ncol)
+    grid = numpy.zeros((rows * h, ncol * w, c), dtype=numpy.float32)
+    for i, img in enumerate(images):
+        r, col = divmod(i, ncol)
+        grid[r * h:(r + 1) * h, col * w:(col + 1) * w] = img
+    fig = plt.figure(figsize=(ncol * w / 100, rows * h / 100), dpi=100)
+    plt.imshow(grid.squeeze(), cmap='gray' if c == 1 else None)
     plt.axis('off')
-    plt.show()
+    if to_file:
+        Path(to_file).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(to_file, bbox_inches='tight', pad_inches=0)
+        plt.close(fig)
+    else:
+        plt.show()
