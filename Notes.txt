@@ -2404,3 +2404,22 @@ Comparing two models on the same test set: use the per-example differences, Dᵢ
 SE of the difference = s_D / √n
 
 This automatically accounts for both models finding the same examples hard, so it's the exact version of the cautious √2 shortcut. For 0/1 scores, McNemar's test is the same idea.
+============================================================================================================================================================================
+"Jitted" means compiled by a JIT ("just-in-time") compiler, at the moment the code is first run rather than ahead of time. In JAX, a jitted function is one wrapped with jax.jit, like the training step in the post:
+
+python
+self._train_step = jax.jit(step, donate_argnums=0)
+
+What happens when a jitted function runs:
+
+First call: trace. JAX runs the Python function once, with placeholder inputs that carry only a shape and a dtype, such as "float32 array of shape (100, 1024, 2)". It records every array operation the function performs.
+Compile. XLA, the compiler behind JAX, turns that record into one optimized program for the GPU. It fuses many small operations into fewer GPU kernels and keeps intermediate results on the GPU.
+Later calls: reuse. If the inputs have the same shapes and dtypes, JAX runs the compiled program directly, without running the Python code again.
+
+Three consequences that came up in this migration:
+
+Python code inside runs only once, while tracing. Anything that isn't a JAX array operation, such as NumPy's random numbers, is fixed at that moment. That's the same reason the original @tf.function step reused one noise batch: TensorFlow's @tf.function compiles in the same way. That's why the noise is now drawn with jax.random inside the step.
+New input shapes mean a new compile. That caused the SiameseNN.py out-of-memory crash: batches came in hundreds of shapes, and each one was compiled and kept on the GPU. Padding the batches to 8 shapes fixed it.
+A jitted function can't change variables in place. It can only compute outputs from inputs. So the training step takes all the weights and optimizer values as its state and returns the new values, which is what "stateless" means in the post.
+
+Training is faster for it: the Python loop calls the compiled step 250 times per epoch, and each call is one GPU program instead of hundreds of separate operations.

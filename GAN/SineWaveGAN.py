@@ -76,7 +76,8 @@ class Discriminator():
 
     def loss(self, real, fake):
         """
-        This method quantifies how well the discriminator is able to distinguish real images from fakes. It compares the discriminator's predictions on real images to an array of 1s, and the discriminator's predictions on fake (generated) images to an array of 0s.
+        This method quantifies how well the discriminator is able to distinguish real images from fakes. It compares the discriminator's predictions on real images to an array of 1s, 
+        and the discriminator's predictions on fake (generated) images to an array of 0s.
         """
         real_loss = self._cross_entropy(ops.ones_like(real), real)
         fake_loss = self._cross_entropy(ops.zeros_like(fake), fake)
@@ -84,6 +85,13 @@ class Discriminator():
 
 class Generator():
     """
+    The generator’s input is noise with the same shape as a batch of training data, (100 waves, 1,024 points, 2). Each point of the noise is an (x, y) pair:
+
+    x is uniform from 0 to 2π, the same range as the training data.
+    y is Gaussian noise, scaled by a factor drawn uniformly from 0.1 to 0.9, once per wave.
+    The generator’s job is to move every noise point onto the sine curve: it learns a function that turns each (x, y) into a point near (x̃, sin(x̃)), with no more spread than the training data. 
+    The discriminator never sees the noise. It sees only the generated points, and its feedback through the generator’s loss is what pushes them toward the curve.
+
     Takes samples from a latent space as its input and generates data resembling data in the training dataset.
     Use NN as multilayer perceptron.
     """
@@ -140,7 +148,10 @@ class Generator():
 
     def loss(self, real, fake):
         """
-        This method quantifies how well the discriminator is able to distinguish real images from fakes. It compares the discriminator's predictions on real images to an array of 1s, and the discriminator's predictions on fake (generated) images to an array of 0s.
+        This method quantifies how well the generator fools the discriminator. It compares the discriminator's predictions on fake (generated) data to an array of 1s, the label for real data.
+        The loss is low when the discriminator takes the fake data for real. For each fake point, it's -ln(sigmoid(z)) = -ln D(G(noise)), where z is the discriminator's output (a logit).
+        This is the non-saturating form of the generator loss. The original GAN game minimizes ln(1 - D(G(noise))) instead, which gives almost no gradient early on, when the discriminator easily rejects the fakes and D(G(noise)) is near 0.
+        real is not used: the generator's loss depends only on the discriminator's predictions on the fake data.
         """
         return self._cross_entropy(ops.ones_like(fake), fake)
 
@@ -176,7 +187,7 @@ class SineWaveGAN():
 
     def _MakeTrainStep(self):
         """
-        Builds a jitted, stateless JAX training step, like GAN/GauGAN.py's.
+        Builds a jitted, stateless JAX training step.
         The training loop begins with generator receiving random noise as input, and produces fake data. The discriminator is then used to classify real data (drawn from the training set) and the fake data produced by the generator.
         The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
         Under JAX, Keras variables can't be changed inside a jitted function, so the step takes the values of all the variables (the state) and returns their new values.
@@ -197,6 +208,10 @@ class SineWaveGAN():
         def step(state, data_batch):
             g_weights, g_other, d_weights, d_other, g_opt, d_opt, key = state
             # Fresh noise for every wave of the batch, every step: the x values uniform in [0, 2π), the y values normal, with a standard deviation from 0.1 to 0.9 per wave
+            # Inside the training step: state carries a JAX random key, split into new keys at every step
+            # The noise is drawn inside the jitted training step with jax.random, so every wave of every batch gets fresh noise at every step:
+            # JAX random functions are pure: the same key always gives the same numbers.
+            # So the step splits its key into 4 new ones at every call, uses 3 of them for the noise, and returns the fourth in its state for the next step.
             key, x_key, scale_key, y_key = jax.random.split(key, 4)
             batch = data_batch.shape[0]
             noise = ops.stack([jax.random.uniform(x_key, (batch, samples), minval=0, maxval=2 * math.pi),
@@ -214,6 +229,8 @@ class SineWaveGAN():
         self._state_variables = (generator.model.trainable_variables, generator.model.non_trainable_variables,
                                  discriminator.model.trainable_variables, discriminator.model.non_trainable_variables,
                                  generator.optimizer.variables, discriminator.optimizer.variables)
+        # jax.jit compiles the whole step, both models’ forward and backward passes and both optimizer updates, into one XLA program for the GPU. 
+        # donate_argnums=0 lets JAX reuse the memory of the old state for the new one.
         return jax.jit(step, donate_argnums=0)
 
     def _GetState(self):
@@ -231,14 +248,20 @@ class SineWaveGAN():
                 variable.assign(value)
 
     def Train(self):
+        """
+        The training loop begins with generator receiving a random seed as input. That seed is used to produce an image. 
+        The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
+        The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
+
+        The training loop carries the state from step to step. After each epoch, it writes the trained values back into the Keras variables, 
+        so that the generator can draw the epoch’s image and the models can be saved:        
+        """
         # Reuse this seed overtime so that it's easier to visualize progress in the animated GIF
+        # A separate, fixed noise sample, the seed, is drawn once before training. After each epoch, the generator turns that same seed into a wave, 
+        # and the images are saved and combined into a GIF. Because the input never changes, the frames show only what the generator has learned.
         seed = numpy.empty((1, self._samples, 2))
         seed[0,:,0] = rng.uniform(low=0, high=(2 * math.pi), size=self._samples)
         seed[:,:,1] = rng.uniform(low=0.1, high=0.9) * rng.standard_normal(seed[0,:,0].shape[0])
-        """
-        The training loop begins with generator receiving a random seed as input. That seed is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
-        The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
-        """
         gen_losses = []
         disc_losses = []
         state = self._GetState()
