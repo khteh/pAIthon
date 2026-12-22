@@ -1,5 +1,4 @@
 from keras import saving
-from keras.activations import log_softmax
 from keras.layers import Dense, Embedding, GRU, Input
 from keras.models import Model
 from keras.regularizers import l2
@@ -7,7 +6,7 @@ from keras.regularizers import l2
 @saving.register_keras_serializable()
 class GRULanguageModel(Model):
     """
-    A GRU-based language model that maps from a tensor of tokens to activations over a vocabulary.
+    A GRU-based language model that maps from a tensor of tokens to logits over a vocabulary: one unnormalised score per token, for the next token.
 
     - `keras.layers.Embedding`: Initializes the embedding. In this case it is the size of the vocabulary by the dimension of the model. [docs](https://keras.io/api/layers/core_layers/embedding/) 
     - `Embedding(vocab_size, embedding_dim)`.
@@ -23,15 +22,12 @@ class GRULanguageModel(Model):
 
     - `keras.layers.Dense`: A dense layer. [docs](https://keras.io/api/layers/core_layers/dense/). You must set the following parameters:
         - `units`: Number of units in the layer. It must be set to `vocab_size`
-        - `activation`: It must be set to `log_softmax` function as described in the next line.
+        - No activation: the layer outputs raw logits.
     ___
 
-    - `keras.activations.log_softmax`: Log of the output probabilities. [docs](https://keras.io/api/layers/activations/#logsoftmax-function)
-        - You don't need to set any parameters, just set the activation parameter as `activation=log_softmax`.
-        - The loss must then be SparseCategoricalCrossentropy(from_logits=True): from_logits=False expects probabilities (0 to 1), and log probabilities are negative.
-          from_logits=True applies log_softmax to its input a second time, which changes nothing: log_softmax subtracts log(sum of exp(input)) from every value,
-          and for log probabilities that sum is 1, so it subtracts log(1) = 0. It is wasted work, not a wrong loss. Without the activation, the model would output
-          raw logits, and the loss would apply log_softmax once (as NLPTransformer does).
+    - The loss is SparseCategoricalCrossentropy(from_logits=True), which applies log_softmax to the logits once, as NLPTransformer's does.
+      Code that needs log probabilities, such as log_perplexity in GRU_CharacterGeneration, applies keras.ops.log_softmax itself.
+      Sampling doesn't need it: the logits and the log probabilities of a position differ by the same constant for every token, so they pick the same token.
     ___
 
     Args:
@@ -54,8 +50,8 @@ class GRULanguageModel(Model):
         self.embedding = Embedding(vocab_size, embedding_dim)
         # Define a GRU (Gated Recurrent Unit) layer for sequence modeling
         self.gru = GRU(rnn_units, return_sequences=True, return_state=True)
-        # Apply a dense layer with log-softmax activation to predict next tokens
-        self.dense = Dense(vocab_size, activation=log_softmax, kernel_regularizer=l2(0.001))  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
+        # A dense layer that predicts the logits of the next token
+        self.dense = Dense(vocab_size, kernel_regularizer=l2(0.001))  # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
     
     def call(self, inputs, states=None, return_state=False, training=False):
         x = inputs
@@ -63,7 +59,7 @@ class GRULanguageModel(Model):
         x = self.embedding(x, training=training)
         # With states=None the GRU starts from a zero state
         x, states = self.gru(x, initial_state=states, training=training)
-        # Predict the next tokens and apply log-softmax activation
+        # Predict the logits of the next tokens
         x = self.dense(x, training=training)
         return (x, states) if return_state else x
 
