@@ -417,11 +417,13 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 
 ![YOLO Non-Max Suppression](images/YOLO/NMS_tests.png?raw=true "YOLO Non-Max Suppression")
 
-## MNIST GAN
+## GAN
+
+### MNIST
 
 ![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
 
-## Sine Wave GAN
+### Sine Wave
 
 - The final losses sit exactly where theory puts a GAN at equilibrium.
   ![Sine Wave GAN Losses](images/GAN/Sine_Wave_GAN_history.png?raw=true "Sine Wave GAN Losses")
