@@ -417,7 +417,7 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 
 ![YOLO Non-Max Suppression](images/YOLO/NMS_tests.png?raw=true "YOLO Non-Max Suppression")
 
-## Generative Advewrsarial Network (GAN)
+## Generative Adversarial Network (GAN)
 
 ### MNIST
 
