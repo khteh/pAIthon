@@ -257,7 +257,9 @@ What it shows:
 - Attention Map:
   ![Attention Map](images/Sequence/MachineTranslationAttentionMap.png?raw=true "Attention Map")
 
-## GRU Character Generation
+## Gated Recurrent Unit (GRU)
+
+### Character Generation
 
 - Architecture:
   ![GRU Character Generation Architecure](images/Sequence/GRU_CharacterGeneration.png?raw=true "GRU Character Generation Architecure")
@@ -265,7 +267,7 @@ What it shows:
 - Log Perplexity and Loss:
   ![GRU Character Generation Log Perplexity](images/Sequence/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
 
-## GRU Trigger Word Detection
+### Trigger Word Detection
 
 - Architecture:
   ![GRU Trigger Word Detection Architecure](images/Sequence/TriggerWordDetection.png?raw=true "GRU Trigger Word Detection Architecure")
@@ -276,7 +278,9 @@ What it shows:
   ![GRU Trigger Word Detection double triggers](images/Sequence/Trigger_Word_Detection_dev_2.png?raw=true "GRU Trigger Word Detection double triggers")
   - `output/2_chime.wav`: WAV file with a chimes inserted after the 2 "activate" words detected.
 
-## LSTM Music Generation
+## Long Short Term Memory (LSTM)
+
+### Music Generation
 
 - Model:
   ![LSTM Jazz Solo Model](images/Sequence/LSTM_Jazz_Solo.png?raw=true "LSTM Jazz Solo Model")
@@ -288,7 +292,7 @@ What it shows:
 - Generated `.midi` and `.wav`in the output folder.
 - Play the generated `.wav` using `alsa-utils` `aplay` in the BASH shell.
 
-## LSTM Name Entity Recognition
+### Name Entity Recognition
 
 - Bidirection LSTM
 - Identify name entities in input seqeunce
@@ -308,7 +312,7 @@ What it shows:
     House: I-org
     ```
 
-## LSTM Emojifier
+### Emojifier
 
 - Sentiment analysis of input sentence with an emoji output using GloVe vectors.
   ![LSTM Emojifier](images/Sequence/LSTM_Emojifier.png?raw=true "LSTM Emojifier")
