@@ -265,7 +265,7 @@ What it shows:
   ![GRU Character Generation Architecure](images/Sequence/GRU_CharacterGeneration.png?raw=true "GRU Character Generation Architecure")
 
 - Log Perplexity and Loss:
-  ![GRU Character Generation Log Perplexity](images/Sequence/GRU_CharacterGeneration_LogPerplexity.png?raw=true "GRU Character Generation Log Perplexity")
+  ![GRU Character Generation Training history](images/Sequence/GRU_Character_Generation_history.png?raw=true "GRU Character Generation Training history")
 
 ### Trigger Word Detection
 
