@@ -6,14 +6,11 @@ from keras import ops
 from keras.callbacks import Callback
 from keras.models import load_model
 from keras.optimizers import Adam
-from keras.utils import pad_sequences
-# Keras 3 has no Tokenizer of its own: this is the legacy Keras 2 one that TensorFlow still ships. It is plain Python, so it works with any backend.
-# keras.layers.TextVectorization replaces it, but would change the vocabulary and the token ids.
-from tensorflow.keras.preprocessing.text import Tokenizer
 from Transformer.NLPTransformer import NLPTransformer
 from Transformer.CustomSchedule import CustomSchedule
 from utils.GPU import InitializeGPU
 from utils.TermColour import bcolors
+from utils.TextTokenizer import TextTokenizer
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateTensorBoardCallback
 from numpy.random import Generator, PCG64DXSM
@@ -41,8 +38,8 @@ class TextSummarizer():
     Transformer Text Summarizer.
 
     Setting	        Value	Applies to	Where it's used
-    encoder_maxlen	150	    the input:  the dialogue the encoder reads	pad_sequences(..., maxlen=self._encoder_maxlen, ...) on the documents, in _PrepareData(), Predict() and Summarize()
-    decoder_maxlen	50	    the output: the summary the decoder writes	pad_sequences(..., maxlen=self._decoder_maxlen, ...) on the training summaries in _PrepareData(), and the buffer size decoder_maxlen - 1 in Summarize()
+    encoder_maxlen	150	    the input:  the dialogue the encoder reads	self._tokenizer.Encode(..., self._encoder_maxlen) on the documents, in _PrepareData(), Predict() and Summarize()
+    decoder_maxlen	50	    the output: the summary the decoder writes	self._tokenizer.Encode(..., self._decoder_maxlen) on the training summaries in _PrepareData(), and the buffer size decoder_maxlen - 1 in Summarize()
 
     The output cap comes from decoder_maxlen only. It's 49 tokens in Summarize() now, or 50 with a little change to the code.
     The input is controlled by encoder_maxlen instead. Every document is cut or padded to 150 words. So however long or short the document is, the encoder always sees 150 positions, and the output cap stays the same.
@@ -59,7 +56,6 @@ class TextSummarizer():
     _val_data = None
     _test_data = None
     _filters: str = '!"#$%&()*+,-./:;<=>?@\\^_`{|}~\t\n'
-    _oov_token:str = '[UNK]'
     _document = None
     _document_val = None
     _document_test = None
@@ -71,7 +67,7 @@ class TextSummarizer():
     _val_dataset = None # validation: the loss after every epoch, to watch for overfitting and to choose the epochs and the settings
     _test_dataset = None # test: evaluate() once, after training. Never used to choose anything, so its loss stays an unbiased estimate
     _learning_rate: float = None
-    _tokenizer: Tokenizer = None
+    _tokenizer: TextTokenizer = None
     # Define the model parameters
     _num_layers = 2
     _embedding_dim = 128
@@ -163,20 +159,19 @@ class TextSummarizer():
             self._model.compile(loss=NLPTransformer.Loss())
         test_loss = self._model.evaluate(NLPTransformer.TrainingDataset(self._test_dataset), verbose=0)
         print(f"Test loss: {test_loss:.4f}")
+        
     def Predict(self, text:str):
         print(f"\n=== {self.Predict.__name__} ===")
         # Take a random sentence as an input
-        input_document = self._tokenizer.texts_to_sequences([text])
-        input_document = pad_sequences(input_document, maxlen=self._encoder_maxlen, padding='post', truncating='post')
-        encoder_input = input_document[:1] # (1, encoder_maxlen)
+        encoder_input = self._tokenizer.Encode([text], self._encoder_maxlen) # (1, encoder_maxlen)
 
         # Take the start of sentence token as the only token in the output to predict the next word
-        output = numpy.array([[self._tokenizer.word_index["[SOS]"]]], dtype="int32")
+        output = numpy.array([[self._tokenizer.TokenId("[SOS]")]], dtype="int32")
 
         # predict the next word with your function
         predicted_token = ops.convert_to_numpy(self._model.NextWord(encoder_input, output))
         print(f"Predicted token: {predicted_token}")
-        return self._tokenizer.sequences_to_texts(predicted_token)[0]
+        return self._tokenizer.Decode(predicted_token)[0]
     
     def GetTestDocument(self, index):
         return self._document_test[index], self._summary_test[index]
@@ -198,24 +193,23 @@ class TextSummarizer():
         Returns:
             _ (str): The summary of the input_document
         """    
-        input_document = self._tokenizer.texts_to_sequences([document])
-        input_document = pad_sequences(input_document, maxlen=self._encoder_maxlen, padding='post', truncating='post')
-        encoder_input = input_document[:1] # (1, encoder_maxlen)
+        encoder_input = self._tokenizer.Encode([document], self._encoder_maxlen) # (1, encoder_maxlen)
         # The summary so far, padded to the length the model trained on (decoder_maxlen - 1), so every step runs the same compiled function
         # (predict_on_batch()): a summary that grows by one word per step would compile (JAX) or trace (TensorFlow) once per length, and running
         # the model eagerly instead, op by op, is slow on JAX. The padding comes after position i, and the look-ahead mask stops position i from seeing it,
         # so the word predicted at position i is the one NextWord() predicts from the summary up to i.
         output = numpy.zeros((1, self._decoder_maxlen - 1), dtype="int32")
-        output[0, 0] = self._tokenizer.word_index["[SOS]"]
+        output[0, 0] = self._tokenizer.TokenId("[SOS]")
+        end_id = self._tokenizer.TokenId("[EOS]")
         length = 1
         while length < output.shape[1]:
             logits = self._model.predict_on_batch((encoder_input, output)) # (1, decoder_maxlen - 1, vocab_size)
             predicted_id = int(numpy.argmax(logits[0, length - 1]))
             output[0, length] = predicted_id
             length += 1
-            if predicted_id == self._tokenizer.word_index["[EOS]"]:
+            if predicted_id == end_id:
                 break
-        return self._tokenizer.sequences_to_texts(output[:, :length])[0]  # since there is just one translated document
+        return self._tokenizer.Decode(output[:, :length])[0]  # since there is just one translated document
        
     def _PrepareData(self):
         print(f"\n=== {self._PrepareData.__name__} ===")
@@ -236,11 +230,12 @@ class TextSummarizer():
         self._document_test, self._summary_test = self._Preprocess(self._test_data)
         print(f"{len(self._document)} train documents, {len(self._document_val)} validation documents, {len(self._document_test)} test documents")
         # The [ and ] from default tokens cannot be removed, because they mark the SOS and EOS token.
+        # lowercase=False: _Preprocess() has already lowercased the text, and [SOS] and [EOS] must stay uppercase.
         # Fit on the training data only: words that only the validation or test data have become [UNK], as they would for any new dialogue
-        self._tokenizer = Tokenizer(filters=self._filters, oov_token=self._oov_token, lower=False)
+        self._tokenizer = TextTokenizer(filters=self._filters, lowercase=False)
         documents_and_summary = pd.concat([self._document, self._summary], ignore_index=True)
-        self._tokenizer.fit_on_texts(documents_and_summary)
-        self._vocab_size = len(self._tokenizer.word_index) + 1
+        self._tokenizer.BuildVocabulary(documents_and_summary)
+        self._vocab_size = self._tokenizer.VocabularySize
         print(f'Size of vocabulary: {self._vocab_size}')
 
         # Create the final training dataset, shuffled every epoch.
@@ -253,10 +248,10 @@ class TextSummarizer():
     def _Dataset(self, document, summary):
         """
         The (input, target) token ids of the documents and their summaries, as a tf.data.Dataset, not batched yet.
-        Tokenized with the training Tokenizer, and padded or cut to encoder_maxlen and decoder_maxlen.
+        Tokenized with the vocabulary of the training data, and padded or cut to encoder_maxlen and decoder_maxlen.
         """
-        inputs = pad_sequences(self._tokenizer.texts_to_sequences(document), maxlen=self._encoder_maxlen, padding='post', truncating='post').astype("int32")
-        targets = pad_sequences(self._tokenizer.texts_to_sequences(summary), maxlen=self._decoder_maxlen, padding='post', truncating='post').astype("int32")
+        inputs = self._tokenizer.Encode(document, self._encoder_maxlen)
+        targets = self._tokenizer.Encode(summary, self._decoder_maxlen)
         return tf.data.Dataset.from_tensor_slices((inputs, targets))
 
     def _Preprocess(self, input_data):
