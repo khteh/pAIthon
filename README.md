@@ -278,7 +278,7 @@ What it shows:
   ![GRU Trigger Word Detection double triggers](images/Sequence/Trigger_Word_Detection_dev_2.png?raw=true "GRU Trigger Word Detection double triggers")
   - `output/2_chime.wav`: WAV file with a chimes inserted after the 2 "activate" words detected.
 
-## Long Short Term Memory (LSTM)
+## Long Short-Term Memory (LSTM)
 
 ### Music Generation
 
