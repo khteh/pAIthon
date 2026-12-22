@@ -399,6 +399,32 @@ What it shows:
   ![Sine Wave GAN](images/GAN/sinewave_gan.gif?raw=true "Sine Wave GAN")
 - https://medium.com/@khteh/sine-wave-generative-adversarial-network-gan-8858bf5c867a
 
+## YOLO
+
+### Intersection Over Union (IoU)
+
+```
+iou for intersecting boxes = 0.14285714285714285
+iou for non-intersecting boxes = 0.0
+iou for boxes that only touch at vertices = 0.0
+iou for boxes that only touch at edges = 0.0
+iou for a box inside another = 0.01
+iou for a box across another = 0.4
+IoU is right for crossing, separate, touching, nested and identical boxes, one at a time or as an array
+```
+
+![YOLO IoU](images/YOLO/IoU_tests.png?raw=true "YOLO IoU")
+
+### Non-Max Suppression
+
+```
+boxes: (2, 4), scores: (2,), classes: [0 0], classes_labels: [0]
+Process label: 0...
+yolo_non_max_suppression keeps boxes of different classes, and drops a box that overlaps a better one of the same class
+```
+
+![YOLO Non-Max Suppression](images/YOLO/NMS_tests.png?raw=true "YOLO Non-Max Suppression")
+
 ## Harvard Extended CS50 course works
 
 https://cs50.harvard.edu/ai/2024/
