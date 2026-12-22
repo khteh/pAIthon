@@ -387,18 +387,6 @@ What it shows:
 
   ![Edema](images/00004090_002_heatmap.png?raw=true "Edema")
 
-## MNIST GAN
-
-![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
-
-## Sine Wave GAN
-
-- The final losses sit exactly where theory puts a GAN at equilibrium.
-  ![Sine Wave GAN Losses](images/GAN/Sine_Wave_GAN_history.png?raw=true "Sine Wave GAN Losses")
-- The Generated images as the training epochs progress:
-  ![Sine Wave GAN](images/GAN/sinewave_gan.gif?raw=true "Sine Wave GAN")
-- https://medium.com/@khteh/sine-wave-generative-adversarial-network-gan-8858bf5c867a
-
 ## YOLO
 
 ### Intersection Over Union (IoU)
@@ -424,6 +412,18 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 ```
 
 ![YOLO Non-Max Suppression](images/YOLO/NMS_tests.png?raw=true "YOLO Non-Max Suppression")
+
+## MNIST GAN
+
+![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
+
+## Sine Wave GAN
+
+- The final losses sit exactly where theory puts a GAN at equilibrium.
+  ![Sine Wave GAN Losses](images/GAN/Sine_Wave_GAN_history.png?raw=true "Sine Wave GAN Losses")
+- The Generated images as the training epochs progress:
+  ![Sine Wave GAN](images/GAN/sinewave_gan.gif?raw=true "Sine Wave GAN")
+- https://medium.com/@khteh/sine-wave-generative-adversarial-network-gan-8858bf5c867a
 
 ## Harvard Extended CS50 course works
 
