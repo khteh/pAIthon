@@ -248,15 +248,6 @@ What it shows:
 - Architecture:
   ![Content-based Filtering](images/ContentBasedFiltering.png?raw=true "Content-based Filtering")
 
-## Machine Translation
-
-- Bidirection LSTM
-- Translate from human-readable date locale string to ISO-format date string.
-- Architecture:
-  ![Machine Translation](images/Sequence/MachineTranslation.png?raw=true "Machine Translation")
-- Attention Map:
-  ![Attention Map](images/Sequence/MachineTranslationAttentionMap.png?raw=true "Attention Map")
-
 ## Gated Recurrent Unit (GRU)
 
 ### Character Generation
@@ -311,6 +302,15 @@ What it shows:
     White: B-org
     House: I-org
     ```
+
+### Machine Translation
+
+- Bidirection LSTM
+- Translate from human-readable date locale string to ISO-format date string.
+- Architecture:
+  ![Machine Translation](images/Sequence/MachineTranslation.png?raw=true "Machine Translation")
+- Attention Map:
+  ![Attention Map](images/Sequence/MachineTranslation_attention_map.png?raw=true "Attention Map")
 
 ### Emojifier
 

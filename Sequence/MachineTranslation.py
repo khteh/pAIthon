@@ -1,44 +1,39 @@
-import argparse, numpy, tensorflow as tf, random, matplotlib.pyplot as plt, tensorflow.keras.backend as K
+import argparse, os, numpy, matplotlib.pyplot as plt
+os.environ.setdefault("KERAS_BACKEND", "jax")
+from keras import ops
 from datetime import datetime, date
 from faker import Faker
 from tqdm import tqdm
 from babel.dates import format_date
 from pathlib import Path
-from keras import saving
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-from tensorflow.keras.utils import plot_model
-from tensorflow.keras.losses import CategoricalCrossentropy
-from tensorflow.keras.layers import Bidirectional, Concatenate, Permute, Dot, Input, LSTM, Multiply
-from tensorflow.keras.layers import RepeatVector, Dense, Activation, Lambda
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.regularizers import l2
-from tensorflow.keras.utils import to_categorical
-from tensorflow.keras.models import load_model, Model
+from keras.utils import plot_model, to_categorical
+from keras.callbacks import LambdaCallback
+from keras.losses import CategoricalCrossentropy
+from keras.layers import Bidirectional, Concatenate, Dot, Input, LSTM, RepeatVector, Dense, Softmax
+from keras.optimizers import Adam
+from keras.regularizers import l2
+from keras.models import load_model, Model
 from utils.TrainingMetricsPlot import PlotModelHistory
+from utils.FigureUtils import SaveOrShow
+from utils.GPU import InitializeGPU
 from numpy.random import Generator, PCG64DXSM
+from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
 from utils.TermColour import bcolors
 rng = Generator(PCG64DXSM())
 
-@saving.register_keras_serializable(name="_softmax")
-def softmax(x, axis=1):
-    """Softmax activation function.
-    # Arguments
-        x : Tensor.
-        axis: Integer, axis along which the softmax normalization is applied.
-    # Returns
-        Tensor, output of softmax transformation.
-    # Raises
-        ValueError: In case `dim(x) == 1`.
+def _DateFormats():
     """
-    ndim = K.ndim(x)
-    if ndim == 2:
-        return K.softmax(x)
-    elif ndim > 2:
-        e = K.exp(x - K.max(x, axis=axis, keepdims=True))
-        s = K.sum(e, axis=axis, keepdims=True)
-        return e / s
-    else:
-        raise ValueError('Cannot apply softmax to a tensor that is 1D')
+    Babel patterns of every combination of: weekday, day and month order, month form and year form, e.g. "friday 25th of december 2026", "fri dec 25 26".
+    Babel patterns: 'y' is the calendar year; 'Y' is the week-based year, which differs in the last days of December.
+    Ordinal days: Babel has no pattern for "st", "nd", "rd" or "th", so _load_date() replaces {o} with the day's suffix, quoted as literal text.
+    """
+    weekdays = ['', 'EEE ', 'EEEE '] # none, "fri ", "friday "
+    orders = ['d {m}', 'dd {m}', 'd{o} {m}', "d{o} 'of' {m}", # day first: "5 dec", "05 dec", "5th dec", "5th of dec"
+              '{m} d', '{m} d{o}'] # month first: "dec 5", "dec 5th"
+    months = ['MMM', 'MMMM'] # "dec", "december"
+    years = ['yyy', 'yy'] # "2026", "26"
+    return [f"{weekday}{order.replace('{m}', month)} {year}" for weekday in weekdays for order in orders for month in months for year in years]
 
 class MachineTranslation():
     """
@@ -46,40 +41,25 @@ class MachineTranslation():
     Translate from human-readable date locale string to ISO-format date string.
     The model built in this module could be used to translate from one language into another. However, there is a caveat - language translation requires massive datasets and usually takes days of training on GPUs.
     """
-    # Define format of the data we would like to generate
-    FORMATS = ['short',
-            'medium',
-            'long',
-            'full',
-            'full',
-            'full',
-            'full',
-            'full',
-            'full',
-            'full',
-            'full',
-            'full',
-            'full',
-            'd MMM YYY', 
-            'd MMMM YYY',
-            'dd MMM YYY',
-            'd MMM, YYY',
-            'd MMMM, YYY',
-            'dd, MMM YYY',
-            'd MM YY',
-            'd MMMM YYY',
-            'MMMM d YYY',
-            'MMMM d, YYY',
-            'dd.MM.YY']
+    # Babel patterns of the generated dates: every combination of the parts in _DateFormats(), plus the numeric dates.
+    # Why more patterns didn't need more data: the 75 patterns are built from a few parts, such as a weekday, a day with or without a suffix, and a short or long month. 
+    # The model learns the parts, and every training date shows it several of them at once. So it effectively sees each part thousands of times, even though each whole pattern only appears about 133 times.
+    FORMATS = _DateFormats() + ['short', # e.g. 25/12/26
+            'd MM yy',  # e.g. 25 12 26
+            'dd.MM.yy'] # e.g. 25.12.26
     # change this if you want it to work with another language
     LOCALES = ['en_SG']
     _path: str = None
     _fake: None
-    _size:int = None # number of dates in the dataset
+    _size:int = None # number of dates in the training set
+    _val_size:int = None # number of dates in the validation set
+    _test_size:int = None # number of dates in the test set
     _locale:str = None
     _Tx: int = None # length of the input sequence
     _Ty: int = None # length of the output sequence
-    _dataset = None
+    _dataset = None # training set: list of (human-readable, ISO-format) date strings
+    _val_dataset = None
+    _test_dataset = None
     _human_vocab = None
     _machine_vocab = None
     _inv_machine_vocab = None
@@ -87,6 +67,8 @@ class MachineTranslation():
     _Y = None
     _Xoh = None
     _Yoh = None
+    _Xoh_val = None
+    _Yoh_val = None
     _n_a:int = None # number of units for the pre-attention, bi-directional LSTM's hidden state 'a'
     _n_s:int = None # number of units for the post-attention LSTM's hidden state "s"
     
@@ -101,15 +83,16 @@ class MachineTranslation():
     _concatenator: Concatenate = None
     _densor1: Dense = None
     _densor2: Dense = None
-    _activator: Activation = None
+    _activator: Softmax = None
     _dot: Dot = None
     _model: Model = None
     _saved_model:bool = False
     _model_path:str = None
-    _weights_path:str = None
-    def __init__(self, path:str, weights_path: str, locale:str, size:int, tx:int, ty:int, n_a:int, n_s:int, learning_rate:float, beta1:float, beta2:float, decay:float, batchsize: int):
+    def __init__(self, path:str, locale:str, size:int, tx:int, ty:int, n_a:int, n_s:int, learning_rate:float, beta1:float, beta2:float, decay:float, batchsize: int, val_size:int = 1000, test_size:int = 1000):
         self._locale = locale
         self._size = size
+        self._val_size = val_size
+        self._test_size = test_size
         self._Tx = tx
         self._Ty = ty
         self._n_a = n_a
@@ -122,14 +105,13 @@ class MachineTranslation():
         self._fake = Faker()
         self._PrepareData()
         # Defined shared layers as global variables
-        self._repeator = RepeatVector(self._Tx)
-        self._concatenator = Concatenate(axis=-1)
-        self._densor1 = Dense(10, activation = "tanh", kernel_regularizer=l2(0.1)) # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected). tanh is similar to sigmoid graph but the output is [-1, 1]
-        self._densor2 = Dense(1, activation = "relu", kernel_regularizer=l2(0.1))
-        self._activator = Activation(softmax, name='attention_weights') # We are using a custom softmax(axis = 1) loaded in this notebook
-        self._dot = Dot(axes = 1)
+        self._repeator = RepeatVector(self._Tx, name='attention_repeat')
+        self._concatenator = Concatenate(axis=-1, name='attention_concat')
+        self._densor1 = Dense(10, activation = "tanh", name='attention_dense') # No L2: l2(0.1) shrinks the attention weights to ~0, so every input position gets the same energy and the attention is uniform. tanh is similar to sigmoid but the output is [-1, 1]
+        self._densor2 = Dense(1, name='attention_energies') # Linear energies: softmax takes any real values, and a relu here can output 0 at every position and stop learning
+        self._activator = Softmax(axis=1, name='attention_weights') # Softmax over the Tx input positions (axis 1 of energies (m, Tx, 1))
+        self._dot = Dot(axes = 1, name='attention_context')
         self._model_path = path
-        self._weights_path = weights_path
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
             self._model = load_model(self._model_path)
@@ -147,10 +129,8 @@ class MachineTranslation():
         Returns:
         context -- context vector, input of the next (post-attention) LSTM cell
         """
-        print(f"\n=== {self.one_step_attention.__name__} ===")
         # Use repeator to repeat s_prev to be of shape (m, Tx, n_s) so that you can concatenate it with all hidden states "a" (≈ 1 line)
         s_prev = self._repeator(s_prev)
-        print(f"a.shape: {a.shape}, s_prev.shape: {s_prev.shape}")
         # Use concatenator to concatenate a and s_prev on the last axis (≈ 1 line)
         # For grading purposes, please list 'a' first and 's_prev' second, in this order.
         concat = self._concatenator([a, s_prev])
@@ -160,15 +140,17 @@ class MachineTranslation():
         # Use densor2 to propagate e through a small fully-connected neural network to compute the "energies" variable energies. (≈1 lines)
         energies = self._densor2(e)
         # Use "activator" on "energies" to compute the attention weights "alphas" (≈ 1 line)
-        alphas = self._activator(energies) # We are using a custom softmax(axis = 1) loaded in this notebook. This layer produces the attention weights.
+        alphas = self._activator(energies) # Softmax over the Tx input positions. This layer produces the attention weights.
         # Use dotor together with "alphas" and "a", in this order, to compute the context vector to be given to the next (post-attention) LSTM-cell (≈ 1 line)
         context = self._dot([alphas, a])
         #print(f"context: {context.shape} {context.numpy()}")
         return context
 
-    def BuildModel(self):
+    def BuildModel(self, retrain: bool = False):
         """
+        Build and compile a fresh model, unless a saved model was loaded and retrain is False.
         Arguments:
+        retrain -- build a fresh model even if a saved model was loaded
         Tx -- length of the input sequence
         Ty -- length of the output sequence
         n_a -- hidden state size of the Bi-LSTM
@@ -181,7 +163,7 @@ class MachineTranslation():
         model -- Keras model instance
         """
         print(f"\n=== {self.BuildModel.__name__} ===")
-        if self._model:
+        if self._model and not retrain:
             return
         # Define the inputs of your model with a shape (Tx, human_vocab_size)
         # Define s0 (initial hidden state) and c0 (initial cell state)
@@ -199,11 +181,12 @@ class MachineTranslation():
         # Initialize empty list of outputs
         outputs = []
         
-        # Step 1: Define your pre-attention Bi-LSTM. (≈ 1 line)
-        a = Bidirectional(LSTM(units=self._n_a, return_sequences=True))(X)
+        # The encoder has the whole input before it starts and so, it can use Bidirectional
+        a = Bidirectional(LSTM(units=self._n_a, return_sequences=True), name='BiLSTM Encoder')(X)
 
         # Please note, this is the post attention LSTM cell. These have to be REUSED in the following for loop instead of instantiating new layers.
-        post_activation_LSTM_cell = LSTM(self._n_s, return_state = True) # Please do not modify this global variable.
+        # The decoder produces its output one character at a time.
+        post_activation_LSTM_cell = LSTM(self._n_s, return_state = True, name='LSTM Decoder') # Please do not modify this global variable.
         output_layer = Dense(len(self._machine_vocab), activation="softmax", kernel_regularizer=l2(0.1)) # Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
 
         # Step 2: Iterate for Ty steps
@@ -216,7 +199,6 @@ class MachineTranslation():
             # Don't forget to pass: initial_state = [hidden state, cell state] 
             # Remember: s = hidden state, c = cell state
             # Remember to pass in the previous hidden-state  𝑠⟨𝑡−1⟩ and cell-states  𝑐⟨𝑡−1⟩ of this LSTM
-            print(f"s: {s.shape}, c: {c.shape}, context: {context.shape}")
             _, s, c = post_activation_LSTM_cell(context, initial_state=[s, c])
             
             # Step 2.C: Apply Dense layer to the hidden state output of the post-attention LSTM (≈ 1 line)
@@ -245,9 +227,8 @@ class MachineTranslation():
         self._model.compile(
                 loss=CategoricalCrossentropy(from_logits=False), # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) Defaults to softmax activation which is typically used for multiclass classification
                 optimizer=Adam(learning_rate=self._learning_rate, beta_1=self._beta_1, beta_2=self._beta_2, weight_decay=self._decay), # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
-                metrics=['accuracy'] * self._Ty # https://github.com/tensorflow/tensorflow/issues/100319
+                # No metrics: Keras would report one accuracy per output, Ty of them. Train() reports the validation accuracies over whole dates instead.
             )
-        self._LoadWeights(self._weights_path) # Only load a pretrained weights on fresh model.
         self._model.summary()
         plot_model(
             self._model,
@@ -262,107 +243,84 @@ class MachineTranslation():
     def Train(self, epochs:int, retrain: bool = False):
         print(f"\n=== {self.Train.__name__} ===")
         if not self._saved_model or retrain:
-            s0 = numpy.zeros((self._size, self._n_s))
-            c0 = numpy.zeros((self._size, self._n_s))
+            s0 = numpy.zeros((len(self._Xoh), self._n_s))
+            c0 = numpy.zeros((len(self._Xoh), self._n_s))
             outputs = list(self._Yoh.swapaxes(0,1))
-            history = self._model.fit([self._Xoh, s0, c0], outputs, epochs=epochs, batch_size=self._batch_size)
+            s0_val = numpy.zeros((len(self._Xoh_val), self._n_s))
+            validation_data = ([self._Xoh_val, s0_val, s0_val], list(self._Yoh_val.swapaxes(0,1)))
+            tensorboard = CreateTensorBoardCallback("MachineTranslation") # Create a new folder with current timestamp
+            # Adds val_accuracy (per character) and val_exact_accuracy (whole dates) to each epoch's logs, which the progress bar prints and the history records
+            accuracies = LambdaCallback(on_epoch_end=lambda epoch, logs: logs.update(zip(("val_exact_accuracy", "val_accuracy"), self._Accuracy(self._val_dataset))))
+            history = self._model.fit([self._Xoh, s0, c0], outputs, validation_data=validation_data, epochs=epochs, batch_size=self._batch_size, callbacks=[accuracies, tensorboard])
             PlotModelHistory("Machine Translation", history)
             if self._model_path:
                 self._model.save(self._model_path) # https://github.com/tensorflow/tensorflow/issues/100327
                 print(f"Model saved to {self._model_path}.")
 
-    def _LoadWeights(self, path:str):
+    def _Encode(self, dates):
         """
-        Load a pretrained weights which was trained for a longer period of time. This saves time.
+        One-hot encode human-readable dates: (len(dates), Tx, human_vocab_size)
         """
-        print(f"\n=== {self._LoadWeights.__name__} ===")
-        if self._model and len(path) and Path(path).exists() and Path(path).is_file():
-            self._model.load_weights(path)
+        return to_categorical([self._string_to_int(d, self._Tx, self._human_vocab) for d in dates], num_classes=len(self._human_vocab))
 
-    def Predict(self, dates, s00, c00):
-        print(f"\n=== {self.Predict.__name__} ===")
-        result = []
-        for date in dates:
-            source = self._string_to_int(date, self._Tx, self._human_vocab)
-            #print(source)
-            source = numpy.array(list(map(lambda x: to_categorical(x, num_classes=len(self._human_vocab)), source))).swapaxes(0,1)
-            source = numpy.swapaxes(source, 0, 1)
-            source = numpy.expand_dims(source, axis=0)
-            prediction = self._model.predict([source, s00, c00])
-            prediction = numpy.argmax(prediction, axis = -1) # (10, 1)
-            output = [self._inv_machine_vocab[int(i.item())] for i in prediction]
-            result.append(''.join(output))
-        return result
+    def Predict(self, dates):
+        """
+        Translate all dates in one batch. Returns a list of ISO-format date strings.
+        """
+        s0 = numpy.zeros((len(dates), self._n_s))
+        prediction = self._model.predict_on_batch([self._Encode(dates), s0, s0]) # Ty arrays of (len(dates), machine_vocab_size)
+        ids = numpy.argmax(numpy.stack(prediction, axis=1), axis=-1) # (len(dates), Ty)
+        return [''.join(self._int_to_string(row, self._inv_machine_vocab)) for row in ids]
+
+    def _Accuracy(self, dataset):
+        """
+        (exact-date accuracy, per-character accuracy) of the model on dataset: a list of (human-readable, ISO-format) date strings.
+        Exact-date: all Ty characters right.
+        """
+        predictions = self.Predict([h for h, _ in dataset])
+        exact = numpy.mean([p == m for p, (_, m) in zip(predictions, dataset)])
+        characters = numpy.mean([a == b for p, (_, m) in zip(predictions, dataset) for a, b in zip(p, m)])
+        return float(exact), float(characters)
+
+    def Evaluate(self):
+        """
+        Accuracy on the test set, which the model never sees during training. Returns the exact-date accuracy.
+        """
+        print(f"\n=== {self.Evaluate.__name__} ===")
+        exact, characters = self._Accuracy(self._test_dataset)
+        print(f"Test set ({len(self._test_dataset)} dates): exact-date accuracy {exact:.3f}, per-character accuracy {characters:.3f}")
+        return exact
 
     def visualize_attentions(self, text):
         """
         Plot the attention map.
         """
-        print(f"\n=== {self.Predict.__name__} ===")
-        attention_map = numpy.zeros((10, 30))
-        Ty, Tx = attention_map.shape
-        
-        # Well, this is cumbersome but this version of tensorflow-keras has a bug that affects the 
-        # reuse of layers in a model with the functional API. 
-        # So, I have to recreate the model based on the functional 
-        # components and connect then one by one.
-        # ideally it can be done simply like this:
-        # layer = self._model.layers[num]
-        # f = Model(self._model.inputs, [layer.get_output_at(t) for t in range(Ty)])
-        #
-        X = self._model.inputs[0] 
-        s0 = self._model.inputs[1] 
-        c0 = self._model.inputs[2] 
-        s = s0
-        c = s0
-        a = self._model.layers[2](X)  
-        outputs = []
-        for t in range(Ty):
-            s_prev = s
-            s_prev = self._model.layers[3](s_prev)
-            concat = self._model.layers[4]([a, s_prev]) 
-            e = self._model.layers[5](concat) 
-            energies = self._model.layers[6](e) 
-            alphas = self._model.layers[7](energies) 
-            context = self._model.layers[8]([alphas, a])
-            # Don't forget to pass: initial_state = [hidden state, cell state] (≈ 1 line)
-            s, _, c = self._model.layers[10](context, initial_state = [s, c]) 
-            outputs.append(energies)
-
-        f = Model(inputs=[X, s0, c0], outputs = outputs)
-        s0 = numpy.zeros((1, self._n_s))
-        c0 = numpy.zeros((1, self._n_s))
-        encoded = numpy.array(self._string_to_int(text, Tx, self._human_vocab)).reshape((1, 30))
-        encoded = numpy.array(list(map(lambda x: to_categorical(x, num_classes=len(self._human_vocab)), encoded)))
-        r = f([encoded, s0, c0])
-            
-        for t in range(Ty):
-            for t_prime in range(Tx):
-                attention_map[t][t_prime] = r[t][0, t_prime]
-
-        # Normalize attention map
-        row_max = attention_map.max(axis=1)
-        attention_map = attention_map / row_max[:, None]
-
-        prediction = self._model.predict([encoded, s0, c0])
-        #print(f"prediction: {type(prediction)}, {prediction[0]}")
-        predicted_text = []
-        for i in range(len(prediction)):
-            predicted_text.append(int(numpy.argmax(prediction[i], axis=-1).item()))
-            
-        predicted_text = list(predicted_text)
-        predicted_text = self._int_to_string(predicted_text, self._inv_machine_vocab)
+        print(f"\n=== {self.visualize_attentions.__name__} ===")
+        # Rebuild the decoder loop from the trained layers, found by name, with the attention weights "alphas" of every output step as outputs.
+        X, s0, c0 = self._model.inputs
+        layer = self._model.get_layer
+        a = layer('BiLSTM Encoder')(X)
+        s, c = s0, c0
+        alphas = []
+        for t in range(self._Ty):
+            energies = layer('attention_energies')(layer('attention_dense')(layer('attention_concat')([a, layer('attention_repeat')(s)])))
+            alpha = layer('attention_weights')(energies) # (m, Tx, 1)
+            alphas.append(alpha)
+            context = layer('attention_context')([alpha, a])
+            _, s, c = layer('LSTM Decoder')(context, initial_state = [s, c])
+        attention_model = Model(inputs=[X, s0, c0], outputs = alphas)
+        zeros = numpy.zeros((1, self._n_s))
+        alphas = attention_model.predict_on_batch([self._Encode([text]), zeros, zeros])
+        attention_map = numpy.stack([numpy.asarray(alpha)[0, :, 0] for alpha in alphas]) # (Ty, Tx); each row sums to 1
+        predicted_text = list(self.Predict([text])[0])
         text_ = list(text)
         
         # get the lengths of the string
         input_length = len(text)
-        output_length = Ty
+        output_length = self._Ty
 
         # Plot the attention_map
-        fig, ax = plt.subplots(1,1, constrained_layout=True, figsize=(20, 10)) # figsize = (width, height)
-        # Use tight_layout with h_pad to adjust vertical padding
-        # Adjust h_pad for more/less vertical space
-        fig.tight_layout(rect=[0, 0.03, 1, 0.95]) #[left, bottom, right, top]
+        fig, ax = plt.subplots(1,1, constrained_layout=True, figsize=(20, 10)) # figsize = (width, height). constrained_layout sizes the margins, title and colorbar
 
         # add image
         img = ax.imshow(attention_map, interpolation='nearest', cmap='Blues')
@@ -386,16 +344,11 @@ class MachineTranslation():
         ax.set_xlabel('Input Sequence', fontsize=20)
         ax.set_ylabel('Output Sequence', fontsize=20)
 
-        # Adjust the left margin to create more space
-        plt.subplots_adjust(left=0.05) # Increase 'left' value for more space
-
-        plt.xticks(fontsize=18) 
-        plt.yticks(fontsize=18) 
+        ax.tick_params(axis='both', labelsize=18) # On ax: plt.xticks() / plt.yticks() would act on the current axes, which is the colorbar's
         # add grid and legend
         ax.grid()
-        fig.suptitle("Attention Map", y=0.95, fontsize=22, fontweight="bold")
-        plt.show()
-        #return attention_map
+        fig.suptitle("Attention Map", fontsize=22, fontweight="bold")
+        SaveOrShow(fig, "output/MachineTranslation_attention_map.png")
 
     def ModelStateTest(self):
         """
@@ -407,17 +360,8 @@ class MachineTranslation():
         s0_test = numpy.zeros((1, self._n_s))
         c0_test = numpy.zeros((1, self._n_s))
 
-        @tf.function(input_signature=[
-            tf.TensorSpec(shape=[None, self._Tx, len(self._human_vocab)], dtype=tf.float32),
-            tf.TensorSpec(shape=[None, self._n_s], dtype=tf.float32),
-            tf.TensorSpec(shape=[None, self._n_s], dtype=tf.float32)
-        ])
-        def predict_function(X, s0, c0):
-            # Call the model directly with input tensors
-            return self._model([X, s0, c0])  
-
-        # Get the outputs of the model for the first five time steps
-        outputs = predict_function(X_test, s0_test, c0_test)
+        # Get the outputs of the model for all Ty time steps
+        outputs = self._model.predict_on_batch([X_test, s0_test, c0_test])
 
         # Extract the hidden states (s) from the LSTM outputs for each time step
         hidden_states = [numpy.array(output) for output in outputs]
@@ -450,7 +394,7 @@ class MachineTranslation():
         """
         self._load_dataset()
         self._preprocess_data()
-        print(f"size: {self._size}, Tx: {self._Tx}, Ty: {self._Ty}, n_a: {self._n_a}, n_s: {self._n_s}, X: {self._X.shape}, Y: {self._Y.shape}, Xoh: {self._Xoh.shape}, Yoh: {self._Yoh.shape}")
+        print(f"size: {self._size}, validation: {len(self._val_dataset)}, test: {len(self._test_dataset)}, Tx: {self._Tx}, Ty: {self._Ty}, n_a: {self._n_a}, n_s: {self._n_s}, X: {self._X.shape}, Y: {self._Y.shape}, Xoh: {self._Xoh.shape}, Yoh: {self._Yoh.shape}")
         index = 0
         print(f"Source date: {self._dataset[index][0]}")
         print(f"Target date: {self._dataset[index][1]}")
@@ -465,8 +409,9 @@ class MachineTranslation():
             :returns: tuple containing human readable string, machine readable string, and date object
         """
         dt = self._fake.date_object()
+        format = str(rng.choice(self.FORMATS)).replace('{o}', f"'{self._OrdinalSuffix(dt.day)}'")
         try:
-            human_readable = format_date(dt, format=rng.choice(self.FORMATS),  locale=self._locale)
+            human_readable = format_date(dt, format=format,  locale=self._locale)
             human_readable = human_readable.lower()
             human_readable = human_readable.replace(',','')
             machine_readable = dt.isoformat()
@@ -474,10 +419,16 @@ class MachineTranslation():
             return None, None, None
         return human_readable, machine_readable, dt
 
+    def _OrdinalSuffix(self, day:int):
+        """
+        English ordinal suffix of a day of the month: 1st, 2nd, 3rd, 4th, ..., 11th, 12th, 13th, ..., 21st, 22nd, 23rd, ..., 31st
+        """
+        return 'th' if 11 <= day <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th')
+
     def _load_dataset(self):
         """
-            Loads a dataset with m examples and vocabularies
-            :m: the number of examples to generate
+            Generates the training set of self._size dates and the vocabularies, from the training set only,
+            then the validation and test sets of new dates: their human-readable strings occur neither in the training set nor in each other.
         """
         human_vocab = set()
         machine_vocab = set()
@@ -492,13 +443,33 @@ class MachineTranslation():
         self._human_vocab = dict(zip(sorted(human_vocab) + ['<unk>', '<pad>'], list(range(len(human_vocab) + 2))))
         self._inv_machine_vocab = dict(enumerate(sorted(machine_vocab)))
         self._machine_vocab = {v:k for k,v in self._inv_machine_vocab.items()}
+        seen = {h for h, _ in self._dataset}
+        self._val_dataset = self._HeldOutDates(self._val_size, seen)
+        self._test_dataset = self._HeldOutDates(self._test_size, seen)
+
+    def _HeldOutDates(self, n:int, seen:set):
+        """
+        n dates whose human-readable strings are not in seen. Adds them to seen.
+        """
+        dates = []
+        while len(dates) < n:
+            h, m, _ = self._load_date()
+            if h is not None and h not in seen:
+                seen.add(h)
+                dates.append((h, m))
+        return dates
+
+    def _Arrays(self, dataset):
+        """
+        Character ids X (m, Tx) and Y (m, Ty) of a dataset, and their one-hot encodings Xoh (m, Tx, human_vocab_size) and Yoh (m, Ty, machine_vocab_size).
+        """
+        X = numpy.array([self._string_to_int(h, self._Tx, self._human_vocab) for h, _ in dataset])
+        Y = numpy.array([self._string_to_int(m, self._Ty, self._machine_vocab) for _, m in dataset])
+        return X, Y, to_categorical(X, num_classes=len(self._human_vocab)), to_categorical(Y, num_classes=len(self._machine_vocab))
 
     def _preprocess_data(self):
-        self._X, self._Y = zip(*self._dataset)
-        self._X = numpy.array([self._string_to_int(i, self._Tx, self._human_vocab) for i in self._X])
-        self._Y = numpy.array([self._string_to_int(t, self._Ty, self._machine_vocab) for t in self._Y])
-        self._Xoh = numpy.array(list(map(lambda x: to_categorical(x, num_classes=len(self._human_vocab)), self._X)))
-        self._Yoh = numpy.array(list(map(lambda x: to_categorical(x, num_classes=len(self._machine_vocab)), self._Y)))
+        self._X, self._Y, self._Xoh, self._Yoh = self._Arrays(self._dataset)
+        _, _, self._Xoh_val, self._Yoh_val = self._Arrays(self._val_dataset)
 
     def _string_to_int(self, string, length, vocab):
         """
@@ -511,14 +482,14 @@ class MachineTranslation():
         vocab -- vocabulary, dictionary used to index every character of your "string"
         
         Returns:
-        rep -- list of integers (or '<unk>') (size = length) representing the position of the string's character in the vocabulary
+        rep -- list of integers (size = length) representing the position of the string's character in the vocabulary
         """
         #make lower to standardize
         string = string.lower()
         string = string.replace(',','')
         if len(string) > length:
             string = string[:length]
-        rep = list(map(lambda x: vocab.get(x, '<unk>'), string))
+        rep = [vocab[x] if x in vocab else vocab['<unk>'] for x in string]
         if len(string) < length:
             rep += [vocab['<pad>']] * (length - len(string))
         #print (rep)
@@ -538,16 +509,20 @@ class MachineTranslation():
         return [inv_vocab[i] for i in ints]
 
 def one_step_attention_test():
+    """
+    Why more patterns didn't need more data: the 75 patterns are built from a few parts, such as a weekday, a day with or without a suffix, and a short or long month. 
+    The model learns the parts, and every training date shows it several of them at once. So it effectively sees each part thousands of times, even though each whole pattern only appears about 133 times.
+    """
     print(f"\n=== {one_step_attention_test.__name__} ===")
     m = 10000
-    Tx = 30
+    Tx = 35 # longest generated date: "wednesday 25th of september 2026", 32 characters
     Ty = 10
     n_a = 32
     n_s = 64
     # size: 10000, Tx: 30, Ty: 10, n_a: 32, n_s: 64, X: (10000, 30), Y: (10000, 10), Xoh: (10000, 30, 37), Yoh: (10000, 10, 11)
     # def __init__(self, path: str, locale:str, size:int, tx:int, ty:int, n_a:int, n_s:int, learning_rate:float, beta1:float, beta2:float, decay:float, batchsize: int):
     # lr=0.005, beta_1=0.9,beta_2=0.999,decay=0.01
-    mt = MachineTranslation("models/MachineTranslation.keras", "models/machine_translation_weights.h5", "en_SG", m, Tx, Ty, n_a, n_s, 0.005, 0.9, 0.999,0.01, 100)
+    mt = MachineTranslation("models/MachineTranslation.keras", "en_SG", m, Tx, Ty, n_a, n_s, 0.005, 0.9, 0.999,0.01, 100)
 
     a = rng.uniform(low=0, high=1, size=(m, Tx, 2 * n_a)).astype(numpy.float32)
     s_prev = rng.uniform(low=0, high=1, size=(m, n_s)).astype(numpy.float32) * 1
@@ -555,36 +530,40 @@ def one_step_attention_test():
     
     #expected_output = numpy.load('data/expected_output_ex1.npy')
 
-    assert tf.is_tensor(context), "Unexpected type. It should be a Tensor"
+    assert ops.is_tensor(context), "Unexpected type. It should be a Tensor"
     assert tuple(context.shape) == (m, 1, n_s), "Unexpected output shape"
     #assert numpy.all(context.numpy() == expected_output), "Unexpected values in the result"
     print(f"{bcolors.OKGREEN}All tests passed!{bcolors.DEFAULT}")
 
 def model_test(retrain:bool):
+    """
+    Why more patterns didn't need more data: the 75 patterns are built from a few parts, such as a weekday, a day with or without a suffix, and a short or long month. 
+    The model learns the parts, and every training date shows it several of them at once. So it effectively sees each part thousands of times, even though each whole pattern only appears about 133 times.
+    """
     print(f"\n=== {model_test.__name__} ===")
     m = 10000
-    Tx = 30
+    Tx = 35 # longest generated date: "wednesday 25th of september 2026", 32 characters
     Ty = 10
     n_a = 32
     n_s = 64
     # size: 10000, Tx: 30, Ty: 10, n_a: 32, n_s: 64, X: (10000, 30), Y: (10000, 10), Xoh: (10000, 30, 37), Yoh: (10000, 10, 11)
     # def __init__(self, path: str, locale:str, size:int, tx:int, ty:int, n_a:int, n_s:int, learning_rate:float, beta1:float, beta2:float, decay:float, batchsize: int):
     # lr=0.005, beta_1=0.9,beta_2=0.999,decay=0.01
-    mt = MachineTranslation("models/MachineTranslation.keras", "models/machine_translation_weights.h5", "en_SG", m, Tx, Ty, n_a, n_s, 0.005, 0.9, 0.999,0.01, 100) # Increasing epochs does not improve accuracy. Have to examine the training dataset!
-    mt.BuildModel()
+    mt = MachineTranslation("models/MachineTranslation.keras", "en_SG", m, Tx, Ty, n_a, n_s, 0.005, 0.9, 0.999,0.01, 100) # Increasing epochs does not improve accuracy. Have to examine the training dataset!
+    mt.BuildModel(retrain)
     mt.ModelStateTest()
-    mt.Train(100, retrain)
+    mt.Train(50, retrain)
+    mt.Evaluate()
     print(f"date.today(): {date.today()}")
     print(f"datetime.now().date: {datetime.now().date()}")
-    EXAMPLES = ['3 May 1979', '5 April 09', '21th of August 2016', 'Tue 10 Jul 2007', 'Saturday May 9 2018', 'March 3 2021', 'March 3rd 2001', '1 March 2001', '4th May 2023', "25th December 2025", "31st October 2021", "3rd November 2022"]
-    expected = ["1979-05-03", "2009-04-05", "2016-08-21", "2007-07-10", "2018-05-09", "2021-03-03", "2001-03-03", "2001-03-01", "2023-05-04", "2025-12-25", "2021-10-31", "2022-11-03"]
-    s00 = numpy.zeros((1, n_s))
-    c00 = numpy.zeros((1, n_s))
-    predictions = mt.Predict(EXAMPLES, s00, c00)
+    # Out-of-format check: two of these never occur in the generated dates: "21th" is a wrong ordinal (the generator writes "21st"), and 9 May 2018 was a Wednesday, not a Saturday. All the other examples use formats the model was trained on.
+    EXAMPLES = ['3 May 1979', '5 April 09', '21th of August 2016', 'Tue 10 Jul 2007', 'Saturday May 9 2018', 'March 3 2021', 'March 3rd 2001', '1 March 2001', '4th May 2023', "25th December 2026", "31st October 2021", "3rd November 2022"]
+    expected = ["1979-05-03", "2009-04-05", "2016-08-21", "2007-07-10", "2018-05-09", "2021-03-03", "2001-03-03", "2001-03-01", "2023-05-04", "2026-12-25", "2021-10-31", "2022-11-03"]
+    predictions = mt.Predict(EXAMPLES)
     for d, truth, prediction in zip(EXAMPLES, expected, predictions):
         print(f"\nsource: {d}")
         print(f"{bcolors.OKGREEN if truth == prediction else bcolors.FAIL}Prediction: {prediction}{bcolors.DEFAULT}")
-    mt.visualize_attentions("25th December 2025")
+    mt.visualize_attentions("Friday, 25th December 2026")
 
 if __name__ == "__main__":
     """
@@ -595,6 +574,6 @@ if __name__ == "__main__":
     parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
     args = parser.parse_args()
 
-    print(tf.version.GIT_VERSION, tf.version.VERSION)
+    InitializeGPU()
     one_step_attention_test()
     model_test(args.retrain) # https://github.com/tensorflow/tensorflow/issues/100327
