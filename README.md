@@ -305,9 +305,8 @@ What it shows:
 
 ### Machine Translation
 
-- Bidirection LSTM
 - Translate from human-readable date locale string to ISO-format date string.
-- Architecture:
+- Encoder: Bidirection LSTM, Decoder: LSTM
   ![Machine Translation](images/Sequence/MachineTranslation.png?raw=true "Machine Translation")
 - Attention Map:
   ![Attention Map](images/Sequence/MachineTranslation_attention_map.png?raw=true "Attention Map")
