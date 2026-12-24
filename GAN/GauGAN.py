@@ -488,6 +488,21 @@ class _VGG19(Model):
           ImageNet mean, and its features are ~150x larger, so the VGG term outweighs the other loss terms (measured with
           CompareVGGScale.py). Kept for comparison and for older checkpoints.
       None: random weights, for tests only.
+
+    imagenet_bgr_mean = [103.939, 116.779, 123.68]:
+    They're the average blue, green and red pixel values (0–255 scale) of the ImageNet training images, copied them from Keras: keras.applications.vgg19.preprocess_input uses this exact list in its "caffe" mode.
+    Where they originally come from: the Oxford team that created VGG (Simonyan and Zisserman, 2014) subtracted the training set's mean RGB value from every pixel, and that was their only preprocessing. 
+    Keras's VGG19 weights are a port of that network, so its inputs need the same subtraction.
+
+    Why the order is blue, green, red: the original was trained in Caffe, which loaded images as BGR. That's why the code flips the channels before subtracting:
+
+    x = ops.flip((x + 1.0) * 127.5, axis=-1) - mean   # [-1, 1] RGB -> [0, 255] BGR -> mean-subtracted
+
+    You may know them in another form: PyTorch's ImageNet mean, [0.485, 0.456, 0.406], is almost the same thing in RGB order on a 0–1 scale. Multiplied by 255 and reversed, it gives [103.53, 116.28, 123.67]. 
+    The small differences are because the two were computed separately.
+
+    Your current run doesn't use them. They apply only when _VGG19 loads Keras's own weights (setup == "keras-caffe"). The default here is the converted torchvision file, which takes images in [-1, 1] directly, 
+    as the official SPADE code does. The attribute is only there so you can still switch back with vgg_weights='imagenet' to compare.
     '''
     feature_layers = ['block1_conv1', 'block2_conv1', 'block3_conv1', 'block4_conv1', 'block5_conv1']
     imagenet_bgr_mean = [103.939, 116.779, 123.68]
@@ -510,7 +525,7 @@ class _VGG19(Model):
 
     def call(self, x):
         if self.setup == "keras-caffe":
-            # Same as keras.applications.vgg19.preprocess_input: RGB [0, 255] -> mean-subtracted BGR
+            # Same as keras.applications.vgg19.preprocess_input: [-1, 1] RGB -> [0, 255] BGR -> mean-subtracted
             x = ops.flip((x + 1.0) * 127.5, axis=-1) - ops.convert_to_tensor(self.imagenet_bgr_mean, dtype=x.dtype)
         return self.features(x, training=False)
 
