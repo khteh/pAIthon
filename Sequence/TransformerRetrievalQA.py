@@ -32,7 +32,7 @@ class TransformerExtractiveQA():
         self._PrepareData()
 
     def BuildTrainModel(self):
-        self._model = TFDistilBertForQuestionAnswering.from_pretrained("models/QuestionAnswering", return_dict=False)
+        self._model = TFDistilBertForQuestionAnswering.from_pretrained("distilbert-base-uncased", return_dict=False)
         loss_fn1 = tf.keras.losses.SparseCategoricalCrossentropy( from_logits=True)
         loss_fn2 = tf.keras.losses.SparseCategoricalCrossentropy( from_logits=True)
         opt = tf.keras.optimizers.Adam(learning_rate=3e-5)
