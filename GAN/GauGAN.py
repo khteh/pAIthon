@@ -1,53 +1,157 @@
-import glob, imageio, matplotlib.pyplot as plt, os, time, getpass
-import numpy, math, tensorflow as tf
-import matplotlib.pyplot as plt
+import os, time, json
+# GauGAN runs on Keras 3 with the JAX backend. Its data pipeline (CityscapesDataGenerator) yields NumPy batches.
+# The backend must be chosen before anything imports keras.
+os.environ["KERAS_BACKEND"] = "jax"
+# Share of GPU memory JAX reserves up front (utils.GPU.InitializeGPU's default is 0.75). An exported value wins.
+# On a 4 GiB GPU, 0.85 reserves 3.4 GiB and leaves room for the driver and the CUDA/cuDNN workspaces outside JAX's pool.
+# JAX reads this when it first uses the GPU, so it must be set before any model is built.
+os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.85")
+import numpy, keras, jax
+if keras.config.backend() != "jax":
+    raise RuntimeError(f"GauGAN needs the JAX Keras backend, but keras was already imported with '{keras.config.backend()}'. "
+                       "Import GAN.GauGAN before anything else that imports keras, or export KERAS_BACKEND=jax.")
 from tqdm import tqdm
+from keras import ops
+from keras.applications.vgg19 import VGG19
+from keras.models import Sequential, Model
+from keras.layers import Conv2D, ReLU, Flatten, Dense, Reshape, BatchNormalization, GroupNormalization, AveragePooling2D, Layer, SpectralNormalization, UpSampling2D, LeakyReLU, ZeroPadding2D
+from keras.optimizers import Adam
 from pathlib import Path
-from utils.Image import CreateGIF, ShowImage
-from tensorflow.keras.applications.vgg19 import VGG19, preprocess_input
-from tensorflow.keras.initializers import Orthogonal
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Input, Conv2D, Activation, ReLU, Lambda, Normalization, Resizing, Flatten, Dense, BatchNormalization, GroupNormalization, AveragePooling2D, MaxPool2D, Layer, SpectralNormalization, UpSampling2D, LeakyReLU, ZeroPadding2D
-from tensorflow.keras.activations import tanh
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.losses import MeanAbsoluteError
-from tensorflow.keras import layers, losses, optimizers, regularizers
-from tensorflow.keras.regularizers import l2
+from PIL import Image as PILImage
 from .CityscapesDataGenerator import GauGANCityscapeDataGenerator
 from utils.Image import show_tensor_images
 from utils.GPU import InitializeGPU, UseCPU
-from utils.TrainingMetricsPlot import PlotGANLossHistory
+from utils.TrainingMetricsPlot import HistoryPlotFile # importing it also sets the shared ggplot style
+import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
+
+DEFAULT_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint.npz")
+# torchvision's ImageNet VGG19 converted to Keras (ConvertVGG19TorchToKeras.py): the network the official SPADE code uses for its VGG loss
+TORCHVISION_VGG19 = os.path.join("models", "vgg19_torchvision_notop.weights.h5")
+# The generator loss is the sum of these weighted terms (see Loss.__call__)
+G_LOSS_TERMS = ("adversarial", "feature_matching", "vgg", "kl")
+VAL_DIRS = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
+
+# Cityscapes colour for each label id 0..33 (cityscapesScripts' labels.py), to draw label maps; unknown ids are black
+CITYSCAPES_COLOURS = numpy.array([
+    (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (111, 74, 0), (81, 0, 81), (128, 64, 128),      # 0-7: ..., dynamic, ground, road
+    (244, 35, 232), (250, 170, 160), (230, 150, 140), (70, 70, 70), (102, 102, 156), (190, 153, 153),      # 8-13: sidewalk ... fence
+    (180, 165, 180), (150, 100, 100), (150, 120, 90), (153, 153, 153), (153, 153, 153), (250, 170, 30),    # 14-19: guard rail ... traffic light
+    (220, 220, 0), (107, 142, 35), (152, 251, 152), (70, 130, 180), (220, 20, 60), (255, 0, 0),            # 20-25: traffic sign ... rider
+    (0, 0, 142), (0, 0, 70), (0, 60, 100), (0, 0, 90), (0, 0, 110), (0, 80, 100), (0, 0, 230), (119, 11, 32),  # 26-33: car ... bicycle
+], dtype=numpy.uint8)
+
+def ColouriseLabels(label_map):
+    ''' One-hot label maps (B, H, W, n_classes) -> RGB uint8 images (B, H, W, 3) in the Cityscapes colours. '''
+    label_map = numpy.asarray(label_map)
+    ids = numpy.argmax(label_map, axis=-1)
+    colours = numpy.zeros((label_map.shape[-1], 3), numpy.uint8)
+    n = min(len(colours), len(CITYSCAPES_COLOURS))
+    colours[:n] = CITYSCAPES_COLOURS[:n]
+    rgb = colours[ids]
+    rgb[label_map.max(axis=-1) == 0] = 0  # pixels with no label
+    return rgb
+
+def PlotGauGANHistory(g_losses, d_losses, g_terms=None, to_file: str = None):
+    '''
+    Plots the per-epoch losses in two panels sharing the epoch axis:
+    top: the generator loss and its weighted terms (adversarial, feature matching, VGG, KL), which add up to it;
+    bottom: the discriminator loss on its own scale, so changes in it stay visible.
+    Epochs without recorded terms (from before they were logged) are left out of the term lines.
+    The figure is saved to a file, never shown, so training scripts don't stop and wait for a window to be closed.
+    '''
+    epochs = range(1, len(g_losses) + 1)
+    fig, (ax_g, ax_d) = plt.subplots(2, 1, sharex=True, constrained_layout=True, figsize=(20, 14), height_ratios=[2, 1])
+    fig.suptitle("GauGAN", fontsize=22, fontweight="bold")
+    ax_g.plot(epochs, g_losses, 'b', linewidth=2.5, label='Generator loss (total)')
+    for name, values in (g_terms or {}).items():
+        values = [numpy.nan if v is None else v for v in values]
+        if not all(numpy.isnan(values)):
+            ax_g.plot(epochs, values, linewidth=1.5, label=name.replace("_", " "))
+    ax_g.set_ylabel("Generator", fontsize=20)
+    ax_g.legend(fontsize='x-large')
+    ax_d.plot(epochs, d_losses, 'r', linewidth=2.5, label='Discriminator loss')
+    ax_d.set_ylabel("Discriminator", fontsize=20)
+    ax_d.legend(fontsize='x-large')
+    ax_d.set_xlabel("Epoch", fontsize=20)
+    ax_d.xaxis.set_major_locator(MaxNLocator(integer=True)) # Whole epochs only
+    for ax in (ax_g, ax_d):
+        ax.tick_params(axis='both', labelsize=20)
+    to_file = to_file or HistoryPlotFile("GauGAN")
+    os.makedirs(os.path.dirname(to_file) or ".", exist_ok=True)
+    fig.savefig(to_file)
+    plt.close(fig)      # free the figure; nothing is shown
+    print(f"Saved {to_file}")
+
+def PlotCheckpointHistory(checkpoint_path: str = DEFAULT_CHECKPOINT, to_file: str = None):
+    '''
+    Plots the per-epoch generator and discriminator losses stored in a training checkpoint.
+    Reads only the checkpoint's small metadata entry, so it needs neither the model nor the GPU.
+    '''
+    with numpy.load(checkpoint_path) as data:
+        meta = json.loads(str(data["meta"]))
+    print(f"{checkpoint_path}: {meta['epochs_done']} epochs done, step {meta['cur_step']}")
+    PlotGauGANHistory(meta["g_losses"], meta["d_losses"], meta.get("g_terms"), to_file=to_file)
+    return meta
+
+class SpectralNorm(SpectralNormalization):
+    '''
+    Keras SpectralNormalization that also normalizes the kernel at inference.
+    Keras normalizes only when training=True, and then writes the normalized kernel back into the kernel variable, so at
+    inference the stored kernel is already normalized. GauGAN's JAX training step keeps the optimizer's raw weights instead,
+    as PyTorch's spectral_norm (and the official SPADE code) does, and normalizes them on the fly in every training forward pass.
+    So at inference the stored kernel is the raw one, and must be normalized here too. As in PyTorch's eval mode this uses
+    the stored power-iteration vector and changes no variable.
+    '''
+    def call(self, inputs, training=False):
+        if training:
+            return super().call(inputs, training=True)
+        _, kernel = self.normalized_weights()
+        # Run the wrapped layer with the normalized kernel in place of the stored one; its other variables keep their values
+        mapping = [(v, kernel if v is self.kernel else v.value) for v in self.layer.variables]
+        with keras.StatelessScope(state_mapping=mapping):
+            output = self.layer(inputs)
+        return ops.cast(output, inputs.dtype)
+
+# All tensors are channels-last (NHWC):
+#   images (B, H, W, 3) in [-1, 1], one-hot semantic label maps (B, H, W, n_classes)
 
 class SPADE(Layer):
     '''
     SPADE Class
-    With vanilla batch norm, these denormalization parameters are spatially invariant - that is, the same values are applied to every position in the input activation. 
+    With vanilla batch norm, these denormalization parameters are spatially invariant - that is, the same values are applied to every position in the input activation.
     As you may imagine, this could be limiting for the model. Oftentimes it's conducive for the model to learn denormalization parameters for each position.
     The authors address this with **SPatially Adaptive DEnormalization (SPADE)**. They compute denormalization parameters gamma and beta by convolving the input segmentation masks and apply these elementwise.
+    
     Note: the authors use spectral norm in all convolutional layers in the generator and discriminator of GauGAN, but the official code omits spectral norm for SPADE layers.
+
+    Each SPADE layer's hidden convolution currently has as many channels as its input, up to 1024, so the model has 95M parameters. 
+    The official SPADE code uses 128, which would cut the weight memory a lot and change the architecture.    
 
     Values:
         channels: the number of channels in the input, a scalar
         cond_channels: the number of channels in conditional input (one-hot semantic labels), a scalar
+        hidden_channels: the number of channels in the hidden convolution, a scalar (128 in the official code)
     '''
-    def __init__(self, channels, cond_channels):
-        super().__init__()
-        self.batchnorm = BatchNormalization()
+    def __init__(self, channels, cond_channels, hidden_channels=128, **kwargs):
+        super().__init__(**kwargs)
+        # Parameter-free batch norm (PyTorch BatchNorm2d(affine=False)): gamma and beta come from the segmentation map
+        self.batchnorm = BatchNormalization(center=False, scale=False)
         self.spade = Sequential([
-            #Input(shape=(cond_channels,)),
-            Conv2D(channels, kernel_size=3, padding="same"),
+            # These are the layers that turn the label map into gamma and beta.
+            Conv2D(hidden_channels, kernel_size=3, padding="same"),
             ReLU(),
             Conv2D(2 * channels, kernel_size=3, padding="same"),
         ])
-    def call(self, x, seg):
+    def call(self, x, seg, training=None):
         # Apply normalization
-        x = self.batchnorm(x)
+        x = self.batchnorm(x, training=training)
 
-        # Compute denormalization
-        seg = tf.image.resize(seg, size=x.shape[-2:], method=tf.image.ResizeMethod.NEAREST_NEIGHBOR)
-        gamma, beta = tf.split(self.spade(seg), 2, axis=1)
+        # Compute denormalization: resize the label map to this layer's (height, width)
+        seg = ops.image.resize(seg, size=ops.shape(x)[1:3], interpolation="nearest")
+        gamma, beta = ops.split(self.spade(seg), 2, axis=-1)
 
         # Apply denormalization
         x = x * (1 + gamma) + beta
@@ -56,41 +160,50 @@ class SPADE(Layer):
 class ResidualBlock(Layer):
     '''
     ResidualBlock Class
-    Residual Blocks with SPADE normalization. This implementation will be a bit different to accomodate for the extra semantic label map input. For a refresher on residual blocks, please take a look [here](https://paperswithcode.com/method/residual-block).    
+    Residual Blocks with SPADE normalization. This implementation will be a bit different to accomodate for the extra semantic label map input. 
+    For a refresher on residual blocks, please take a look [here](https://paperswithcode.com/method/residual-block).
     Values:
         in_channels: the number of input channels, a scalar
         out_channels: the number of output channels, a scalar
         cond_channels: the number of channels in conditional input in spade layer, a scalar
+
+    What spectral normalization does: it rescales a layer's weights after every update so the layer can't amplify its input by more than a fixed amount. 
+    GANs often become unstable when the discriminator or generator grows too sharp, and this keeps training smoother.
+
+    The disagreement:
+    - The paper says spectral norm is applied to every convolutional layer in both the generator and the discriminator. 
+      The paper is "Semantic Image Synthesis with Spatially-Adaptive Normalization" (Park et al., 2019), where GauGAN was introduced.
+    - NVIDIA's official code (the NVlabs/SPADE repository) applies it to the residual blocks' main convolutions, but not to the small convolutions inside each SPADE layer.
     '''
-    def __init__(self, in_channels, out_channels, cond_channels):
-        super().__init__()
+    def __init__(self, in_channels, out_channels, cond_channels, **kwargs):
+        super().__init__(**kwargs)
         hid_channels = min(in_channels, out_channels)
         self.proj = in_channels != out_channels
         if self.proj:
             self.norm0 = SPADE(in_channels, cond_channels)
-            self.conv0 = SpectralNormalization(
+            self.conv0 = SpectralNorm(
                 Conv2D(out_channels, kernel_size=1, use_bias=False)
             )
         self.activation = LeakyReLU(0.2)
         self.norm1 = SPADE(in_channels, cond_channels)
         self.norm2 = SPADE(hid_channels, cond_channels)
-        self.conv1 = SpectralNormalization(
+        self.conv1 = SpectralNorm(
             Conv2D(hid_channels, kernel_size=3, padding="same")
         )
-        self.conv2 = SpectralNormalization(
+        self.conv2 = SpectralNorm(
             Conv2D(out_channels, kernel_size=3, padding="same")
         )
-    def call(self, x, seg):
-        dx = self.norm1(x, seg)
+    def call(self, x, seg, training=None):
+        dx = self.norm1(x, seg, training=training)
         dx = self.activation(dx)
-        dx = self.conv1(dx)
-        dx = self.norm2(dx, seg)
+        dx = self.conv1(dx, training=training)
+        dx = self.norm2(dx, seg, training=training)
         dx = self.activation(dx)
-        dx = self.conv2(dx)
+        dx = self.conv2(dx, training=training)
         # Learn skip connection if in_channels != out_channels
         if self.proj:
-            x = self.norm0(x, seg)
-            x = self.conv0(x)
+            x = self.norm0(x, seg, training=training)
+            x = self.conv0(x, training=training)
         return x + dx
 
 class Encoder(Layer):
@@ -105,52 +218,52 @@ class Encoder(Layer):
         base_channels: number of channels in the last hidden layer, a scalar
     '''
     max_channels = 512
-    def __init__(self, spatial_size, z_dim=256, n_downsample=6, base_channels=64):
-        super().__init__()
-        layers = []
-        channels = base_channels
+    def __init__(self, spatial_size, z_dim=256, n_downsample=6, base_channels=64, **kwargs):
+        super().__init__(**kwargs)
+        blocks = []
         for i in range(n_downsample):
-            in_channels = 3 if i == 0 else channels
-            out_channels = 2 * z_dim if i < n_downsample else max(self.max_channels, channels * 2)
-            layers += [
-                SpectralNormalization(
+            out_channels = 2 * z_dim
+            blocks += [
+                SpectralNorm(
                     Conv2D(out_channels, strides=2, kernel_size=3, padding="same")
                 ),
-                GroupNormalization(out_channels),
+                GroupNormalization(groups=out_channels), # one group per channel == InstanceNorm
                 LeakyReLU(0.2)
             ]
-            channels = out_channels
-
-        h, w = spatial_size[0] // 2 ** n_downsample, spatial_size[1] // 2 ** n_downsample
-        layers += [
+        blocks += [
             Flatten(),
             Dense(2 * z_dim)
         ]
-        self.layers = Sequential([*layers])
+        self.net = Sequential(blocks)
 
-    def call(self, x):
-        return tf.split(self.layers(x), 2, dim=1)
+    def call(self, x, training=None):
+        mu, logvar = ops.split(self.net(x, training=training), 2, axis=-1)
+        return mu, logvar
 
 class Generator(Layer):
     '''
     Generator Class
-    The GauGAN generator is actually very different from previous image-to-image translation generators. 
-    Because information from the semantic label map is injected at each batch normalization layer, the generator is able to just take random noise $z$ as input. 
+    The GauGAN generator is actually very different from previous image-to-image translation generators.
+    Because information from the semantic label map is injected at each batch normalization layer, the generator is able to just take random noise $z$ as input.
     This noise is reshaped and upsampled to the target image size.
 
     Values:
         n_classes: the number of object classes in the dataset, a scalar
-        bottom_width: the downsampled spatial size of the image, a scalar
+        spatial_size: tuple containing (height, width) of full-size image, a tuple
         z_dim: the number of dimensions the z noise vector has, a scalar
         base_channels: the number of channels in last hidden layer, a scalar
         n_upsample: the number of upsampling operations to apply, a scalar
     '''
     max_channels = 1024
-    def __init__(self, n_classes, spatial_size, z_dim=256, base_channels=64, n_upsample=6):
-        super().__init__()
+    def __init__(self, n_classes, spatial_size, z_dim=256, base_channels=64, n_upsample=6, **kwargs):
+        super().__init__(**kwargs)
         h, w = spatial_size[0] // 2 ** n_upsample, spatial_size[1] // 2 ** n_upsample
-        self.proj_z = Dense(self.max_channels * h * w)
-        self.reshape = lambda x: tf.reshape(x, (-1, self.max_channels, h, w))
+        if h * 2 ** n_upsample != spatial_size[0] or w * 2 ** n_upsample != spatial_size[1]:
+            raise ValueError(f'spatial_size {spatial_size} must be divisible by 2 ** n_upsample = {2 ** n_upsample}')
+        # The first block takes the projected noise, so its input width is the noise projection's width
+        first_channels = min(self.max_channels, base_channels * 2 ** n_upsample)
+        self.proj_z = Dense(first_channels * h * w)
+        self.reshape = Reshape((h, w, first_channels))
         self.upsample = UpSampling2D(size=2)
         self.res_blocks = []
         for i in reversed(range(n_upsample)):
@@ -158,15 +271,13 @@ class Generator(Layer):
             out_channels = min(self.max_channels, base_channels * 2 ** i)
             self.res_blocks.append(ResidualBlock(in_channels, out_channels, n_classes))
 
-        self.proj_o = Sequential([
-            #Input(shape=(base_channels,)),
-            Conv2D(3, kernel_size=3, padding="same", activation="tanh"),
-        ])
-    def call(self, z, seg):
+        self.proj_o = Conv2D(3, kernel_size=3, padding="same", activation="tanh")
+
+    def call(self, z, seg, training=None):
         h = self.proj_z(z)
         h = self.reshape(h)
         for res_block in self.res_blocks:
-            h = res_block(h, seg)
+            h = res_block(h, seg, training=training)
             h = self.upsample(h)
         h = self.proj_o(h)
         return h
@@ -175,8 +286,8 @@ class PatchGANDiscriminator(Layer):
     '''
     PatchGANDiscriminator Class
     Implements the discriminator class for a subdiscriminator, which can be used for all the different scales, just with different argument values.
-    The architecture of the discriminator follows the one used in Pix2PixHD, which uses a multi-scale design with the InstanceNorm. 
-    The only difference here is that they apply spectral normalization to all convolutional layers. 
+    The architecture of the discriminator follows the one used in Pix2PixHD, which uses a multi-scale design with the InstanceNorm.
+    The only difference here is that they apply spectral normalization to all convolutional layers.
     GauGAN's discriminator also takes as input the image concatenated with the semantic label map (no instance boundary map as in Pix2PixHD).
 
     Values:
@@ -184,18 +295,17 @@ class PatchGANDiscriminator(Layer):
         base_channels: the number of channels in first convolutional layer, a scalar
         n_layers: the number of convolutional layers, a scalar
     '''
-    def __init__(self, in_channels, base_channels=64, n_layers=3):
-        super().__init__()
+    def __init__(self, in_channels, base_channels=64, n_layers=3, **kwargs):
+        super().__init__(**kwargs)
 
-        # Use nn.ModuleList so we can output intermediate values for loss.
-        self.layers = []
+        # Keep the blocks in a list so we can output intermediate values for the feature matching loss.
+        self.blocks = []
 
         # Initial convolutional layer
-        self.layers.append(
+        self.blocks.append(
             Sequential([
-                #Input(shape=(in_channels,)),
                 ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                SpectralNormalization(
+                SpectralNorm(
                     Conv2D(base_channels, kernel_size=4, strides=2, padding="valid")
                 ),
                 LeakyReLU(0.2)
@@ -205,45 +315,45 @@ class PatchGANDiscriminator(Layer):
         # Downsampling convolutional layers
         channels = base_channels
         for _ in range(1, n_layers):
-            prev_channels = channels
             channels = min(2 * channels, 512)
-            self.layers.append(
+            self.blocks.append(
                 Sequential([
-                    #Input(shape=(prev_channels,)),
-                    ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                    SpectralNormalization(
+                    ZeroPadding2D(padding=2),
+                    SpectralNorm(
                         Conv2D(channels, kernel_size=4, strides=2, padding="valid")
                     ),
-                    GroupNormalization(channels),
+                    GroupNormalization(groups=channels),
                     LeakyReLU(0.2)
                 ])
             )
 
-        # Output convolutional layer
-        prev_channels = channels
+        # Output convolutional layers
         channels = min(2 * channels, 512)
-        self.layers.append(
+        self.blocks.append(
             Sequential([
-                #Input(shape=(prev_channels,)),
-                ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                SpectralNormalization(
+                ZeroPadding2D(padding=2),
+                SpectralNorm(
                     Conv2D(channels, kernel_size=4, strides=1, padding="valid")
                 ),
-                GroupNormalization(channels),
+                GroupNormalization(groups=channels),
                 LeakyReLU(0.2),
-                ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                SpectralNormalization(
+            ])
+        )
+        self.blocks.append(
+            Sequential([
+                ZeroPadding2D(padding=2),
+                SpectralNorm(
                     Conv2D(1, kernel_size=4, strides=1, padding="valid")
                 ),
             ])
         )
-    def call(self, x):
+    def call(self, x, training=None):
         outputs = [] # for feature matching loss
-        for layer in self.layers:
-            x = layer(x)
+        for block in self.blocks:
+            x = block(x, training=training)
             outputs.append(x)
         return outputs
-    
+
 class Discriminator(Layer):
     '''
     Discriminator Class
@@ -255,8 +365,8 @@ class Discriminator(Layer):
         n_layers: number of downsampling layers in each discriminator, a scalar
         n_discriminators: number of discriminators at different scales, a scalar
     '''
-    def __init__(self, in_channels, base_channels=64, n_layers=3, n_discriminators=3):
-        super().__init__()
+    def __init__(self, in_channels, base_channels=64, n_layers=3, n_discriminators=3, **kwargs):
+        super().__init__(**kwargs)
 
         # Initialize all discriminators
         self.discriminators = []
@@ -268,7 +378,7 @@ class Discriminator(Layer):
         # Downsampling layer to pass inputs between discriminators at different scales
         self.downsample = AveragePooling2D(3, strides=2, padding="same")
 
-    def call(self, x):
+    def call(self, x, training=None):
         outputs = []
 
         for i, discriminator in enumerate(self.discriminators):
@@ -276,7 +386,7 @@ class Discriminator(Layer):
             if i != 0:
                 x = self.downsample(x)
 
-            outputs.append(discriminator(x))
+            outputs.append(discriminator(x, training=training))
 
         # Return list of multiscale discriminator outputs
         return outputs
@@ -284,8 +394,8 @@ class Discriminator(Layer):
     @property
     def n_discriminators(self):
         return len(self.discriminators)
-    
-class GauGAN(tf.keras.Model):
+
+class GauGAN(Model):
     '''
     GauGAN Class
     Since the encoder outputs mean and log-variance values to sample random noise from, this implementation will use the 'reparameterization trick' to allow gradient flow to the encoder.
@@ -309,8 +419,10 @@ class GauGAN(tf.keras.Model):
         n_upsample=6,
         n_disc_layers=3,
         n_disc=3,
+        **kwargs
     ):
-        super().__init__()
+        super().__init__(**kwargs)
+        self.z_dim = z_dim
         self.encoder = Encoder(
             spatial_size, z_dim=z_dim, n_downsample=n_upsample, base_channels=base_channels,
         )
@@ -320,82 +432,107 @@ class GauGAN(tf.keras.Model):
         self.discriminator = Discriminator(
             n_classes + 3, base_channels=base_channels, n_layers=n_disc_layers, n_discriminators=n_disc,
         )
+        # Random state for sampling z: a model variable, so JAX's stateless training step carries it between steps
+        self.seed_generator = keras.random.SeedGenerator(int(rng.integers(2 ** 31)))
 
-    def forward(self, x, seg):
-        ''' Performs a full forward pass for training. '''
-        mu, logvar = self.encode(x)
+    def call(self, x, seg, training=None):
+        ''' Performs a full forward pass. '''
+        mu, logvar = self.encode(x, training=training)
         z = self.sample_z(mu, logvar)
-        x_fake = self.generate(z, seg)
-        pred = self.discriminate(x_fake, seg)
+        x_fake = self.generate(z, seg, training=training)
+        pred = self.discriminate(x_fake, seg, training=training)
         return x_fake, pred
 
-    def encode(self, x):
-        return self.encoder(x)
+    def encode(self, x, training=None):
+        return self.encoder(x, training=training)
 
-    def generate(self, z, seg):
+    def generate(self, z, seg, training=None):
         ''' Generates fake image from noise vector and segmentation. '''
-        return self.generator(z, seg)
+        return self.generator(z, seg, training=training)
 
-    def discriminate(self, x, seg):
+    def discriminate(self, x, seg, training=None):
         ''' Predicts whether input image is real. '''
-        return self.discriminator(tf.concat((x, seg), dim=1))
+        return self.discriminator(ops.concatenate((x, seg), axis=-1), training=training)
 
-    @staticmethod
-    def sample_z(mu, logvar):
+    def sample_z(self, mu, logvar):
         ''' Samples noise vector with reparameterization trick. '''
-        eps = tf.random.normal(mu.size(), device=mu.device).to(mu.dtype)
-        return (logvar / 2).exp() * eps + mu
+        eps = keras.random.normal(ops.shape(mu), dtype=mu.dtype, seed=self.seed_generator)
+        return ops.exp(logvar / 2) * eps + mu
+
+    def sample_prior(self, batch_size):
+        ''' Samples z from N(0, I), for generating without a style image. '''
+        return keras.random.normal((batch_size, self.z_dim), seed=self.seed_generator)
 
     @property
     def n_disc(self):
         return self.discriminator.n_discriminators
-    
-class _VGG19(tf.keras.Model):
+
+    @property
+    def g_variables(self):
+        ''' Variables updated by the generator loss: generator and encoder. '''
+        return self.generator.trainable_variables + self.encoder.trainable_variables
+
+    @property
+    def d_variables(self):
+        return self.discriminator.trainable_variables
+
+class _VGG19(Model):
     '''
     VGG19 Class
-    Wrapper for pretrained VGG19 to output intermediate feature maps
+    Wrapper for pretrained VGG19 to output intermediate feature maps (relu1_1, relu2_1, relu3_1, relu4_1, relu5_1).
+    Input: images in [-1, 1], channels-last.
+    weights:
+      a .weights.h5 file (default TORCHVISION_VGG19): torchvision's VGG19 converted to Keras. Images in [-1, 1] go in
+          directly, exactly as in the official SPADE code, so the VGG loss has the size the paper's loss weights were tuned for.
+      'imagenet' or the Keras .h5 file: Keras's VGG19, ported from the original Caffe model. It expects 0-255 BGR minus the
+          ImageNet mean, and its features are ~150x larger, so the VGG term outweighs the other loss terms (measured with
+          CompareVGGScale.py). Kept for comparison and for older checkpoints.
+      None: random weights, for tests only.
     '''
-    def __init__(self):
-        super().__init__()
-        vgg_features = VGG19(weights='imagenet', include_top=False)
-        vgg_features.summary()
-        self.f1 = Sequential(*[vgg_features[x] for x in range(2)])
-        self.f2 = Sequential(*[vgg_features[x] for x in range(2, 7)])
-        self.f3 = Sequential(*[vgg_features[x] for x in range(7, 12)])
-        self.f4 = Sequential(*[vgg_features[x] for x in range(12, 21)])
-        self.f5 = Sequential(*[vgg_features[x] for x in range(21, 30)])
-        for param in self.parameters():
-            param.requires_grad = False
+    feature_layers = ['block1_conv1', 'block2_conv1', 'block3_conv1', 'block4_conv1', 'block5_conv1']
+    imagenet_bgr_mean = [103.939, 116.779, 123.68]
+    def __init__(self, weights=TORCHVISION_VGG19, **kwargs):
+        kwargs.setdefault('name', 'vgg19_features')
+        super().__init__(**kwargs)
+        if isinstance(weights, str) and weights.endswith(".weights.h5"):
+            if not os.path.exists(weights):
+                raise FileNotFoundError(f"{weights} not found. Create it once with ConvertVGG19TorchToKeras.py:\n"
+                                        f"  uv run ConvertVGG19TorchToKeras.py --out {os.path.abspath(weights)}")
+            vgg = VGG19(weights=None, include_top=False)
+            vgg.load_weights(weights)
+            self.setup = "torchvision"   # images in [-1, 1] fed directly
+        else:
+            vgg = VGG19(weights=weights, include_top=False)
+            self.setup = "keras-caffe" if weights is not None else "random"
+        vgg.trainable = False
+        self.features = Model(inputs=vgg.input, outputs=[vgg.get_layer(name).output for name in self.feature_layers])
+        self.features.trainable = False
 
     def call(self, x):
-        h1 = self.f1(x)
-        h2 = self.f2(h1)
-        h3 = self.f3(h2)
-        h4 = self.f4(h3)
-        h5 = self.f5(h4)
-        return [h1, h2, h3, h4, h5]
+        if self.setup == "keras-caffe":
+            # Same as keras.applications.vgg19.preprocess_input: RGB [0, 255] -> mean-subtracted BGR
+            x = ops.flip((x + 1.0) * 127.5, axis=-1) - ops.convert_to_tensor(self.imagenet_bgr_mean, dtype=x.dtype)
+        return self.features(x, training=False)
 
-class Loss(Layer):
+class Loss():
     '''
     Loss Class
     Implements composite loss for GauGAN.
-    GauGAN reuses the composite loss functions that Pix2PixHD does, except it replaces the LSGAN loss with [Hinge loss](https://paperswithcode.com/method/gan-hinge-loss). 
+    GauGAN reuses the composite loss functions that Pix2PixHD does, except it replaces the LSGAN loss with [Hinge loss](https://paperswithcode.com/method/gan-hinge-loss).
     It also imposes a soft (0.05 weight) Kullbach-Leibler divergence (KLD) loss term on the Gaussian statistics generated by the encoder.
     #### A debrief on KLD
-    KLD measures how different two probability distributions are. In the case of N(miu, gamma^2 * I) learned by the encoder, KLD loss encourages the learned distribution to be close to a standard Gaussian. 
+    KLD measures how different two probability distributions are. In the case of N(miu, gamma^2 * I) learned by the encoder, KLD loss encourages the learned distribution to be close to a standard Gaussian.
     For more information on implementation, check out Pytorch's [KLDivLoss](https://pytorch.org/docs/stable/generated/torch.nn.KLDivLoss.html) documentation.
 
     Values:
         lambda1: weight for feature matching loss, a float
         lambda2: weight for vgg perceptual loss, a float
         lambda3: weight for KLD loss, a float
-        device: 'cuda' or 'cpu' for hardware to use
         norm_weight_to_one: whether to normalize weights to (0, 1], a bool
+        vgg_weights: weights for the VGG19 perceptual-loss network: TORCHVISION_VGG19 (default, as in the official code), 'imagenet' or None (random, for testing only); see _VGG19
     '''
-    def __init__(self, lambda1=10., lambda2=10., lambda3=0.05, device='cuda', norm_weight_to_one=True):
-        super().__init__()
-
-        self.vgg = _VGG19()
+    def __init__(self, lambda1=10., lambda2=10., lambda3=0.05, norm_weight_to_one=True, vgg_weights=TORCHVISION_VGG19):
+        self.vgg = _VGG19(weights=vgg_weights)
         self.vgg_weights = [1.0/32, 1.0/16, 1.0/8, 1.0/4, 1.0]
 
         lambda0 = 1.0
@@ -408,69 +545,82 @@ class Loss(Layer):
         self.lambda3 = lambda3 / scale
 
     def kld_loss(self, mu, logvar):
-        return -0.5 * tf.math.reduce_sum(1 + logvar - mu ** 2 - logvar.exp())
+        """
+        NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        """
+        return -0.5 * ops.sum(1 + logvar - mu ** 2 - ops.exp(logvar))
 
     def g_adv_loss(self, discriminator_preds):
+        """
+        NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        """
         adv_loss = 0.0
         for preds in discriminator_preds:
             pred = preds[-1]
-            adv_loss += -pred.mean()
+            adv_loss += -ops.mean(pred)
         return adv_loss
 
     def d_adv_loss(self, discriminator_preds, is_real):
+        # Hinge loss: mean(relu(1 - D(real))) or mean(relu(1 + D(fake)))
         adv_loss = 0.0
         for preds in discriminator_preds:
             pred = preds[-1]
-            target = -1 + pred if is_real else -1 - pred
-            mask = target < 0
-            adv_loss += (mask * target).mean()
+            adv_loss += ops.mean(ops.relu(1.0 - pred if is_real else 1.0 + pred))
         return adv_loss
 
     def fm_loss(self, real_preds, fake_preds):
+        """
+        NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        """
         fm_loss = 0.0
         for real_features, fake_features in zip(real_preds, fake_preds):
             for real_feature, fake_feature in zip(real_features, fake_features):
-                fm_loss += MeanAbsoluteError(real_feature, fake_feature) # Original code has .detach() on the real_feature Pytorch tensor
+                fm_loss += ops.mean(ops.abs(ops.stop_gradient(real_feature) - fake_feature))
         return fm_loss
 
     def vgg_loss(self, x_real, x_fake):
+        """
+        NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        """
         vgg_real = self.vgg(x_real)
         vgg_fake = self.vgg(x_fake)
 
         vgg_loss = 0.0
         for real, fake, weight in zip(vgg_real, vgg_fake, self.vgg_weights):
-            vgg_loss += weight * MeanAbsoluteError(real, fake) # Original code has .detach() on the real Pytorch tensor
+            vgg_loss += weight * ops.mean(ops.abs(ops.stop_gradient(real) - fake))
         return vgg_loss
 
-    def call(self, x_real, label_map, gaugan):
+    def __call__(self, x_real, label_map, gaugan, training=True):
         '''
         Function that computes the forward pass and total loss for GauGAN.
         '''
-        mu, logvar = gaugan.encode(x_real)
+        mu, logvar = gaugan.encode(x_real, training=training)
         z = gaugan.sample_z(mu, logvar)
-        x_fake = gaugan.generate(z, label_map)
+        x_fake = gaugan.generate(z, label_map, training=training)
 
         # Get necessary outputs for loss/backprop for both generator and discriminator
-        fake_preds_for_g = gaugan.discriminate(x_fake, label_map)
-        fake_preds_for_d = gaugan.discriminate(x_fake, label_map) # Original code has .detach() on the x_fake Pytorch tensor
-        real_preds_for_d = gaugan.discriminate(x_real, label_map) # Original code has .detach() on the x_real Pytorch tensor
+        fake_preds_for_g = gaugan.discriminate(x_fake, label_map, training=training)
+        fake_preds_for_d = gaugan.discriminate(ops.stop_gradient(x_fake), label_map, training=training)
+        real_preds_for_d = gaugan.discriminate(x_real, label_map, training=training)
 
-        g_loss = (
-            self.lambda0 * self.g_adv_loss(fake_preds_for_g) + \
-            self.lambda1 * self.fm_loss(real_preds_for_d, fake_preds_for_g) / gaugan.n_disc + \
-            self.lambda2 * self.vgg_loss(x_fake, x_real) + \
-            self.lambda3 * self.kld_loss(mu, logvar)
-        )
+        # Weighted generator loss terms: they add up to g_loss, and are logged separately to see which part improves
+        g_terms = {
+            "adversarial": self.lambda0 * self.g_adv_loss(fake_preds_for_g),
+            "feature_matching": self.lambda1 * self.fm_loss(real_preds_for_d, fake_preds_for_g) / gaugan.n_disc,
+            "vgg": self.lambda2 * self.vgg_loss(x_real, x_fake),
+            "kl": self.lambda3 * self.kld_loss(mu, logvar),
+        }
+        g_loss = sum(g_terms[name] for name in G_LOSS_TERMS)
         d_loss = 0.5 * (
             self.d_adv_loss(real_preds_for_d, True) + \
             self.d_adv_loss(fake_preds_for_d, False)
         )
-        return g_loss, d_loss, x_fake # Original code has .detach() on the x_fake Pytorch tensor
+        return g_loss, d_loss, ops.stop_gradient(x_fake), g_terms
 
 class GauGANApp():
     # https://www.tensorflow.org/datasets/catalog/cityscapes
     # https://www.cityscapes-dataset.com/
-    _path:str = None
+    _path = None
     _epochs = 200                    # total number of train epochs
     _decay_after = 100               # number of epochs with constant lr
     _betas = [0.0, 0.999]
@@ -479,23 +629,25 @@ class GauGANApp():
     _gaugan_config = None
     _loss: Loss = None
     _gaugan: GauGAN = None
-    _images = []
-    _labels = []
-    _data = {}
     _dataset = None
-    _img_transforms: Sequential = None
-    _map_transforms: Sequential = None
-    _g_params = None
-    _d_params = None
     _g_optimizer:Adam = None
     _d_optimizer:Adam = None
-    def __init__(self, path:str, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate):
-        self._path = path
+    _train_step = None
+    def __init__(self, path, output_dir, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights=TORCHVISION_VGG19, checkpoint_path=None, val_path=VAL_DIRS, n_val_samples:int = 8):
+        self._path = path                # a folder, or a list of folders, of Cityscapes images + gtFine label maps
         self._classes = classes
         self._betas = betas
         self._batch_size = batch_size
         self._decay_after = decay_after
         self._learning_rate = learning_rate
+        self._output_dir = output_dir
+        # Everything needed to resume training: weights, optimizer and other model state, epoch and loss history.
+        # models/ is git-ignored by default (see .gitignore): at (128, 256) the checkpoint is ~560 MiB, mostly Adam optimizer state.
+        self._checkpoint_path = checkpoint_path or DEFAULT_CHECKPOINT
+        self._history_plot = os.path.join(output_dir, "GauGAN_history.png")
+        # Validation scenes drawn at every checkpoint (None to skip): the same scenes and noise each time, so they compare
+        self._val_path = val_path
+        self._n_val_samples = n_val_samples
         self._gaugan_config = {
             'n_classes': classes,
             'spatial_size': spatial_size, # Default (256, 512): halve size for memory
@@ -507,118 +659,267 @@ class GauGANApp():
         }
         self._gaugan = GauGAN(**self._gaugan_config)
         self._PrepareData()
-        self._loss = Loss()
-        self._loss_fn = Loss()
+        self._loss = Loss(vgg_weights=vgg_weights)
 
     def BuildModel(self):
-        self._g_params = list(self._gaugan.generator.parameters()) + list(self._gaugan.encoder.parameters())
-        self._d_params = list(self._gaugan.discriminator.parameters())
-        self._g_optimizer = Adam(self._g_params, learning_rate=self._lr_lambda, beta_1 = self._betas[0], beta_2 = self._betas[1])
-        self._d_optimizer = Adam(self._d_params, learning_rate=self._lr_lambda, beta_1 = self._betas[0], beta_2 = self._betas[1])
+        self._g_optimizer = Adam(learning_rate=self._learning_rate, beta_1 = self._betas[0], beta_2 = self._betas[1])
+        self._d_optimizer = Adam(learning_rate=self._learning_rate, beta_1 = self._betas[0], beta_2 = self._betas[1])
+        # Build all variables with one forward pass, then the optimizers' slots for them
+        x, labels = self._dataset[0]
+        self._gaugan(x[:1], labels[:1], training=False)
+        self._loss.vgg(x[:1])
+        self._g_optimizer.build(self._gaugan.g_variables)
+        self._d_optimizer.build(self._gaugan.d_variables)
+        self._train_step = self._make_train_step()
 
-    def Train(self, epochs:int):
-        cur_step = 0
-        display_step = 100
+    def _make_train_step(self):
+        '''
+        Builds a jitted, stateless JAX training step.
+        State is a tuple of arrays: (generator+encoder weights, discriminator weights, other model state
+        (batch-norm statistics, spectral-norm vectors, random seed), generator optimizer state, discriminator optimizer state).
+        '''
+        gaugan, loss = self._gaugan, self._loss
+        g_vars, d_vars = gaugan.g_variables, gaugan.d_variables
+        trainable = {id(v) for v in g_vars + d_vars}
+        state_vars = [v for v in gaugan.variables if id(v) not in trainable]
+        vgg_vars = loss.vgg.variables  # frozen: passed in, never updated
+
+        def losses(g_vals, d_vals, state_vals, vgg_vals, x_real, labels):
+            mapping = list(zip(g_vars, g_vals)) + list(zip(d_vars, d_vals)) + list(zip(state_vars, state_vals)) + list(zip(vgg_vars, vgg_vals))
+            with keras.StatelessScope(state_mapping=mapping) as scope:
+                g_loss, d_loss, x_fake, g_terms = loss(x_real, labels, gaugan, training=True)
+            new_state_vals = [scope.get_current_value(v) for v in state_vars]
+            return (g_loss, d_loss), (x_fake, new_state_vals, g_terms)
+
+        def step(state, vgg_vals, x_real, labels):
+            g_vals, d_vals, state_vals, g_opt_vals, d_opt_vals = state
+            # One forward pass; then the generator loss is differentiated w.r.t. generator+encoder weights,
+            # and the discriminator loss w.r.t. discriminator weights
+            (g_loss, d_loss), vjp, (x_fake, state_vals, g_terms) = jax.vjp(
+                lambda g, d: losses(g, d, state_vals, vgg_vals, x_real, labels), g_vals, d_vals, has_aux=True)
+            g_grads, _ = vjp((ops.ones_like(g_loss), ops.zeros_like(d_loss)))
+            _, d_grads = vjp((ops.zeros_like(g_loss), ops.ones_like(d_loss)))
+            g_vals, g_opt_vals = self._g_optimizer.stateless_apply(g_opt_vals, g_grads, g_vals)
+            d_vals, d_opt_vals = self._d_optimizer.stateless_apply(d_opt_vals, d_grads, d_vals)
+            return (g_vals, d_vals, state_vals, g_opt_vals, d_opt_vals), g_loss, d_loss, x_fake, g_terms
+
+        self._state_vars = (g_vars, d_vars, state_vars, self._g_optimizer.variables, self._d_optimizer.variables)
+        self._vgg_vars = vgg_vars
+        return jax.jit(step, donate_argnums=0)
+
+    def _get_state(self):
+        return tuple([v.value for v in group] for group in self._state_vars)
+
+    def _set_state(self, state):
+        ''' Writes the training state back into the Keras variables (models and optimizers). '''
+        if any(getattr(value, "is_deleted", lambda: False)() for values in state for value in values):
+            # A training step failed after its inputs were donated: keep the variables as they were at the epoch start
+            print("Training step failed: the model keeps its weights from the start of this epoch")
+            return
+        for group, values in zip(self._state_vars, state):
+            for v, value in zip(group, values):
+                v.assign(value)
+
+    _state_groups = ("generator", "discriminator", "model_state", "g_optimizer", "d_optimizer")
+
+    def SaveCheckpoint(self, epochs_done:int, cur_step:int, g_losses, d_losses, g_terms=None):
+        '''
+        Saves the full training state to self._checkpoint_path: weights, both optimizers' state, batch-norm statistics,
+        spectral-norm vectors, the random seed, the number of finished epochs and the per-epoch loss history.
+        The file is written next to the old one and then renamed, so a crash while saving never corrupts the last checkpoint.
+        '''
+        arrays = {}
+        for name, group in zip(self._state_groups, self._state_vars):
+            for i, v in enumerate(group):
+                arrays[f"{name}/{i:04d}"] = numpy.asarray(v.value)
+        meta = {
+            "epochs_done": epochs_done, "cur_step": cur_step,
+            "g_losses": list(g_losses), "d_losses": list(d_losses),
+            "g_terms": {name: list(values) for name, values in (g_terms or {}).items()},
+            "config": self._gaugan_config, "batch_size": self._batch_size,
+            "paths": {name: [v.path for v in group] for name, group in zip(self._state_groups, self._state_vars)},
+        }
+        arrays["meta"] = numpy.array(json.dumps(meta))
+        os.makedirs(os.path.dirname(self._checkpoint_path) or ".", exist_ok=True)
+        tmp = self._checkpoint_path + ".tmp.npz"
+        numpy.savez(tmp, **arrays)
+        os.replace(tmp, self._checkpoint_path)
+        print(f"Saved checkpoint after {epochs_done} epochs to {self._checkpoint_path}")
+        if g_losses:
+            # Keep the loss plot as current as the checkpoint, so it exists also when training is stopped early
+            PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot)
+        if self._val_path:
+            self.SampleValidation(to_file=os.path.join(self._output_dir, f"GauGAN_val_epoch{epochs_done:03d}.png"))
+
+    def LoadCheckpoint(self):
+        '''
+        Restores the training state saved by SaveCheckpoint. Call after BuildModel().
+        Returns (epochs_done, cur_step, g_losses, d_losses, g_terms).
+        g_terms holds None for epochs saved before the terms were logged.
+        '''
+        with numpy.load(self._checkpoint_path) as data:
+            meta = json.loads(str(data["meta"]))
+            if json.loads(json.dumps(self._gaugan_config)) != meta["config"]:
+                raise ValueError(f"{self._checkpoint_path} was saved with a different model configuration:\n"
+                                 f"  checkpoint: {meta['config']}\n  current:    {json.loads(json.dumps(self._gaugan_config))}\n"
+                                 "Delete or move the checkpoint to start training from scratch.")
+            for name, group in zip(self._state_groups, self._state_vars):
+                if len(meta["paths"][name]) != len(group):
+                    raise ValueError(f"{self._checkpoint_path}: {name} has {len(meta['paths'][name])} variables, the model has {len(group)}. "
+                                     "Delete or move the checkpoint to start training from scratch.")
+                for i, v in enumerate(group):
+                    value = data[f"{name}/{i:04d}"]
+                    if tuple(value.shape) != tuple(v.shape):
+                        raise ValueError(f"{self._checkpoint_path}: {v.path} has shape {value.shape}, the model expects {tuple(v.shape)}")
+                    v.assign(value)
+        print(f"Resumed from {self._checkpoint_path}: {meta['epochs_done']} epochs done")
+        g_terms = meta.get("g_terms") or {}
+        g_terms = {name: g_terms.get(name, [None] * len(meta["g_losses"])) for name in G_LOSS_TERMS}
+        return meta["epochs_done"], meta["cur_step"], meta["g_losses"], meta["d_losses"], g_terms
+
+    def Train(self, epochs:int, display_step:int = 100, checkpoint_every:int = 5, resume:bool = True):
+        '''
+        Trains for `epochs` epochs in total, saving a checkpoint every `checkpoint_every` epochs, after the last epoch, and on Ctrl+C.
+        resume: continue from self._checkpoint_path if it exists, else start from scratch.
+        '''
+        if self._train_step is None:
+            self.BuildModel()
+        self._epochs = epochs
+        start_epoch, cur_step = 0, 0
+        g_losses, d_losses = [], []   # per-epoch means, for the loss plot
+        g_terms = {name: [] for name in G_LOSS_TERMS}   # per-epoch means of the weighted generator loss terms
+        if resume and os.path.exists(self._checkpoint_path):
+            start_epoch, cur_step, g_losses, d_losses, g_terms = self.LoadCheckpoint()
 
         mean_g_loss = 0.0
         mean_d_loss = 0.0
+        mean_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
+        vgg_vals = [v.value for v in self._vgg_vars]
 
-        for epoch in tqdm(range(epochs)):
+        for epoch in tqdm(range(start_epoch, epochs), initial=start_epoch, total=epochs):
             start = time.time()
-            for (x_real, labels) in tqdm(self._dataset, position=0):
+            # Learning rate schedule: constant for decay_after epochs, then linear decay to 0
+            lr = self._learning_rate * self._lr_lambda(epoch)
+            self._g_optimizer.learning_rate = lr
+            self._d_optimizer.learning_rate = lr
+            state = self._get_state()  # the learning rate is part of the optimizer state
+            epoch_g_loss = epoch_d_loss = 0.0
+            epoch_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
+            epoch_start_step = cur_step
+            interrupted = False
+            try:
+                for batch in tqdm(self._dataset, position=0):
+                    x_real, labels = batch
+                    state, g_loss, d_loss, x_fake, step_terms = self._train_step(state, vgg_vals, x_real, labels)
+                    g_loss, d_loss = float(g_loss), float(d_loss)
+                    epoch_g_loss += g_loss / len(self._dataset)
+                    epoch_d_loss += d_loss / len(self._dataset)
+                    for name in G_LOSS_TERMS:
+                        value = float(step_terms[name])
+                        epoch_terms[name] += value / len(self._dataset)
+                        mean_terms[name] += value / display_step
 
-                # Enable autocast to FP16 tensors (new feature since torch==1.6.0)
-                # If you're running older versions of torch, comment this out
-                # and use NVIDIA apex for mixed/half precision training
-                with tf.GradientTape() as gen_tape, tf.GradientTape() as disc_tape:
-                    g_loss, d_loss, x_fake = self._loss(x_real, labels, self._gaugan)
+                    mean_g_loss += g_loss / display_step
+                    mean_d_loss += d_loss / display_step
 
-                # Compute gradients
-                g_gradients = gen_tape.gradient(g_loss, self._gaugan.generator.trainable_variables)
-                d_gradients = disc_tape.gradient(d_loss, self._gaugan.discriminator.trainable_variables)
+                    if cur_step % display_step == 0 and cur_step > 0:
+                        # tqdm.write(), not print(): it clears the progress bar, prints the line, and redraws the bar below it. print() would append the line to the end of the bar
+                        tqdm.write('Step {}: Generator loss: {:.5f} ({}), Discriminator loss: {:.5f}'.format(
+                            cur_step, mean_g_loss, ", ".join(f"{name} {value:.3f}" for name, value in mean_terms.items()), mean_d_loss))
+                        show_tensor_images(x_fake, to_file=os.path.join(self._output_dir, f"GauGAN_step{cur_step}_fake.png"))
+                        show_tensor_images(x_real, to_file=os.path.join(self._output_dir, f"GauGAN_step{cur_step}_real.png"))
+                        mean_g_loss = 0.0
+                        mean_d_loss = 0.0
+                        mean_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
+                    cur_step += 1
+            except KeyboardInterrupt:
+                interrupted = True
+            finally:
+                self._set_state(state)  # keep the trained weights, also if training is interrupted
+            if interrupted:
+                # Keep the weights trained so far; the unfinished epoch is run again in full on resume
+                self.SaveCheckpoint(epoch, epoch_start_step, g_losses, d_losses, g_terms)
+                tqdm.write(f"Interrupted during epoch {epoch + 1}. Run again to resume.")
+                raise KeyboardInterrupt
+            self._dataset.on_epoch_end() # reshuffle for the next epoch
+            g_losses.append(epoch_g_loss)
+            d_losses.append(epoch_d_loss)
+            for name in G_LOSS_TERMS:
+                g_terms[name].append(epoch_terms[name])
+            tqdm.write(f"Epoch {epoch + 1}: {time.time()-start}s, Generator loss: {epoch_g_loss:.5f} "
+                       f"({', '.join(f'{name} {value:.3f}' for name, value in epoch_terms.items())}), Discriminator loss: {epoch_d_loss:.5f}")
+            if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
+                self.SaveCheckpoint(epoch + 1, cur_step, g_losses, d_losses, g_terms)
+        PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot)
+        return g_losses, d_losses, g_terms
 
-                # Apply gradients to update weights to model
-                self._g_optimizer.apply_gradients(zip(g_gradients, self._gaugan.generator.trainable_variables))
-                self._d_optimizer.apply_gradients(zip(d_gradients, self._gaugan.discriminator.trainable_variables))
+    def Generate(self, label_map, x=None):
+        '''
+        Generates images from one-hot label maps (B, H, W, n_classes).
+        With a real image x the style comes from its encoding, otherwise z is sampled from N(0, I).
+        '''
+        label_map = numpy.asarray(label_map)
+        if x is not None:
+            mu, logvar = self._gaugan.encode(numpy.asarray(x), training=False)
+            z = self._gaugan.sample_z(mu, logvar)
+        else:
+            z = self._gaugan.sample_prior(label_map.shape[0])
+        return self._gaugan.generate(z, label_map, training=False)
 
-                mean_g_loss += g_loss.item() / display_step
-                mean_d_loss += d_loss.item() / display_step
-
-                if cur_step % display_step == 0 and cur_step > 0:
-                    print('Step {}: Generator loss: {:.5f}, Discriminator loss: {:.5f}'.format(cur_step, mean_g_loss, mean_d_loss))
-                    show_tensor_images(x_fake.to(x_real.dtype))
-                    show_tensor_images(x_real)
-                    mean_g_loss = 0.0
-                    mean_d_loss = 0.0
-                cur_step += 1
-            print(f"Epoch {epoch + 1}: {time.time()-start}s")
+    def SampleValidation(self, n:int = None, to_file:str = None, seed:int = 0):
+        '''
+        Draws the first n validation scenes (sorted by file name), one row each, in five columns:
+          real photo | its label map | generated in the photo's style | generated from the label map alone, noise 1 | noise 2
+        The model never trains on these scenes. The scenes and the noise (from `seed`) are the same at every call,
+        so images saved at different checkpoints compare directly. Saved as a PNG; returns the grid as uint8 (H, W, 3).
+        '''
+        n = n or self._n_val_samples
+        val = GauGANCityscapeDataGenerator(self._val_path, img_size=self._gaugan_config["spatial_size"], n_classes=self._classes,
+                                           batch_size=n, shuffle=False)
+        x, labels = val[0]
+        n = len(x)
+        noise = numpy.random.default_rng(seed).standard_normal((2, n, self._gaugan.z_dim)).astype(numpy.float32)
+        mu, _ = self._gaugan.encode(x, training=False)   # the photo's style, without sampling noise
+        columns = [x, None,
+                   self._gaugan.generate(mu, labels, training=False),
+                   self._gaugan.generate(noise[0], labels, training=False),
+                   self._gaugan.generate(noise[1], labels, training=False)]
+        to_uint8 = lambda images: numpy.clip((numpy.asarray(images) + 1) * 127.5 + 0.5, 0, 255).astype(numpy.uint8)
+        columns = [ColouriseLabels(labels) if c is None else to_uint8(c) for c in columns]
+        gap = 4
+        h, w = x.shape[1:3]
+        grid = numpy.full((n * h + (n - 1) * gap, len(columns) * w + (len(columns) - 1) * gap, 3), 255, numpy.uint8)
+        for row in range(n):
+            for col, images in enumerate(columns):
+                grid[row * (h + gap):row * (h + gap) + h, col * (w + gap):col * (w + gap) + w] = images[row]
+        to_file = to_file or os.path.join(self._output_dir, "GauGAN_val.png")
+        os.makedirs(os.path.dirname(to_file) or ".", exist_ok=True)
+        PILImage.fromarray(grid).save(to_file)
+        print(f"Saved {to_file}: columns are photo | label map | photo's style | label map alone (noise 1) | (noise 2)")
+        return grid
 
     def _PrepareData(self):
-        # Collect list of examples
-        self._data = {}
-        img_suffix = '_leftImg8bit.png'
-        label_suffix = '_gtFine_labelIds.png'
-        for file in Path(self._path).rglob("*.png"):
-            if file.is_file():  # Ensure it's a file, not a directory:
-                if file.name.endswith(img_suffix):
-                    prefix = file.name[:-len(img_suffix)]
-                    attr = 'orig_img'
-                elif file.name.endswith(label_suffix):
-                    prefix = file.name[:-len(label_suffix)]
-                    attr = 'label_map'
-                else:
-                    continue
-                if prefix not in self._data.keys():
-                    self._data[prefix] = {}
-                self._data[prefix][attr] = file
-        self._data = list(self._data.values())
-        assert all(len(example) == 2 for example in self._data)
-        self._images = []
-        self._instances = []
-        self._labels = []
-        self._dataset = tf.data.Dataset.from_tensor_slices((self._images, self._labels))
-        self._dataset = self._dataset.map(self._load_and_preprocess_image, num_parallel_calls=tf.data.AUTOTUNE)
-        self._dataset = self._transform_image(self._dataset, 1024)
+        # Cityscapes images + semantic label maps, resized to spatial_size, NHWC batches of NumPy arrays
+        self._dataset = GauGANCityscapeDataGenerator(
+            self._path, img_size=self._gaugan_config["spatial_size"], n_classes=self._classes,
+            batch_size=self._batch_size, shuffle=True)
 
-    def _transform_image(self, ds):
-        # Initialize transforms for the real color image
-        self._img_transforms = Sequential([
-            Resizing(self._gaugan_config["spatial_size"]),
-            Lambda(lambda img: numpy.array(img)),
-            #transforms.ToTensor(),
-            Normalization([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
-        ])
-        # Initialize transforms for semantic label maps
-        self._map_transforms = Sequential([
-            Resizing(self._gaugan_config["spatial_size"]),
-            Lambda(lambda img: numpy.array(img)),
-            #transforms.ToTensor(),
-        ])
-        ds = ds.map(lambda x, y: (self._img_transforms(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
-        ds = ds.map(lambda x, y: (self._map_transforms(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
-        return ds.cache().shuffle(len(self._labels), reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
-
-    def _load_and_preprocess_image(self, image_path, label):
-        #print(f"\n=== {self._load_and_preprocess_image.__name__} image_path: {image_path}, label: {label} ===")
-        # Read the image file
-        img = tf.io.read_file(image_path)
-        # Decode the image (adjust based on your image format, e.g., decode_jpeg, decode_png)
-        img = tf.image.decode_image(img, channels=3) # Assumes 3 channels (RGB)
-        img = tf.cast(img, tf.float32) #/ 255.0
-        label = tf.io.read_file(label)
-        label = tf.image.decode_image(label, channels=1)
-        label = tf.cast(label, tf.float32) #/ 255.0
-        # Convert labels to one-hot vectors
-        label = tf.one_hot(label, depth=self._classes)
-        label = tf.squeeze(label, axis=0)
-        label = tf.transpose(label, perm=[2, 0, 1])
-        return img, label
-    
     def _lr_lambda(self, epoch):
         ''' Function for scheduling learning rate '''
-        return 1. if epoch < decay_after else 1 - float(epoch - decay_after) / (epochs - decay_after)
+        if epoch < self._decay_after or self._epochs <= self._decay_after:
+            return 1.
+        return 1 - float(epoch - self._decay_after) / (self._epochs - self._decay_after)
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Train GauGAN on Cityscapes; rerun to resume from the last checkpoint.")
+    parser.add_argument("--plot", action="store_true", help="only plot the loss history stored in the checkpoint, then exit")
+    parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N",
+                        help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
+    args = parser.parse_args()
+    if args.plot:
+        PlotCheckpointHistory(DEFAULT_CHECKPOINT, to_file=os.path.join("output/GauGAN", "GauGAN_history.png"))
+        raise SystemExit
     classes = 35
     spatial_size = (128, 256) # Default (256, 512): halve size for memory
     base_channels = 32        # Default 64: halve channels for memory
@@ -627,12 +928,26 @@ if __name__ == "__main__":
     n_disc_layers = 2
     n_disc = 3
 
-    batch_size = 16                 # Default 32: decrease for memory
+    # Default 32: decrease for memory. Measured at (128, 256): weights, optimizer state and VGG take ~0.6 GiB, and one training step
+    # needs ~0.3 GiB per example: batch 4 ~2.0 GiB, batch 8 ~3.2 GiB, batch 16 ~5.5 GiB in total (the GPU needs somewhat less).
+    batch_size = 8
     epochs = 200                    # total number of train epochs
     decay_after = 100               # number of epochs with constant lr
     betas = [0.0, 0.999]
     learning_rate:float = 0.0002
 
-    # def __init__(self, path:str, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate):
-    gaugan = GauGANApp("data/cityscapes", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate)
+    InitializeGPU()
+    # Training split only: the test split's gtFine label maps are placeholders
+    train_dirs = ["data/CityScapes/leftImg8bit/train", "data/CityScapes/gtFine/train"]
+    Path("output/GauGAN").mkdir(parents=True, exist_ok=True)
+    Path("output/GauGAN").is_dir()
+    # def __init__(self, path, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights='imagenet', output_dir="output", checkpoint_path=None):
+    gaugan = GauGANApp(train_dirs, "output/GauGAN", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate)
+    gaugan.BuildModel()
+    if args.sample:
+        if not os.path.exists(DEFAULT_CHECKPOINT):
+            raise SystemExit(f"--sample needs a trained checkpoint, but {DEFAULT_CHECKPOINT} does not exist")
+        epochs_done = gaugan.LoadCheckpoint()[0]
+        gaugan.SampleValidation(args.sample, to_file=os.path.join("output/GauGAN", f"GauGAN_val_epoch{epochs_done:03d}.png"))
+        raise SystemExit
     gaugan.Train(epochs)

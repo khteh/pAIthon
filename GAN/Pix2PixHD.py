@@ -569,15 +569,10 @@ class Pix2PixHD():
     _betas = (0.5, 0.999)
     _loss_fn: Loss = None
     _batch_size:int = None
-    _images = []
-    _instances = []
     _labels = []
     _bounds = []
-    _data = {}
     _dataset1 = None
     _dataset2 = None
-    _img_transforms: Sequential = None
-    _map_transforms: Sequential = None
     _encoder: Encoder = None
     _generator1: GlobalGenerator = None
     _discriminator1: MultiscaleDiscriminator = None
@@ -745,6 +740,7 @@ class Pix2PixHD():
                     mean_g_loss = 0.0
                     mean_d_loss = 0.0
                 cur_step += 1
+            dataset.on_epoch_end() # reshuffle for the next epoch
             print(f"Epoch {epoch + 1}: {time.time()-start}s")
 
     # Freeze encoder and wrap to support high-resolution inputs/outputs
@@ -767,108 +763,11 @@ class Pix2PixHD():
     def _PrepareData(self):
         # https://www.tensorflow.org/datasets/catalog/cityscapes
         # https://www.cityscapes-dataset.com/
-        # Collect list of examples
-        self._data = {}
-        img_suffix = '_leftImg8bit.png'
-        label_suffix = '_gtFine_labelIds.png'
-        inst_suffix = '_gtFine_instanceIds.png'
-        for file in Path(self._path).rglob("*.png"):
-            if file.is_file():  # Ensure it's a file, not a directory:
-                if file.name.endswith(img_suffix):
-                    prefix = file.name[:-len(img_suffix)]
-                    attr = 'orig_img'
-                elif file.name.endswith(label_suffix):
-                    prefix = file.name[:-len(label_suffix)]
-                    attr = 'label_map'
-                elif file.name.endswith(inst_suffix):
-                    prefix = file.name[:-len(inst_suffix)]
-                    attr = 'inst_map'
-                else:
-                    continue
-                if prefix not in self._data.keys():
-                    self._data[prefix] = {}
-                self._data[prefix][attr] = file
-        self._data = list(self._data.values())
-        assert all(len(example) == 3 for example in self._data)
-        #print(f"_data: {self._data}")
-        self._images = []
-        self._instances = []
-        self._labels = []
-        self._bounds = []
-        for file in self._data:
-            # Load image and maps
-            #self._images.append(Image.open(self._data['orig_img']).convert('RGB')) # color image: (3, 512, 1024)
-            #self._instances.append(Image.open(self._data['inst_map']))             # instance map: (512, 1024)
-            #self._labels.append(Image.open(self._data['label_map']))               # semantic label map: (512, 1024)
-            self._images.append(self._data["orig_img"])
-            self._labels.append(self._data["label_map"])
-            self._instances.append(self._data["inst_map"])
-            self._bounds.append(self._data["inst_map"])
-        #print(f"images: {self._images}")
-        self._dataset1 = tf.data.Dataset.from_tensor_slices((self._images, self._labels, self._instances, self._bounds))
-        self._dataset1 = self._dataset1.map(self._load_and_preprocess_image, num_parallel_calls=tf.data.AUTOTUNE)
-        self._dataset1 = self._transform_image_width(self._dataset1, 1024)
-
-        self._dataset2 = tf.data.Dataset.from_tensor_slices((self._images, self._labels, self._instances, self._bounds))
-        self._dataset2 = self._dataset2.map(self._load_and_preprocess_image, num_parallel_calls=tf.data.AUTOTUNE)
-        self._dataset2 = self._transform_image_width(self._dataset1, 2048)
-    
-    def _load_and_preprocess_image(self, image_path, label, inst, bound):
-        #print(f"\n=== {self._load_and_preprocess_image.__name__} image_path: {image_path}, label: {label}, inst: {inst}, bound: {bound} ===")
-        # Read the image file
-        img = tf.io.read_file(image_path)
-        # Decode the image (adjust based on your image format, e.g., decode_jpeg, decode_png)
-        img = tf.image.decode_image(img, channels=3) # Assumes 3 channels (RGB)
-        img = tf.cast(img, tf.float32) #/ 255.0
-        label = tf.io.read_file(label)
-        label = tf.image.decode_image(label, channels=1)
-        label = tf.cast(label, tf.float32) #/ 255.0
-        # Convert labels to one-hot vectors
-        #label = tf.zeros(self.n_classes, img.shape[1], img.shape[2]).scatter_(0, label, 1.0).to(img.dtype) <- pytorch code
-        #label = tf.zeros(self.n_classes, img.shape[1], img.shape[2])
-        #indices = tf.constant([[label]], dtype=tf.int32) # Full coordinates
-        #updates = tf.constant([1.0], dtype=img.dtype)
-        #label = tf.tensor_scatter_nd_update(label, indices, updates)
-        # Convert labels to one-hot vectors
-        label = tf.one_hot(label, depth=self._classes)
-
-        inst = tf.io.read_file(inst)
-        inst = tf.image.decode_image(inst, channels=1)
-        inst = tf.cast(inst, tf.float32) #/ 255.0
-        bound = tf.zeros_like(inst.shape, dtype=tf.uint8)
-        bound[:, :, 1:] = bound[:, :, 1:] | (inst[:, :, 1:] != inst[:, :, :-1])
-        bound[:, :, :-1] = bound[:, :, :-1] | (inst[:, :, 1:] != inst[:, :, :-1])
-        bound[:, 1:, :] = bound[:, 1:, :] | (inst[:, 1:, :] != inst[:, :-1, :])
-        bound[:, :-1, :] = bound[:, :-1, :] | (inst[:, 1:, :] != inst[:, :-1, :])
-        bound = tf.cast(bound, img.dtype)
-        return img, label, inst, bound
-    
-    def _transform_image_width(self, ds, width:int):
-        # Initialize transforms for the real color image
-        self._img_transforms = Sequential([
-            Lambda(lambda img: self._scale_width(img, width, Image.BICUBIC)),
-            Lambda(lambda img: numpy.array(img)),
-            #transforms.ToTensor(),
-            Normalization([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
-        ])
-        # Initialize transforms for semantic label and instance maps
-        self._map_transforms = Sequential([
-            Lambda(lambda img: self._scale_width(img, width, Image.NEAREST)),
-            Lambda(lambda img: numpy.array(img)),
-            #transforms.ToTensor(),
-        ])
-        ds = ds.map(lambda x, y: (self._img_transforms(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
-        ds = ds.map(lambda x, y: (self._map_transforms(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
-        return ds.cache().shuffle(len(self._labels), reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE)
-
-    def _scale_width(self, img, target_width, method):
-        '''
-        Function that scales an image to target_width while retaining aspect ratio.
-        '''
-        w, h = img.size
-        if w == target_width: return img
-        target_height = target_width * h // w
-        return img.resize((target_width, target_height), method)
+        # Phase 1: Low Resolution (1024 x 512), Phase 2: High Resolution (2048 x 1024)
+        self._dataset1 = Pix2PixCityscapeDataGenerator(
+            self._path, target_width=1024, n_classes=self._classes, batch_size=self._batch_size, shuffle=True)
+        self._dataset2 = Pix2PixCityscapeDataGenerator(
+            self._path, target_width=2048, n_classes=self._classes, batch_size=self._batch_size, shuffle=True)
 
     def _lr_lambda(self, epoch):
         ''' Function for scheduling learning '''
