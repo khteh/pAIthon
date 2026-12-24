@@ -1,15 +1,22 @@
-import matplotlib.pyplot as plt, os, PIL, time, tensorflow as tf
+import matplotlib.pyplot as plt, os, time
+# The training step is written for JAX (stateless calls, jax.vjp, jax.jit). TensorFlow is used only by the data pipeline (tf.data).
+# The backend must be chosen before anything imports keras.
+os.environ["KERAS_BACKEND"] = "jax"
+import numpy, keras, jax
+if keras.config.backend() != "jax":
+    raise RuntimeError(f"MNISTGAN needs the JAX Keras backend, but keras was already imported with '{keras.config.backend()}'. "
+                       "Import GAN.MNISTGAN before anything else that imports keras, or export KERAS_BACKEND=jax.")
+import tensorflow as tf # tf.data only
 from tqdm import tqdm
 from pathlib import Path
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Input, Conv2D, LeakyReLU, Dropout, Flatten, Dense, BatchNormalization, Reshape, Conv2DTranspose
-from tensorflow.keras import losses, optimizers
-from tensorflow.keras.regularizers import l2
-from utils.Image import ShowImage, CreateGIF
+from keras import ops, losses, optimizers
+from keras.models import Sequential
+from keras.layers import Input, Conv2D, LeakyReLU, Dropout, Flatten, Dense, BatchNormalization, Reshape, Conv2DTranspose
+from utils.Image import CreateGIF
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotGANLossHistory
-from numpy.random import Generator, PCG64DXSM
-rng = Generator(PCG64DXSM())
+# numpy.random.Generator in full: this module's Generator class (the GAN's generator) would hide it
+rng = numpy.random.Generator(numpy.random.PCG64DXSM())
 # https://www.tensorflow.org/tutorials/generative/dcgan
 # https://jonathan-hui.medium.com/gan-how-to-measure-gan-performance-64b988c47732
 class Discriminator():
@@ -49,14 +56,15 @@ class Discriminator():
 
                         Flatten(), # transforms the shape of the data from a n-dimensional array to a one-dimensional array.
                         # Just compute z. Puts both the activation function g(z) and cross entropy loss into the specification of the loss function below. This gives less roundoff error.
-                        Dense(1, kernel_regularizer=l2(0.01))]) # Linear activation ("pass-through") if not specified. Decrease to fix high bias; Increase to fix high variance. Densely connected, or fully connected
+                        Dense(1)]) # Linear activation ("pass-through") if not specified. Densely connected, or fully connected
         """
         In TensorFlow Keras, the from_logits argument in cross-entropy loss functions determines how the input predictions are interpreted. When from_logits=True, the loss function expects raw, unscaled output values (logits) from the model's last layer. 
         These logits are then internally converted into probabilities using the sigmoid or softmax function before calculating the cross-entropy loss. Conversely, when from_logits=False, the loss function assumes that the input predictions are already probabilities, typically obtained by applying a sigmoid or softmax activation function in the model's output layer.
         Using from_logits=True can offer numerical stability and potentially improve training, as it avoids the repeated application of the sigmoid or softmax function, which can lead to precision errors. 
         It is crucial to match the from_logits setting with the model's output activation to ensure correct loss calculation and effective training.
         More stable and accurate results can be obtained if the sigmoid/softmax and loss are combined during training.
-        In the preferred organization the final layer has a linear activation. For historical reasons, the outputs in this form are referred to as *logits*. The loss function has an additional argument: `from_logits = True`. This informs the loss function that the sigmoid/softmax operation should be included in the loss calculation. This allows for an optimized implementation.
+        In the preferred organization the final layer has a linear activation. For historical reasons, the outputs in this form are referred to as *logits*. The loss function has an additional argument: `from_logits = True`. This informs the loss function that the sigmoid/softmax operation should be included in the loss calculation. 
+        This allows for an optimized implementation.
         logit = z. from_logits=True gives Tensorflow more flexibility in terms of how to compute this and whether or not it wants to compute g(z) explicitly. TensorFlow will compute z as an intermediate value, but it can rearrange terms to make this become computed more accurately with a little but less numerical roundoff error.
         """
         self._cross_entropy = losses.BinaryCrossentropy(from_logits=True) # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X))
@@ -74,20 +82,15 @@ class Discriminator():
         """
         This method quantifies how well the discriminator is able to distinguish real images from fakes. It compares the discriminator's predictions on real images to an array of 1s, and the discriminator's predictions on fake (generated) images to an array of 0s.
         """
-        real_loss = self._cross_entropy(tf.ones_like(real), real)
-        fake_loss = self._cross_entropy(tf.zeros_like(fake), fake)
+        real_loss = self._cross_entropy(ops.ones_like(real), real)
+        fake_loss = self._cross_entropy(ops.zeros_like(fake), fake)
         return real_loss + fake_loss
 
-    def UpdateParameters(self, tape, loss):
-        # Use the gradient tape to automatically retrieve the gradients of the loss with respect to the trainable variables, dJ/dw.
-        gradients = tape.gradient(loss, self.model.trainable_variables)
-        # Run one step of gradient descent by updating the value of the variable to minimize the loss
-        self.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
 class Generator():
     """
     The generator will generate handwritten digits resembling the MNIST data.
-    The generator uses tf.keras.Conv2DTranspose (upsampling) layers to produce an image from a seed (random noise). Start with a Dense layer that takes this seed as input, then upsample several times until you reach the desired image size of 28x28x1. 
-    Notice the tf.keras.LeakyReLU activation for each layer, except the output layer which uses tanh since the output coefficients should be in the interval from -1 to 1
+    The generator uses keras.layers.Conv2DTranspose (upsampling) layers to produce an image from a seed (random noise). Start with a Dense layer that takes this seed as input, then upsample several times until you reach the desired image size of 28x28x1. 
+    Notice the keras.layers.LeakyReLU activation for each layer, except the output layer which uses tanh since the output coefficients should be in the interval from -1 to 1
     L1 and L2 regularization are techniques used in machine learning to prevent overfitting by adding a penalty to the model's loss function based on the size of its weights.
     L1 Regularization (Lasso): Penalizes the absolute values of the weights. This can lead to sparsity, driving some weights to exactly zero, effectively performing feature selection by "turning off" less important features or nodes in the network.
                               Useful when there are many features and some might be irrelevant, as it can effectively perform feature selection.
@@ -103,7 +106,7 @@ class Generator():
     def __init__(self):
         self.model = Sequential()
         self.model.add(Input(shape=(100,)))
-        self.model.add(Dense(7*7*256, name="L1", kernel_regularizer=l2(0.01))) # Decrease to fix high bias; Increase to fix high variance.
+        self.model.add(Dense(7*7*256, name="L1"))
         self.model.add(BatchNormalization()) # stabilize the learning process, accelerate convergence (speed up training), and potentially improve generalization performance.
         self.model.add(LeakyReLU())
         self.model.add(Reshape((7, 7, 256))) # Match the Dense layer's shape
@@ -147,7 +150,8 @@ class Generator():
         Using from_logits=True can offer numerical stability and potentially improve training, as it avoids the repeated application of the sigmoid or softmax function, which can lead to precision errors. 
         It is crucial to match the from_logits setting with the model's output activation to ensure correct loss calculation and effective training.
         More stable and accurate results can be obtained if the sigmoid/softmax and loss are combined during training.
-        In the preferred organization the final layer has a linear activation. For historical reasons, the outputs in this form are referred to as *logits*. The loss function has an additional argument: `from_logits = True`. This informs the loss function that the sigmoid/softmax operation should be included in the loss calculation. This allows for an optimized implementation.
+        In the preferred organization the final layer has a linear activation. For historical reasons, the outputs in this form are referred to as *logits*. The loss function has an additional argument: `from_logits = True`. This informs the loss function that the sigmoid/softmax operation should be included in the loss calculation. 
+        This allows for an optimized implementation.
         logit = z. from_logits=True gives Tensorflow more flexibility in terms of how to compute this and whether or not it wants to compute g(z) explicitly. TensorFlow will compute z as an intermediate value, but it can rearrange terms to make this become computed more accurately with a little but less numerical roundoff error.
         """
         self._cross_entropy = losses.BinaryCrossentropy(from_logits=True) # Logistic Loss: -ylog(f(X)) - (1 - y)log(1 - f(X)) 
@@ -163,15 +167,10 @@ class Generator():
 
     def loss(self, real, fake):
         """
-        The generator's loss quantifies how well it was able to trick the discriminator. Intuitively, if the generator is performing well, the discriminator will classify the fake images as real (or 1). Here, compare the discriminators decisions on the generated images to an array of 1s.
+        The generator's loss quantifies how well it was able to trick the discriminator. Intuitively, if the generator is performing well, the discriminator will classify the fake images as real (or 1). 
+        Here, compare the discriminators decisions on the generated images to an array of 1s.
         """
-        return self._cross_entropy(tf.ones_like(fake), fake)
-
-    def UpdateParameters(self, tape, loss):
-        # Use the gradient tape to automatically retrieve the gradients of the loss with respect to the trainable variables, dJ/dw.
-        gradients = tape.gradient(loss, self.model.trainable_variables)
-        # Run one step of gradient descent by updating the value of the variable to minimize the loss
-        self.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
+        return self._cross_entropy(ops.ones_like(fake), fake)
 
 class MNISTGAN():
     """
@@ -186,6 +185,9 @@ class MNISTGAN():
     Generation of human faces with StyleGAN, as demonstrated on the website This Person Does Not Exist
     Structures that generate data, including GANs, are considered generative models in contrast to the more widely studied discriminative models.
     """
+    _title: str = None # title of the loss history plot, which also names its file
+    _output_dir: str = None # where the epoch images go
+    _discriminator_label: str = None # legend label of the discriminator's loss in the loss history plot
     _name: str = None
     _buffer_size: int = None
     _batch_size: int = None
@@ -194,10 +196,12 @@ class MNISTGAN():
     _batch_dataset: tf.data.Dataset = None
     _generator: Generator = None
     _discriminator: Discriminator = None
-    _checkpoint: tf.train.Checkpoint = None
     _noise_dim: int = None
-    def __init__(self, name:str, buffer_size:int, batch_size:int, epochs:int, checkpoint_path: str):
+    def __init__(self, name:str, title:str, output_dir:str, buffer_size:int, batch_size:int, epochs:int, checkpoint_path: str, discriminator_label: str = "Discriminator Loss"):
         self._name = name
+        self._title = title
+        self._output_dir = output_dir
+        self._discriminator_label = discriminator_label
         self._buffer_size = buffer_size
         self._batch_size = batch_size
         self._epochs = epochs
@@ -205,10 +209,6 @@ class MNISTGAN():
         self._checkpoint_path = checkpoint_path
         self._generator = Generator()
         self._discriminator = Discriminator()
-        self._checkpoint = tf.train.Checkpoint(generator_optimizer = self._generator.optimizer,
-                                        discriminator_optimizer = self._discriminator.optimizer,
-                                        generator = self._generator.model,
-                                        discriminator = self._discriminator.model)
         self._PrepareMNISTData()
     def _PrepareMNISTData(self):
         """
@@ -229,10 +229,10 @@ class MNISTGAN():
         Note: Random transformations should be applied after caching.
         - tf.data.Dataset.shuffle: For true randomness, set the shuffle buffer to the full dataset size.
         Note: For large datasets that can't fit in memory, use buffer_size=1000 if your system allows it.
-        - tf.data.Dataset.batch: Batch elements of the dataset after shuffling to get unique batches at each epoch.
+        - tf.data.Dataset.batch: Batch elements of the dataset after shuffling to get unique batches at each epoch. Don't cache() after batch(): the cache would keep the first epoch's batches, and every epoch would repeat them in the same order.
         - tf.data.Dataset.prefetch: It is good practice to end the pipeline by prefetching for performance.
         """
-        (train_images, train_labels), (_, _) = tf.keras.datasets.mnist.load_data() # train_images type: <class 'numpy.ndarray'>, shape: (60000, 28, 28)
+        (train_images, train_labels), (_, _) = keras.datasets.mnist.load_data() # train_images type: <class 'numpy.ndarray'>, shape: (60000, 28, 28)
         #self._ShowMNISTImages(train_images)
         #print(f"train_images type: {type(train_images)}, shape: {train_images.shape}")
         #print(train_images[0])
@@ -248,7 +248,7 @@ class MNISTGAN():
         """
         train_images = (train_images - 127.5) / 127.5  # Normalize the images to [-1, 1]
         # Batch and shuffle the data
-        self._batch_dataset = tf.data.Dataset.from_tensor_slices(train_images).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).cache().prefetch(buffer_size=tf.data.AUTOTUNE) # Batch dataset: TensorSpec(shape=(None, 28, 28, 1), dtype=tf.float32, name=None). shape[0] = None is the batch size. None because it is flexible.
+        self._batch_dataset = tf.data.Dataset.from_tensor_slices(train_images).cache().shuffle(self._buffer_size, reshuffle_each_iteration=True).batch(self._batch_size).prefetch(buffer_size=tf.data.AUTOTUNE) # Batch dataset: TensorSpec(shape=(None, 28, 28, 1), dtype=tf.float32, name=None). shape[0] = None is the batch size. None because it is flexible.
         #print(f"Batch dataset: {self._batch_dataset.element_spec}")
 
     def _ShowMNISTImages(self, images):
@@ -257,102 +257,150 @@ class MNISTGAN():
             ax.imshow(images[rng.choice(len(images))])
             ax.set_axis_off()
         plt.show()
-    # Notice the use of `tf.function`
-    # This annotation causes the function to be "compiled".
-    # @tf.function decorator to increase performance. Without this decorator our training will take twice as long. If you would like to know more about how to increase performance with @tf.function take a look at the TensorFlow documentation.
-    @tf.function
-    def _TrainStep(self, images):
+    def _MakeTrainStep(self):
         """
-        The training loop begins with generator receiving a random seed as input. That seed is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
+        Builds a jitted, stateless JAX training step.
+        The training loop begins with generator receiving random noise as input. That noise is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
         The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
+        Under JAX, Keras variables can't be changed inside a jitted function, so the step takes the values of all the variables (the state) and returns their new values.
+        State: (generator weights, generator non-trainable variables (the BatchNormalization moving mean and variance), discriminator weights, discriminator non-trainable variables (the Dropout layers' random seeds),
+                generator optimizer variables, discriminator optimizer variables, random key for the noise)
         """
-        #print(f"\n=== MNISTGAN._TrainStep ===")
-        noise = rng.random([images.shape[0], self._noise_dim])
-        #print(f"noise: {noise.shape}")
-        # TensorFlow has the marvelous capability of calculating the derivatives for you. This is shown below. Within the tf.GradientTape() section, operations on Tensorflow Variables are tracked. When tape.gradient() is later called, it will return the gradient of the loss relative to the tracked variables. The gradients can then be applied to the parameters using an optimizer.
-        # Tensorflow GradientTape records the steps used to compute cost J to enable auto differentiation.
-        with tf.GradientTape() as gen_tape, tf.GradientTape() as disc_tape:
-            generated_images = self._generator.forward(noise, training=True)
-            real_output = self._discriminator.forward(images, training=True)
-            fake_output = self._discriminator.forward(generated_images, training=True)
-            gen_loss = self._generator.loss(real_output, fake_output)
-            disc_loss = self._discriminator.loss(real_output, fake_output)
+        generator, discriminator = self._generator, self._discriminator
+        noise_dim = self._noise_dim
 
-        self._generator.UpdateParameters(gen_tape, gen_loss)
-        # Use the GradientTape to calculate the gradients of the cost with respect to the parameter w: dJ/dw.
-        self._discriminator.UpdateParameters(disc_tape, disc_loss)
-        return gen_loss, disc_loss
-    
+        def losses(g_weights, d_weights, g_other, d_other, images, noise):
+            generated_images, g_other = generator.model.stateless_call(g_weights, g_other, noise, training=True)
+            real_output, d_other = discriminator.model.stateless_call(d_weights, d_other, images, training=True)
+            fake_output, d_other = discriminator.model.stateless_call(d_weights, d_other, generated_images, training=True)
+            gen_loss = generator.loss(real_output, fake_output)
+            disc_loss = discriminator.loss(real_output, fake_output)
+            return (gen_loss, disc_loss), (g_other, d_other)
+
+        def step(state, images):
+            """
+            Fresh noise for every image, every step: JAX random functions are pure, so the step splits its key at every call, uses one new key for the noise, and returns the other in its state for the next step.
+            """
+            g_weights, g_other, d_weights, d_other, g_opt, d_opt, key = state
+            key, noise_key = jax.random.split(key)
+            noise = jax.random.normal(noise_key, (images.shape[0], noise_dim))
+            # One forward pass. Then the generator loss is differentiated with respect to the generator's weights, and the discriminator loss with respect to the discriminator's.
+            # As with the 2 GradientTapes this replaces, both gradients come from the same pass, before either model is updated.
+            (gen_loss, disc_loss), vjp, (g_other, d_other) = jax.vjp(
+                lambda g, d: losses(g, d, g_other, d_other, images, noise), g_weights, d_weights, has_aux=True)
+            g_grads, _ = vjp((ops.ones_like(gen_loss), ops.zeros_like(disc_loss)))
+            _, d_grads = vjp((ops.zeros_like(gen_loss), ops.ones_like(disc_loss)))
+            g_weights, g_opt = generator.optimizer.stateless_apply(g_opt, g_grads, g_weights)
+            d_weights, d_opt = discriminator.optimizer.stateless_apply(d_opt, d_grads, d_weights)
+            return (g_weights, g_other, d_weights, d_other, g_opt, d_opt, key), gen_loss, disc_loss
+
+        self._state_variables = (generator.model.trainable_variables, generator.model.non_trainable_variables,
+                                 discriminator.model.trainable_variables, discriminator.model.non_trainable_variables,
+                                 generator.optimizer.variables, discriminator.optimizer.variables)
+        # jax.jit compiles the whole step, both models' forward and backward passes and both optimizer updates, into one XLA program for the GPU.
+        # donate_argnums=0 lets JAX reuse the memory of the old state for the new one.
+        return jax.jit(step, donate_argnums=0)
+
+    def _GetState(self):
+        """
+        The current values of the models' and optimizers' variables, and a new random key for the noise
+        """
+        return tuple([v.value for v in group] for group in self._state_variables) + (jax.random.key(int(rng.integers(2 ** 31))),)
+
+    def _SetState(self, state):
+        """
+        Writes the trained values back into the Keras variables, so that forward() and save() use them
+        """
+        for group, values in zip(self._state_variables, state[:-1]):
+            for variable, value in zip(group, values):
+                variable.assign(value)
+
     def Train(self, num_examples_to_generate: int, image_rows: int, image_cols: int):
-        #num_examples_to_generate = 16
-        # Reuse this seed overtime so that it's easier to visualize progress in the animated GIF
+        """
+        The training loop begins with generator receiving random noise as input. That noise is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
+        The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
+        The training loop carries the state from step to step. After each epoch, it writes the trained values back into the Keras variables, so that the generator can draw the epoch's images and the models can be saved.
+
+        num_examples_to_generate rows of self._noise_dim random numbers, each row drawn independently. So the num_examples_to_generate vectors all differ from each other, which is why the grid shows num_examples_to_generate different digits.
+        Drawn once, then reused unchanged at the end of every epoch: self._generator.forward(seed, training=False) turns them into the num_examples_to_generate images of that epoch's PNG.
+        Cell k always gets vector k. The top-left cell is always made from row 0, the next cell from row 1, and so on, in every epoch's image.
+
+        What this means: take one cell, say row 3, column 1 of the image_rowsximage_cols grid. It's made from the same noise vector at epoch 10, 30 and 100, and it shows a 4 each time, just cleaner as training goes on. 
+        The only thing that changed between those images is the generator's weights. That's the point of a fixed seed: the GIF shows what the generator learned, not new random draws.
+
+        There are two ways to compare cells, and each varies one thing:
+        comparing	                        same	                            different	                                                so the digits differ because of
+        different cells in the same PNG 	generator weights (one epoch)	    noise vector (row 0 vs row 3 of seed)	                    the noise
+        (e.g. epoch 100, top-left vs top-right)
+        the same cell in different PNGs 	noise vector (the same row of seed)	generator weights (after 10, 30, 100 epochs of training)	the training
+        (e.g. row 3, column 1 at epochs 10, 30, 100)
+
+        So within one PNG, 16 different noise vectors go through the same generator, and you get 16 different digits. 
+        Across PNGs, one noise vector goes through generators at different stages of training, and you see how that one digit evolves. 
+        The weights are the only difference between the epoch 10, 30 and 100 versions of a cell.
+        """
+        for model in (self._generator, self._discriminator):
+            # build() creates the optimizer's variables (moments, iteration count), which the stateless training step carries
+            model.optimizer.build(model.model.trainable_variables)
+        train_step = self._MakeTrainStep()
+        # Reuse this seed overtime so that it's easier to visualize progress in the animated GIF: the same noise every epoch, so the frames show only what the generator has learned
+        seed = rng.standard_normal((num_examples_to_generate, self._noise_dim)).astype("float32")
         gen_losses = []
         disc_losses = []
-        seed = rng.random([num_examples_to_generate, self._noise_dim])
-        #print(f"seed: {seed.shape}")
-        """
-        The training loop begins with generator receiving a random seed as input. That seed is used to produce an image. The discriminator is then used to classify real images (drawn from the training set) and fakes images (produced by the generator). 
-        The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
-        """
+        state = self._GetState()
         for epoch in tqdm(range(self._epochs)):
             start = time.time()
             ave_gen_loss = 0
             ave_disc_loss = 0
             count = 0
-            for image_batch in self._batch_dataset:
-                gen_loss, disc_loss = self._TrainStep(image_batch)
+            for image_batch in self._batch_dataset.as_numpy_iterator():
+                state, gen_loss, disc_loss = train_step(state, image_batch)
                 count += 1
-                ave_gen_loss += gen_loss
-                ave_disc_loss += disc_loss
+                ave_gen_loss += float(gen_loss)
+                ave_disc_loss += float(disc_loss)
+            self._SetState(state)
 
             # Produce images for the GIF as you go
-            self._save_images(self._generator.forward(seed, training=False), f"Generated Image at Epoch {epoch}", f'{self._name}_epoch_{epoch+1:04d}.png', (image_rows, image_cols))
+            self._save_images(self._generator.forward(seed, training=False), f"{self._title} at Epoch {epoch + 1}", f'{self._name}_epoch_{epoch+1:04d}.png', (image_rows, image_cols))
 
-            # Save the model every 15 epochs
+            # Save the models every 15 epochs
             if (epoch + 1) % 15 == 0:
-                self._checkpoint.save(file_prefix = self._checkpoint_path)
+                self._generator.model.save(f"{self._checkpoint_path}_generator.keras")
+                self._discriminator.model.save(f"{self._checkpoint_path}_discriminator.keras")
 
             ave_gen_loss /= count
             ave_disc_loss /= count
             gen_losses.append(ave_gen_loss)
             disc_losses.append(ave_disc_loss)
-            print(f"Epoch {epoch + 1}: {time.time()-start}s Generator Loss: {ave_gen_loss} Discriminator Loss: {ave_disc_loss}")
+            # tqdm.write(), not print(): it clears the progress bar, prints the line, and redraws the bar below it
+            tqdm.write(f"Epoch {epoch + 1}: {time.time()-start:.1f}s, Generator Loss: {ave_gen_loss:.4f}, {self._discriminator_label}: {ave_disc_loss:.4f}")
 
-        # Generate after the final epoch
-        PlotGANLossHistory("MNIST GAN", gen_losses, disc_losses)
-        self._save_images(self._generator.forward(seed, training=False), f"Generated Image at Epoch {self._epochs}", f'{self._name}_epoch_{self._epochs:04d}.png', (image_rows, image_cols))
+        PlotGANLossHistory(self._title, gen_losses, disc_losses, disc_label=self._discriminator_label)
 
     def _save_images(self, data, title:str, filename: str, dimension):
         # Notice `training` is set to False. This is so all layers forward in inference mode (batchnorm).
         #fig = plt.figure(figsize=(4, 4))
         fig = plt.figure(figsize=dimension)
-        #print(f"_save_images data.shape: {data.shape}, ndim: {data.ndim}") # data.shape: (16, 28, 28, 1), ndim: 4
+        data = numpy.asarray(data)
         for i in range(data.shape[0]): # data.shape: (16, 28, 28, 1), ndim: 4
             plt.subplot(4, 4, i+1) # (nrows, ncols, index): 4 rows, 4 columns, index
             plt.imshow(data[i, :, :, 0] * 127.5 + 127.5, cmap='gray') # The generator output shape is (, 28, 28, 1)
             plt.axis('off')
         #plt.legend()
-        plt.suptitle(title, fontsize=22, fontweight="bold")
-        plt.savefig(f"output/MNISTGAN/{filename}")
+        plt.suptitle(title, fontsize=14, fontweight="bold") # 22 points is wider than a 4-inch figure
+        plt.savefig(f"{self._output_dir}/{filename}")
         #plt.show()
         plt.close()
-
-    def restore_latest_checkpoint(self):
-        """
-        https://www.tensorflow.org/tutorials/generative/dcgan
-        """
-        self._checkpoint.restore(tf.train.latest_checkpoint(self._checkpoint_path))
 
 if __name__ == "__main__":
     BUFFER_SIZE = 60000
     BATCH_SIZE = 256
     EPOCHS = 100
-    checkpoint_dir = './checkpoints'
-    checkpoint_prefix = os.path.join(checkpoint_dir, "mnist_gan")
-    Path("output/MNISTGAN").mkdir(parents=True, exist_ok=True)
-    Path("output/MNISTGAN").is_dir()
+    checkpoint_prefix = os.path.join("models", "MNISTGAN")
+    output_dir = "output/MNISTGAN"
+    Path("models").mkdir(parents=True, exist_ok=True)
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
     InitializeGPU()
-    mnistGAN = MNISTGAN("mnist_gan", BUFFER_SIZE, BATCH_SIZE, EPOCHS, checkpoint_prefix)
+    mnistGAN = MNISTGAN("mnist_gan", "MNIST DCGAN", output_dir, BUFFER_SIZE, BATCH_SIZE, EPOCHS, checkpoint_prefix)
     mnistGAN.Train(16, 4, 4)
-    ShowImage(f'output/MNISTGAN/mnist_gan_epoch_{EPOCHS:04d}.png')
-    CreateGIF("output/MNISTGAN/mnist_gan.gif", 'output/MNISTGAN/mnist_gan_epoch_*.png')
+    CreateGIF(f"{output_dir}/mnist_gan.gif", f"{output_dir}/mnist_gan_epoch_*.png")

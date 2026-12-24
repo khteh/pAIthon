@@ -64,19 +64,20 @@ def PlotModelHistory(title, history, to_file: str = None):
     plt.close(fig)      # free the figure; nothing is shown
     print(f"Saved {to_file}")
 
-def PlotGANLossHistory(title, gen_losses, disc_losses, to_file: str = None):
+def PlotGANLossHistory(title, gen_losses, disc_losses, to_file: str = None, disc_label: str = "Discriminator Loss"):
     """
     Plots the generator and discriminator losses per epoch on one chart.
     The figure is saved to a file, never shown, so training scripts don't stop and wait for a window to be closed.
     to_file: where to save it; default HistoryPlotFile(title), i.e. output/<title>_history.png. Pass a name when the title
     is too generic to identify the module. Each run overwrites the previous plot of the same name.
+    disc_label: the legend label of disc_losses, e.g. "Critic Loss" for a WGAN's critic.
     """
     print(f"\n=== {PlotGANLossHistory.__name__} ===")
     fig, axs = plt.subplots(1, 1, constrained_layout=True, figsize=(20, 10)) # 1 row with 1 columns; figsize = (width, height)
     fig.suptitle(title, fontsize=22, fontweight="bold")
     x = range(1, len(gen_losses) + 1)
     axs.plot(x, gen_losses, 'b', label='Generator Loss')
-    axs.plot(x, disc_losses, 'r', label='Discriminator Loss')
+    axs.plot(x, disc_losses, 'r', label=disc_label)
     axs.legend(fontsize='x-large')
     axs.set_xlabel("Epoch", fontsize=20)
     axs.xaxis.set_major_locator(MaxNLocator(integer=True)) # Whole epochs only

@@ -418,9 +418,19 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 
 ## Generative Adversarial Network (GAN)
 
-### MNIST
+### MNIST DCGAN
 
-![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
+- Training losses:
+  ![MNIST GAN Losses](images/GAN/MNIST_GAN_history.gif?raw=true "MNIST GAN Losses")
+- The Generated images as the training epochs progress:  
+  ![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
+
+### MNIST WGAN-GP
+
+- Training losses:
+  ![MNIST WGAN-GP Losses](images/GAN/MNIST_WGAN_GP_history.gif?raw=true "MNIST WGAN-GP Losses")
+- The Generated images as the training epochs progress:  
+  ![MNIST WGAN-GP](images/GAN/mnist_wgan.gif?raw=true "MNIST WGAN-GP")
 
 ### Sine Wave
 
