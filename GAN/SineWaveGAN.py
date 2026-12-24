@@ -242,6 +242,26 @@ class SineWaveGAN():
             #
             # The (batch, 1) shape is the part that's easy to miss: because the second axis has size 1, it stretches across all 1,024 points when multiplied. 
             # Some waves get a narrow band of noise (scale near 0.1), others a wide one (near 0.9).
+            #
+            # Uniform: every value in the range is equally likely. rng.random(...) in the old code draws uniformly from [0, 1):
+            #
+            # Every number is between 0 and 1. 0.03, 0.5 and 0.97 are all equally likely, and nothing is negative or above 1.
+            # The average is 0.5, so all 100 noise values of an image are positive, centred on 0.5.
+            # The spread (standard deviation) is about 0.29.
+            #
+            # Normal (Gaussian): the bell curve. jax.random.normal(...) draws from the standard normal, with mean 0 and standard deviation 1:
+            #
+            # Values near 0 are the most likely, and the further a value is from 0, the less likely it is.
+            # About 68% of values fall between −1 and +1, about 95% between −2 and +2, and about 99.7% between −3 and +3.
+            # There's no hard limit, but a value beyond ±4 is very rare, about 6 in 100,000.
+            # Values are negative and positive equally often.
+            #
+            # In this module, both distributions are used.
+            # Its noise is shaped like its training data, as pairs of (x, y) points, and each half of a pair comes from a different distribution. From the training step:
+            # x: uniform on [0, 2π). Every position along one period of the sine wave is equally likely.
+            # y: normal, scaled. A standard normal value for every point, multiplied by one scale per wave. The scale is itself uniform on [0.1, 0.9), so each wave's y values have a standard deviation between 0.1 and 0.9.
+            # The generator's input noise is only its starting material. The generator learns to remove the spread, whatever its size, and produce a sine curve with the real data's small jitter. 
+            # Wide or narrow input noise doesn't change the target.
             noise = ops.stack([jax.random.uniform(x_key, (batch, samples), minval=0, maxval=2 * math.pi),
                                jax.random.uniform(scale_key, (batch, 1), minval=0.1, maxval=0.9) * jax.random.normal(y_key, (batch, samples))], axis=-1)
             # One forward pass. Then the generator loss is differentiated with respect to the generator's weights, and the discriminator loss with respect to the discriminator's.
@@ -282,11 +302,13 @@ class SineWaveGAN():
         The loss is calculated for each of these models, and the gradients are used to update the generator and discriminator.
 
         The training loop carries the state from step to step. After each epoch, it writes the trained values back into the Keras variables, 
-        so that the generator can draw the epoch’s image and the models can be saved:        
+        so that the generator can draw the epoch’s image and the models can be saved:
+
+        Reuse this seed overtime so that it's easier to visualize progress in the animated GIF
+        A separate, fixed noise sample, the seed, is drawn once before training. After each epoch, the generator turns that same seed into a wave, 
+        and the images are saved and combined into a GIF. Because the input never changes, the frames show only what the generator has learned.
+        The noise distribution is part of what the generator learns. A generator trained on normal noise has to be given normal noise when generating, and the same goes for uniform.
         """
-        # Reuse this seed overtime so that it's easier to visualize progress in the animated GIF
-        # A separate, fixed noise sample, the seed, is drawn once before training. After each epoch, the generator turns that same seed into a wave, 
-        # and the images are saved and combined into a GIF. Because the input never changes, the frames show only what the generator has learned.
         seed = numpy.empty((1, self._samples, 2))
         seed[0,:,0] = rng.uniform(low=0, high=(2 * math.pi), size=self._samples)
         seed[:,:,1] = rng.uniform(low=0.1, high=0.9) * rng.standard_normal(seed[0,:,0].shape[0])
@@ -306,6 +328,7 @@ class SineWaveGAN():
             self._SetState(state)
 
             # Produce images for the GIF as you go
+            # The GIF seed uses the same recipe with NumPy (rng.uniform for x and for the scale, rng.standard_normal for y).
             self._save_images(self._generator.forward(seed, training=False), f"Generated Image at Epoch {epoch + 1}", f'sinewave_gan_epoch_{epoch+1:04d}.png')
 
             # Save the models every 15 epochs
@@ -347,6 +370,7 @@ class SineWaveGAN():
         for i in range(self._num_sine_waves):
             dataset[i, :, 0] = rng.uniform(low=0, high=(2 * math.pi), size = self._samples)
             #dataset[i, :, 1] = numpy.sin(dataset[i, :, 0]) + (rng.uniform(low=0.1, high=0.9) * rng.standard_normal(dataset[i, :, 0].shape[0])) Fails to converge when large multiplier values
+            # The real data's jitter defines what the generator must learn to produce. Large jitter makes the target barely look like a sine wave, so a smaller, fixed amount gives a clear target.
             dataset[i, :, 1] = numpy.sin(dataset[i, :, 0]) + (0.1 * rng.standard_normal(dataset[i, :, 0].shape[0]))
         self._ShowSineWaves(dataset)
         assert dataset.shape == (self._num_sine_waves, self._samples, 2)
