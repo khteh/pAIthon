@@ -1,309 +1,323 @@
-import numpy, pprint, matplotlib.pyplot as plt
+import os
+# The training step is written for JAX (jax.value_and_grad, jax.jit). The backend must be chosen before anything imports keras.
+os.environ["KERAS_BACKEND"] = "jax"
+import numpy, keras, jax, matplotlib.pyplot as plt
 from pathlib import Path
-from matplotlib.pyplot import imshow
 from PIL import Image
-import tensorflow as tf
-#from public_tests import *
+from tqdm import tqdm
+from keras import ops
+from keras.models import Model
+from keras.optimizers import Adam
+from keras.optimizers.schedules import CosineDecay
+from keras.applications.vgg19 import VGG19
+from utils.FigureUtils import SaveOrShow
+from utils.GPU import InitializeGPU
+# torchvision's ImageNet VGG19 converted to Keras (tools/ConvertVGG19TorchToKeras.py): the same file as GauGAN's VGG loss uses
+TORCHVISION_VGG19 = os.path.join("models", "vgg19_torchvision_notop.weights.h5")
+class _VGG19(Model):
+    '''
+    VGG19 Class
+    Wrapper for pretrained VGG19 to output the activations of the given layers, in the same order.
+    Use the eponymously named VGG network from the [original NST paper](https://arxiv.org/abs/1508.06576) published by the Visual Geometry Group at University of Oxford in 2014. Specifically, you'll use VGG-19, a 19-layer version of the VGG network. 
+    This model has already been trained on the very large ImageNet database, and has learned to recognize a variety of low level features (at the shallower layers) and high level features (at the deeper layers). 
+    Input: RGB images in [0, 1], channels-last.
+    Adapted from GauGAN's _VGG19, with two differences: the layers are an argument, because the content cost needs block5_conv4 as well, and
+    the images are normalized with ImageNet's mean and standard deviation, as torchvision's VGG19 was trained. GauGAN leaves that out on purpose, to match the official SPADE code.
+    '''
+    # Mean and standard deviation of ImageNet's pixels in [0, 1], per channel (R, G, B). The weights were trained by torchvision on images normalized with exactly these values.
+    # Converting the file to Keras only reordered the kernels' axes, so the network still expects this input: don't tune these numbers.
+    imagenet_mean = [0.485, 0.456, 0.406]
+    imagenet_std = [0.229, 0.224, 0.225]
+    def __init__(self, feature_layers, weights=TORCHVISION_VGG19, **kwargs):
+        kwargs.setdefault('name', 'vgg19_features')
+        super().__init__(**kwargs)
+        if not os.path.exists(weights):
+            raise FileNotFoundError(f"{weights} not found. Create it once with tools/ConvertVGG19TorchToKeras.py:\n"
+                                    f"  uv run tools/ConvertVGG19TorchToKeras.py --out {os.path.abspath(weights)}")
+        vgg = VGG19(weights=None, include_top=False)
+        vgg.load_weights(weights)
+        self.features = Model(inputs=vgg.input, outputs=[vgg.get_layer(name).output for name in feature_layers])
+        self.features.trainable = False
 
-"""
-One goal you should aim for when performing NST is for the content in generated image G to match the content of image C. A method to achieve this is to calculate the content cost function, which will be defined as:
-Jc(C, G) = sum(|a(l,c) - a(l,g)| ** 2) / (4*nH*nW*nC)
-Here, nH,nW and nC are the height, width and number of channels of the hidden layer you have chosen, and appear in a normalization term in the cost.
-For clarity, note that a(C) and a(G) are the 3D volumes corresponding to a hidden layer's activations.
-In order to compute the cost Jcontent(C,G), it might also be convenient to unroll these 3D volumes into a 2D matrix, as shown below.
-Technically this unrolling step isn't needed to compute Jcontent, but it will be good practice for when you do need to carry out a similar operation later for computing the style cost Jstyle.
-"""
-def compute_content_cost(content_output, generated_output):
+    def call(self, x):
+        x = (x - ops.convert_to_tensor(self.imagenet_mean, dtype=x.dtype)) / ops.convert_to_tensor(self.imagenet_std, dtype=x.dtype)
+        return self.features(x, training=False)
+
+class NeuralStyleTransfer():
     """
-    Computes the content cost.
-    
-    Arguments:
-    a_C -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing content of the image C 
-    a_G -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing content of the image G
-    
-    Returns: 
-    J_content -- scalar that you compute using equation 1 above.
+    One goal you should aim for when performing NST is for the content in generated image G to match the content of image C. A method to achieve this is to calculate the content cost function, which will be defined as:
+    Jc(C, G) = sum(|a(l,c) - a(l,g)| ** 2) / (4*nH*nW*nC)
+    Here, nH,nW and nC are the height, width and number of channels of the hidden layer you have chosen, and appear in a normalization term in the cost.
+    For clarity, note that a(C) and a(G) are the 3D volumes corresponding to a hidden layer's activations.
+    In order to compute the cost Jcontent(C,G), it might also be convenient to unroll these 3D volumes into a 2D matrix, as shown below.
+    Technically this unrolling step isn't needed to compute Jcontent, but it will be good practice for when you do need to carry out a similar operation later for computing the style cost Jstyle.
+
+    parameter	weight of	default	raise it to get
+    alpha	    content	    10	    more content: the buildings, pyramid and clouds stay closer to the content image
+    beta	    style	    40	    more style: stronger colours and brush texture from the style image    
+
+    Only their ratio matters much. alpha=10, beta=40 and alpha=20, beta=80 give nearly the same picture. Doubling both only doubles the cost, and Adam largely cancels out the overall size of the cost. So change one and leave the other alone.
+    Change it by a factor of about 10 at a time. A small change, say from 40 to 50, will probably be hard to see. I haven't tested other values with the new weights, so the numbers in the table are starting points, not recommendations.
     """
-    a_C = content_output[-1]
-    a_G = generated_output[-1]
+    STYLE_LAYERS = [
+        ('block1_conv1', 0.2),
+        ('block2_conv1', 0.2),
+        ('block3_conv1', 0.2),
+        ('block4_conv1', 0.2),
+        ('block5_conv1', 0.2)]
+    CONTENT_LAYER = 'block5_conv4'
+    _img_size:int = None
+    _output_dir:str  = None
+    _content_path: str = None
+    _style_path: str = None
+    _learning_rate: float = None
+    _alpha: float = None # weight of the content cost
+    _beta: float = None # weight of the style cost
+    _vgg: _VGG19 = None
+    def __init__(self, path:str, content_path:str, style_path:str, image_size:int, learning_rate:float = 0.01, alpha:float = 10, beta:float = 40):
+        self._img_size = image_size
+        self._output_dir = path
+        self._content_path = content_path
+        self._style_path = style_path
+        self._learning_rate = learning_rate
+        self._alpha = alpha
+        self._beta = beta
+        Path(self._output_dir).mkdir(parents=True, exist_ok=True)
+        # The model outputs the activations of the STYLE_LAYERS, then of the content layer
+        self._vgg = _VGG19([name for name, _ in self.STYLE_LAYERS] + [self.CONTENT_LAYER])
+
+    def Train(self, epochs:int):
+        """
+        Puts everything together: paints the content image in the style of the style image.
+
+        Load the content image
+        Load the style image
+        Randomly initialize the image to be generated
+        Compute the activations of the content image and of the style image
+        Minimize the total cost by updating the pixels of the generated image
+
+        Saves the generated image every 250 epochs, and a figure of the 3 images and the cost history plot at the end.
+        """
+        rng = numpy.random.default_rng(272) # fixed seed: every run starts from the same noise
+        content_image = self._LoadImage(self._content_path)
+        style_image = self._LoadImage(self._style_path)
+
+        # Now, you get to initialize the "generated" image as a noisy image created from the content_image.
+        # The generated image is slightly correlated with the content image.
+        # By initializing the pixels of the generated image to be mostly noise but slightly correlated with the content image, this will help the content of the "generated" image more rapidly match the content of the "content" image. 
+        noise = rng.uniform(-0.25, 0.25, content_image.shape).astype("float32")
+        generated_image = keras.Variable(numpy.clip(content_image + noise, 0.0, 1.0))
+        print(f"content image: {content_image.shape}, style image: {style_image.shape}, generated image: {generated_image.shape}\n")
+
+        # a_C and a_S: the activations of the selected layers for the content image and for the style image. They stay the same during the training.
+        a_C = self._vgg.predict_on_batch(content_image)
+        a_S = self._vgg.predict_on_batch(style_image)
+        # Lower the learning rate along half a cosine wave, from self._learning_rate at the first epoch to min_lr at the last one. With a constant rate, Adam overshoots near the minimum and the cost spikes late in the run.
+        # The same curve as utils.TrainingUtils.CreateLearningRateScheduleCallback(strategy="cosine"), which can't be used here: Keras callbacks only run inside model.fit().
+        min_lr = 1e-5
+        optimizer = Adam(learning_rate=CosineDecay(self._learning_rate, decay_steps=max(epochs - 1, 1), alpha=min_lr / self._learning_rate))
+        optimizer.build([generated_image]) # creates Adam's variables for the image
+        train_step = self._MakeTrainStep(optimizer)
+        image, optimizer_variables = generated_image.value, [v.value for v in optimizer.variables]
+        # Read the weights after the last predict_on_batch(): it gives their memory to JAX, so arrays read before it are deleted
+        vgg_weights = [v.value for v in self._vgg.non_trainable_variables]
+        history = [] # (total cost, content cost, style cost) of every epoch
+        for i in tqdm(range(epochs), 0, total=epochs):
+            image, optimizer_variables, J, costs = train_step(image, optimizer_variables, vgg_weights, a_S, a_C)
+            history.append((J, *costs)) # still JAX arrays: converting them to floats here would make every epoch wait for the GPU
+            if i % 250 == 0:
+                # tqdm.write(), not print(): it clears the progress bar, prints the line, and redraws the bar below it. print() would append the line to the end of the bar
+                tqdm.write(f"Epoch {i}, cost: {float(J):.4f}")
+                self._TensorToImage(image).save(f"{self._output_dir}/image_{i}.jpg")
+
+        # Show the 3 images in a row
+        fig, axs = plt.subplots(1, 3, figsize=(16, 5.5), constrained_layout=True)
+        for ax, title, picture in zip(axs, ("Content image", "Style image", "Generated image"), (content_image, style_image, image)):
+            ax.imshow(self._TensorToImage(picture))
+            ax.set_title(title, fontsize=20)
+            ax.axis("off")
+        SaveOrShow(fig, f"{self._output_dir}/comparison.png")
+        self._PlotHistory(history)
+
+    def _PlotHistory(self, history):
+        """
+        Plots the total cost and its two weighted terms, alpha * J_content and beta * J_style, which add up to it.
+        The cost axis is logarithmic, because the costs fall by several orders of magnitude.
+        """
+        total, content, style = numpy.array(history, dtype=numpy.float32).T
+        x = range(1, len(total) + 1)
+        fig, ax = plt.subplots(figsize=(20, 10), constrained_layout=True)
+        ax.plot(x, total, color="black", linewidth=3, alpha=0.4, label="Total cost")
+        ax.plot(x, content, "b", label=f"Content cost x {self._alpha}")
+        ax.plot(x, style, "r", label=f"Style cost x {self._beta}")
+        ax.set_yscale("log")
+        ax.set_title("Neural Style Transfer", fontsize=22, fontweight="bold")
+        ax.set_xlabel("Epoch", fontsize=20)
+        ax.set_ylabel("Cost (log scale)", fontsize=20)
+        ax.tick_params(axis="both", labelsize=20)
+        ax.grid(True, alpha=0.4)
+        ax.legend(fontsize="x-large")
+        SaveOrShow(fig, f"{self._output_dir}/history.png")
+
+    def _MakeTrainStep(self, optimizer):
+        """
+        Builds a jitted JAX training step. Unlike the other models in this repo, the weights are fixed and the image is what gets trained:
+        the cost is differentiated with respect to the pixels of the generated image, and Adam updates those pixels.
+        The VGG weights and the activations a_S and a_C are arguments of the step: used from outside it, jax.jit would copy these large arrays into the compiled program.
+        """
+        def cost(generated_image, vgg_weights, a_S, a_C):
+            # Compute a_G, the activations of the current generated image
+            a_G, _ = self._vgg.stateless_call([], vgg_weights, generated_image) # the VGG network is frozen, so all its weights are non-trainable
+            J_style = self._StyleCost(a_S, a_G)
+            J_content = self._ContentCost(a_C, a_G)
+            return self._TotalCost(J_content, J_style), (self._alpha * J_content, self._beta * J_style)
+
+        def step(generated_image, optimizer_variables, vgg_weights, a_S, a_C):
+            # has_aux: only J is differentiated; the two weighted costs come along for the history plot
+            (J, costs), gradient = jax.value_and_grad(cost, has_aux=True)(generated_image, vgg_weights, a_S, a_C)
+            [generated_image], optimizer_variables = optimizer.stateless_apply(optimizer_variables, [gradient], [generated_image])
+            # Keep all the pixels between 0 and 1
+            return ops.clip(generated_image, 0.0, 1.0), optimizer_variables, J, costs
+
+        # donate_argnums: JAX reuses the memory of the old image and optimizer variables for the new ones
+        return jax.jit(step, donate_argnums=(0, 1))
+
+    def _ContentCost(self, content_output, generated_output):
+        """
+        Computes the content cost.
     
-    # Retrieve dimensions from a_G (≈1 line)
-    m, n_H, n_W, n_C = a_G.get_shape().as_list()
+        Arguments:
+        a_C -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing content of the image C 
+        a_G -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing content of the image G
     
-    # Reshape 'a_C' and 'a_G' (≈2 lines)
-    # DO NOT reshape 'content_output' or 'generated_output'
-    a_C_unrolled = tf.reshape(a_C, shape=[m,-1,n_C])
-    a_G_unrolled = tf.reshape(a_G, shape=[m,-1,n_C])
+        Returns: 
+        J_content -- scalar that you compute using equation 1 above.
+        """
+        a_C = content_output[-1]
+        a_G = generated_output[-1]
     
-    # compute the cost with tensorflow (≈1 line)
-    return tf.reduce_sum(tf.square(tf.subtract(a_C_unrolled, a_G_unrolled))) / (4 * n_H * n_W * n_C)
-
-def gram_matrix(A):
-    """
-    Argument:
-    A -- matrix of shape (n_C, n_H*n_W)
+        # Retrieve dimensions from a_G (≈1 line)
+        m, n_H, n_W, n_C = a_G.shape
     
-    Returns:
-    GA -- Gram matrix of A, of shape (n_C, n_C)
-    """  
-    #(≈1 line)
-    return A @ tf.transpose(A)
-
-def compute_layer_style_cost(a_S, a_G):
-    """
-    Arguments:
-    a_S -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing style of the image S 
-    a_G -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing style of the image G
+        # Reshape 'a_C' and 'a_G' (≈2 lines)
+        # DO NOT reshape 'content_output' or 'generated_output'
+        a_C_unrolled = ops.reshape(a_C, [m,-1,n_C])
+        a_G_unrolled = ops.reshape(a_G, [m,-1,n_C])
     
-    Returns: 
-    J_style_layer -- tensor representing a scalar value, style cost defined above by equation (2)
-    """
-    # Retrieve dimensions from a_G (≈1 line)
-    _, n_H, n_W, n_C = a_G.get_shape().as_list()
+        # compute the cost (≈1 line)
+        return ops.sum(ops.square(a_C_unrolled - a_G_unrolled)) / (4 * n_H * n_W * n_C)
+
+    def _GramMatrix(self, A):
+        """
+        Argument:
+        A -- matrix of shape (n_C, n_H*n_W)
     
-    # Reshape the tensors from (1, n_H, n_W, n_C) to (n_C, n_H * n_W) (≈2 lines)
-    # If you prefer to re-order the dimensions, you can use tf.transpose(tensor, perm), where perm is a list of integers containing the original index of the dimensions.
-    # For example, tf.transpose(a_C, perm=[0,3,1,2]) changes the dimensions from (m,nH,nW,nC) to (m,nC,nH,nW).
-    a_S = tf.transpose(a_S, perm=[0,3,1,2])
-    a_G = tf.transpose(a_G, perm=[0,3,1,2])
-    a_S = tf.reshape(a_S, shape=[n_C, n_H * n_W])
-    a_G = tf.reshape(a_G, shape=[n_C, n_H * n_W])
+        Returns:
+        GA -- Gram matrix of A, of shape (n_C, n_C)
+        """  
+        #(≈1 line)
+        return A @ ops.transpose(A)
 
-    # Computing gram_matrices for both images S and G (≈2 lines)
-    GS = gram_matrix(a_S)
-    GG = gram_matrix(a_G)
-
-    # Computing the loss (≈1 line)
-    print(f"n_C: {n_C}, n_H: {n_H}, n_W: {n_W}")
-    divisor = (4.0 * (n_C ** 2) * (n_H * n_W) ** 2)
-    J_style_layer = tf.reduce_sum(tf.square(tf.subtract(GS, GG)))
-    result = J_style_layer / divisor
-    print(f"{J_style_layer} / {divisor} = {result}")
-    return result
-
-STYLE_LAYERS = [
-    ('block1_conv1', 0.2),
-    ('block2_conv1', 0.2),
-    ('block3_conv1', 0.2),
-    ('block4_conv1', 0.2),
-    ('block5_conv1', 0.2)]
-
-def compute_style_cost(style_image_output, generated_image_output, STYLE_LAYERS=STYLE_LAYERS):
-    """
-    Computes the overall style cost from several chosen layers. J(S,G) = sum(lambda[l] * J[l](S,G)) for all l; lambda[l] = STYLE_LAYERS[:, 1]
+    def _LayerStyleCost(self, a_S, a_G):
+        """
+        Arguments:
+        a_S -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing style of the image S 
+        a_G -- tensor of dimension (1, n_H, n_W, n_C), hidden layer activations representing style of the image G
     
-    Arguments:
-    style_image_output -- our tensorflow model
-    generated_image_output --
-    STYLE_LAYERS -- A python list containing:
-                        - the names of the layers we would like to extract style from
-                        - a coefficient for each of them
+        Returns: 
+        J_style_layer -- tensor representing a scalar value, style cost defined above by equation (2)
+        """
+        # Retrieve dimensions from a_G (≈1 line)
+        _, n_H, n_W, n_C = a_G.shape
     
-    Returns: 
-    J_style -- tensor representing a scalar value, style cost defined above by equation (2)
-    """
+        # Reshape the tensors from (1, n_H, n_W, n_C) to (n_C, n_H * n_W) (≈2 lines)
+        # If you prefer to re-order the dimensions, you can use ops.transpose(tensor, axes), where axes is a list of integers containing the original index of the dimensions.
+        # For example, ops.transpose(a_C, axes=[0,3,1,2]) changes the dimensions from (m,nH,nW,nC) to (m,nC,nH,nW).
+        a_S = ops.transpose(a_S, axes=[0,3,1,2])
+        a_G = ops.transpose(a_G, axes=[0,3,1,2])
+        a_S = ops.reshape(a_S, [n_C, n_H * n_W])
+        a_G = ops.reshape(a_G, [n_C, n_H * n_W])
+
+        # Computing gram_matrices for both images S and G (≈2 lines)
+        GS = self._GramMatrix(a_S)
+        GG = self._GramMatrix(a_G)
+
+        # Computing the loss (≈1 line)
+        divisor = (4.0 * (n_C ** 2) * (n_H * n_W) ** 2)
+        return ops.sum(ops.square(GS - GG)) / divisor
+
+    def _StyleCost(self, style_image_output, generated_image_output):
+        """
+        Computes the overall style cost from several chosen layers. J(S,G) = sum(lambda[l] * J[l](S,G)) for all l; lambda[l]: the coefficients in STYLE_LAYERS
     
-    # initialize the overall style cost
-    J_style = 0
-
-    # Set a_S to be the hidden layer activation from the layer we have selected.
-    # The last element of the array contains the content layer image, which must not be used.
-    a_S = style_image_output[:-1]
-
-    # Set a_G to be the output of the choosen hidden layers.
-    # The last element of the list contains the content layer image which must not be used.
-    a_G = generated_image_output[:-1]
-    for i, weight in zip(range(len(a_S)), STYLE_LAYERS):  
-        # Compute style_cost for the current layer
-        J_style_layer = compute_layer_style_cost(a_S[i], a_G[i])
-
-        # Add weight * J_style_layer of this layer to overall style cost
-        J_style += weight[1] * J_style_layer
-
-    return J_style
-
-@tf.function()
-def total_cost(J_content, J_style, alpha = 10, beta = 40):
-    """
-    Computes the total cost function
+        Arguments:
+        style_image_output -- the VGG model's outputs for the style image: the activations of the STYLE_LAYERS, then of the content layer
+        generated_image_output -- the same outputs for the generated image
     
-    Arguments:
-    J_content -- content cost coded above
-    J_style -- style cost coded above
-    alpha -- hyperparameter weighting the importance of the content cost
-    beta -- hyperparameter weighting the importance of the style cost
+        Returns: 
+        J_style -- tensor representing a scalar value, style cost defined above by equation (2)
+        """
     
-    Returns:
-    J -- total cost as defined by the formula above.
-    """
-    return alpha * J_content + beta * J_style
+        # initialize the overall style cost
+        J_style = 0
 
-def get_layer_outputs(vgg, layer_names):
-    """ Creates a vgg model that returns a list of intermediate output values."""
-    outputs = [vgg.get_layer(layer[0]).output for layer in layer_names]
-    model = tf.keras.Model([vgg.input], outputs)
-    return model
+        # Set a_S to be the hidden layer activation from the layer we have selected.
+        # The last element of the array contains the content layer image, which must not be used.
+        a_S = style_image_output[:-1]
 
-# Below are the utils that you will need to display the images generated by the style transfer model.
-def clip_0_1(image):
-    """
-    Truncate all the pixels in the tensor to be between 0 and 1
+        # Set a_G to be the output of the choosen hidden layers.
+        # The last element of the list contains the content layer image which must not be used.
+        a_G = generated_image_output[:-1]
+        for i, weight in zip(range(len(a_S)), self.STYLE_LAYERS):
+            # Compute style_cost for the current layer
+            J_style_layer = self._LayerStyleCost(a_S[i], a_G[i])
+
+            # Add weight * J_style_layer of this layer to overall style cost
+            J_style += weight[1] * J_style_layer
+
+        return J_style
+
+    def _TotalCost(self, J_content, J_style):
+        """
+        Computes the total cost function: J = alpha * J_content + beta * J_style
     
-    Arguments:
-    image -- Tensor
-    J_style -- style cost coded above
-
-    Returns:
-    Tensor
-    """
-    return tf.clip_by_value(image, clip_value_min=0.0, clip_value_max=1.0)
-
-def tensor_to_image(tensor):
-    """
-    Converts the given tensor into a PIL image
+        Arguments:
+        J_content -- content cost coded above
+        J_style -- style cost coded above
+        self._alpha -- hyperparameter weighting the importance of the content cost
+        self._beta -- hyperparameter weighting the importance of the style cost
     
-    Arguments:
-    tensor -- Tensor
+        Returns:
+        J -- total cost as defined by the formula above.
+        """
+        return self._alpha * J_content + self._beta * J_style
+
+    def _LoadImage(self, path: str):
+        """
+        Loads an image, resized to the model's image size, as a float32 array of shape (1, size, size, 3) with values between 0 and 1
+        """
+        image = numpy.array(Image.open(path).resize((self._img_size, self._img_size)))
+        return image[None].astype("float32") / 255
+
+    def _TensorToImage(self, tensor):
+        """
+        Converts the given tensor into a PIL image
     
-    Returns:
-    Image: A PIL image
-    """
-    tensor = tensor * 255
-    tensor = numpy.array(tensor, dtype=numpy.uint8)
-    if numpy.ndim(tensor) > 3:
-        assert tensor.shape[0] == 1
-        tensor = tensor[0]
-    return Image.fromarray(tensor)
+        Arguments:
+        tensor -- Tensor
+    
+        Returns:
+        Image: A PIL image
+        """
+        tensor = tensor * 255
+        tensor = numpy.array(tensor, dtype=numpy.uint8)
+        if numpy.ndim(tensor) > 3:
+            assert tensor.shape[0] == 1
+            tensor = tensor[0]
+        return Image.fromarray(tensor)
 
-optimizer = tf.keras.optimizers.Adam(learning_rate=0.01)
-
-@tf.function()
-def train_step(generated_image):
-    """
-    Implement the train_step() function for transfer learning
-    """
-    with tf.GradientTape() as tape:
-        # In this function you must use the precomputed encoded images a_S and a_C
-        
-        # Compute a_G as the vgg_model_outputs for the current generated image
-        #(1 line)
-        a_G = vgg_model_outputs(generated_image)
-        
-        # Compute the style cost
-        #(1 line)
-        # def compute_style_cost(style_image_output, generated_image_output, STYLE_LAYERS=STYLE_LAYERS):
-        J_style = compute_style_cost(a_S, a_G)
-
-        #(2 lines)
-        # Compute the content cost
-        # def compute_content_cost(content_output, generated_output):
-        J_content = compute_content_cost(a_C, a_G)
-        # Compute the total cost
-        J = total_cost(J_content, J_style, 10, 40)
-        
-    grad = tape.gradient(J, generated_image)
-
-    optimizer.apply_gradients([(grad, generated_image)])
-    generated_image.assign(clip_0_1(generated_image))
-    # For grading purposes
-    return J
-
-"""
-To put everything together to implement Neural Style Transfer!
-
-Here's what your program be able to do:
-
-Load the content image
-Load the style image
-Randomly initialize the image to be generated
-Load the VGG19 model
-Compute the content cost
-Compute the style cost
-Compute the total cost
-Define the optimizer and learning rate
-"""
-tf.random.set_seed(272) # DO NOT CHANGE THIS VALUE
-pp = pprint.PrettyPrinter(indent=4)
-img_size = 400
-# Use the eponymously named VGG network from the [original NST paper](https://arxiv.org/abs/1508.06576) published by the Visual Geometry Group at University of Oxford in 2014. Specifically, you'll use VGG-19, a 19-layer version of the VGG network. 
-# This model has already been trained on the very large ImageNet database, and has learned to recognize a variety of low level features (at the shallower layers) and high level features (at the deeper layers). 
-vgg = tf.keras.applications.VGG19(include_top=False,
-                                  input_shape=(img_size, img_size, 3),
-                                  weights='models/vgg19_weights_tf_dim_ordering_tf_kernels_notop.h5') # 76.4MB
-vgg.trainable = False
-pp.pprint(vgg)
-print("\nPretrained VGG model layers:")
-for layer in vgg.layers:
-    print(layer.name)
-print(f"\nblock5_conv4 output: {vgg.get_layer('block5_conv4').output}")
-
-content_layer = [('block5_conv4', 1)]
-vgg_model_outputs = get_layer_outputs(vgg, STYLE_LAYERS + content_layer)
-
-# The following code loads, reshapes, and normalizes the "content" image C (the Louvre museum picture)
-content_image = numpy.array(Image.open("images/louvre_small.jpg").resize((img_size, img_size)))
-content_image = tf.constant(numpy.reshape(content_image, ((1,) + content_image.shape)))
-imshow(content_image[0])
-plt.title("Content image")
-plt.show()
-
-# Now load, reshape and normalize your "style" image (Claude Monet's painting):
-style_image =  numpy.array(Image.open("images/monet.jpg").resize((img_size, img_size)))
-style_image = tf.constant(numpy.reshape(style_image, ((1,) + style_image.shape)))
-imshow(style_image[0])
-plt.title("Style image")
-plt.show()
-
-# Now, you get to initialize the "generated" image as a noisy image created from the content_image.
-# The generated image is slightly correlated with the content image.
-# By initializing the pixels of the generated image to be mostly noise but slightly correlated with the content image, this will help the content of the "generated" image more rapidly match the content of the "content" image. 
-generated_image = tf.Variable(tf.image.convert_image_dtype(content_image, tf.float32))
-noise = tf.random.uniform(tf.shape(generated_image), -0.25, 0.25)
-generated_image = tf.add(generated_image, noise)
-generated_image = tf.clip_by_value(generated_image, clip_value_min=0.0, clip_value_max=1.0)
-print(f"content image: {content_image.shape}, style image: {style_image.shape}, generated image: {generated_image.shape}\n")
-
-imshow(generated_image.numpy()[0])
-plt.title("Generated image")
-plt.show()
-
-content_target = vgg_model_outputs(content_image)  # Content encoder
-style_targets = vgg_model_outputs(style_image)     # Style encoder
-# Assign the content image to be the input of the VGG model.  
-# Set a_C to be the hidden layer activation from the layer we have selected
-preprocessed_content =  tf.Variable(tf.image.convert_image_dtype(content_image, tf.float32))
-a_C = vgg_model_outputs(preprocessed_content)
-# Assign the input of the model to be the "style" image 
-preprocessed_style =  tf.Variable(tf.image.convert_image_dtype(style_image, tf.float32))
-a_S = vgg_model_outputs(preprocessed_style)
-generated_image = tf.Variable(generated_image)
-
-# Show the generated image at some epochs
-# Uncomment to reset the style transfer process. You will need to compile the train_step function again 
-epochs = 2501
-Path("output/NeuralStyleTransfer").mkdir(parents=True, exist_ok=True)
-Path("output/NeuralStyleTransfer").is_dir()
-
-for i in range(epochs):
-    train_step(generated_image)
-    if i % 250 == 0:
-        print(f"Epoch {i} ")
-    if i % 250 == 0:
-        image = tensor_to_image(generated_image)
-        image.save(f"output/NeuralStyleTransfer/image_{i}.jpg")
-        imshow(image)
-        plt.title(f"Epoch {i}")
-        plt.show()
-
-# Show the 3 images in a row
-fig = plt.figure(figsize=(16, 4))
-ax = fig.add_subplot(1, 3, 1)
-imshow(content_image[0])
-ax.title.set_text('Content image')
-ax = fig.add_subplot(1, 3, 2)
-imshow(style_image[0])
-ax.title.set_text('Style image')
-ax = fig.add_subplot(1, 3, 3)
-imshow(generated_image[0])
-ax.title.set_text('Generated image')
-plt.show()
+if __name__ == "__main__":
+    InitializeGPU()
+    # def __init__(self, path:str, content_path:str, style_path:str, image_size:int, learning_rate:float = 0.01, alpha:float = 10, beta:float = 40):
+    nst = NeuralStyleTransfer("output/NeuralStyleTransfer", "images/louvre_small.jpg", "images/monet.jpg", 400, 0.01, 10, 40)
+    nst.Train(1501) # the Louvre museum picture, in the style of Claude Monet's painting

@@ -416,6 +416,13 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 
 ![YOLO Non-Max Suppression](images/YOLO/NMS_tests.png?raw=true "YOLO Non-Max Suppression")
 
+## Neural Style Transfer
+
+- Training losses:
+  ![Neural Style Transfer Losses](images/NeuralStyleTransfer/history.png?raw=true "Neural Style Transfer Losses")
+- The final generated image:
+  ![Neural Style Transfer](images/NeuralStyleTransfer/comparison.png?raw=true "Neural Style Transfer")
+
 ## Generative Adversarial Network (GAN)
 
 ### MNIST DCGAN

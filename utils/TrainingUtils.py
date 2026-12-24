@@ -44,6 +44,7 @@ def CreateLearningRateScheduleCallback(monitor:str="val_loss", mode:str="min", f
         With early stopping, training may end before the last epoch, while the learning rate is still above min_lr.
 
     Keras records the learning rate in the history as "learning_rate"; PlotModelHistory skips it.
+    It returns a Keras callback, and Keras only runs those inside model.fit(). Cannot be used in a custom training loop.
     """
     if strategy == "plateau":
         return ReduceLROnPlateau(monitor=monitor, mode=mode, factor=factor, patience=patience, min_lr=min_lr, verbose=1) # verbose=1: print each reduction
