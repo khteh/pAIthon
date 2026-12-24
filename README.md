@@ -421,7 +421,7 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 ### MNIST DCGAN
 
 - Training losses:
-  ![MNIST GAN Losses](images/GAN/MNIST_GAN_history.png?raw=true "MNIST GAN Losses")
+  ![MNIST GAN Losses](images/GAN/MNIST_DCGAN_history.png?raw=true "MNIST GAN Losses")
 - The Generated images as the training epochs progress:  
   ![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
 
