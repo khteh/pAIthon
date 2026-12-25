@@ -232,7 +232,7 @@ class Encoder(Layer):
             ]
         blocks += [
             Flatten(),
-            Dense(2 * z_dim)
+            Dense(2 * z_dim) # It returns two sets of 256 numbers per photo: mu, the mean, and logvar, the spread.
         ]
         self.net = Sequential(blocks)
 
@@ -409,6 +409,13 @@ class GauGAN(Model):
         n_upsample: number of downsampling (encoder) and upsampling (generator) operations, a scalar
         n_disc_layer:: number of discriminator layers, a scalar
         n_disc: number of discriminators (at different scales), a scalar
+
+    photo → [ENCODER] → mu, logvar → sample z → [GENERATOR] → image
+                                                    ↑
+                                                label map
+    1. The encoder takes the photo and predicts mu and logvar.
+    2. z is computed from mu, logvar and random numbers. No network is involved in this step.
+    3. The generator takes z and the label map, and outputs the image.
     '''
     def __init__(
         self,
@@ -872,6 +879,21 @@ class GauGANApp():
         '''
         Generates images from one-hot label maps (B, H, W, n_classes).
         With a real image x the style comes from its encoding, otherwise z is sampled from N(0, I).
+
+        Photo's style column:
+        photo → [ENCODER] → mu → z = mu ─────→ [GENERATOR] → image
+                                                    ↑
+                                                label map
+
+        Noise 1 column:
+        random numbers → z = noise[0] ───────→ [GENERATOR] → image
+                                                    ↑
+                                                label map
+
+        Noise 2 column:
+        different random numbers → z = noise[1] → [GENERATOR] → image
+                                                    ↑
+                                                label map        
         '''
         label_map = numpy.asarray(label_map)
         if x is not None:
@@ -884,7 +906,7 @@ class GauGANApp():
     def SampleValidation(self, n:int = None, to_file:str = None, seed:int = 0):
         '''
         Draws the first n validation scenes (sorted by file name), one row each, in five columns:
-          real photo | its label map | generated in the photo's style | generated from the label map alone, noise 1 | noise 2
+          real photo (truth) | its label map | generated from the label map and z = mu | generated from the label map alone, noise 1 | noise 2
         The model never trains on these scenes. The scenes and the noise (from `seed`) are the same at every call,
         so images saved at different checkpoints compare directly. Saved as a PNG; returns the grid as uint8 (H, W, 3).
         '''
@@ -894,7 +916,7 @@ class GauGANApp():
         x, labels = val[0]
         n = len(x)
         noise = numpy.random.default_rng(seed).standard_normal((2, n, self._gaugan.z_dim)).astype(numpy.float32)
-        mu, _ = self._gaugan.encode(x, training=False)   # the photo's style, without sampling noise
+        mu, _ = self._gaugan.encode(x, training=False)   # the photo's style, without sampling noise. photo -> 256 numbers
         columns = [x, None,
                    self._gaugan.generate(mu, labels, training=False),
                    self._gaugan.generate(noise[0], labels, training=False),
