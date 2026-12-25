@@ -452,7 +452,3 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 ## Harvard Extended CS50 course works
 
 https://cs50.harvard.edu/ai/2024/
-
-```
-
-```
