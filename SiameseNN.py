@@ -167,19 +167,11 @@ class SiameseNN():
                 print(f"Model saved to {self._model_path}.")
         
     def Evaluate(self, threshold, verbose=True):
-        """Function to test the accuracy of the model.
+        """Prints the accuracy and the confusion matrix of the model on the test set.
 
         Args:
-            test_Q1 (numpy.ndarray): Array of Q1 questions. Each element of the array would be a string.
-            test_Q2 (numpy.ndarray): Array of Q2 questions. Each element of the array would be a string.
-            y_test (numpy.ndarray): Array of actual target.
-            threshold (float): Desired threshold
-            model (tensorflow.Keras.Model): The Siamese model.
-            batch_size (int, optional): Size of the batches. Defaults to 64.
-
-        Returns:
-            float: Accuracy of the model
-            numpy.array: confusion matrix
+            threshold (float): A pair is predicted to be a duplicate when its cosine similarity is above this. ChooseThreshold() finds it on the tune set.
+            verbose (bool, optional): Not used.
         """
         d = self._Similarities(self._test_dataset)
         # Check if d>threshold to make predictions
@@ -222,8 +214,6 @@ class SiameseNN():
             question1 (str): First question.
             question2 (str): Second question.
             threshold (float): Desired threshold.
-            model (tensorflow.keras.Model): The Siamese model.
-            data_generator (function): Data generator function. Defaults to data_generator.
             verbose (bool, optional): If the results should be printed out. Defaults to False.
 
         Returns:
