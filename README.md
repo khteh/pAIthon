@@ -361,40 +361,39 @@ What it shows:
 
 - Visualize the impact of each region of an image on a specific output for a Convolutional Neural Network model, DenseNet121 in this case with a pretrained model.
 - Generate a heatmap by computing gradients of the specific class scores we are interested in visualizing.
-- Features: `'Age', 'RestingBP', 'Cholesterol', 'FastingBS', 'MaxHR', 'Oldpeak', 'Sex_F', 'Sex_M', 'ChestPainType_ASY', 'ChestPainType_ATA', 'ChestPainType_NAP', 'ChestPainType_TA', 'RestingECG_LVH', 'RestingECG_Normal', 'RestingECG_ST', 'ExerciseAngina_N', 'ExerciseAngina_Y', 'ST_Slope_Down', 'ST_Slope_Flat', 'ST_Slope_Up'`
-
+- ROC Curves on 420 test X-rays:
+  ![ROC Curves](images/GradCAM/GradCAM_ROC.png?raw=true "ROC Curves")
+- Detecting Cardiomegaly:
   ```
-  Image: 00016650_000.png Ground Truth: 0, Cardiomegaly
-  Generating heatmap for class Cardiomegaly, prediction: Cardiomegaly (p=0.9047)
-  Generating heatmap for class Mass, prediction: Cardiomegaly (p=0.2098)
-  Generating heatmap for class Edema, prediction: Cardiomegaly (p=0.0489)
+  Image: 00025810_000.png Ground Truth: Cardiomegaly
+  Generating heatmap for class Cardiomegaly (p=0.9277), ground truth: yes
+  Generating heatmap for class Mass (p=0.0983), ground truth: no
+  Generating heatmap for class Edema (p=0.0499), ground truth: no
   ```
-
-  ![Cardiomegaly](images/00016650_000_heatmap.png?raw=true "Cardiomegaly")
-
+  ![Cardiomegaly](images/GradCAM/00025810_000_heatmap.png?raw=true "Cardiomegaly")
+- Detecting Mass:
   ```
-  Image: 00005410_000.png Ground Truth: 5, Mass
-  Generating heatmap for class Cardiomegaly, prediction: Mass (p=0.0091)
-  Generating heatmap for class Mass, prediction: Mass (p=0.9355)
-  Generating heatmap for class Edema, prediction: Mass (p=0.0848)
+  Image: 00009953_012.png Ground Truth: Mass
+  Generating heatmap for class Cardiomegaly (p=0.1635), ground truth: no
+  Generating heatmap for class Mass (p=0.9642), ground truth: yes
+  Generating heatmap for class Edema (p=0.2891), ground truth: no
   ```
-
-  ![Mass](images/00005410_000_heatmap.png?raw=true "Mass")
-
+  ![Mass](images/GradCAM/00009953_012_heatmap.png?raw=true "Mass")
+- Detecting Edema:
   ```
-  Image: 00004090_002.png Ground Truth: 12, Edema
-  Generating heatmap for class Cardiomegaly, prediction: Edema (p=0.3357)
-  Generating heatmap for class Mass, prediction: Edema (p=0.1737)
-  Generating heatmap for class Edema, prediction: Edema (p=0.8023)
+  Image: 00029108_002.png Ground Truth: Edema
+  Generating heatmap for class Cardiomegaly (p=0.3624), ground truth: no
+  Generating heatmap for class Mass (p=0.4938), ground truth: no
+  Generating heatmap for class Edema (p=0.8545), ground truth: yes
   ```
-
-  ![Edema](images/00004090_002_heatmap.png?raw=true "Edema")
+  ![Edema](images/GradCAM/00029108_002_heatmap.png?raw=true "Edema")
 
 ## YOLO
 
 ### Intersection Over Union (IoU)
 
 ```
+
 iou for intersecting boxes = 0.14285714285714285
 iou for non-intersecting boxes = 0.0
 iou for boxes that only touch at vertices = 0.0
@@ -402,6 +401,7 @@ iou for boxes that only touch at edges = 0.0
 iou for a box inside another = 0.01
 iou for a box across another = 0.4
 IoU is right for crossing, separate, touching, nested and identical boxes, one at a time or as an array
+
 ```
 
 ![YOLO IoU](images/YOLO/IoU_tests.png?raw=true "YOLO IoU")
@@ -409,9 +409,11 @@ IoU is right for crossing, separate, touching, nested and identical boxes, one a
 ### Non-Max Suppression
 
 ```
+
 boxes: (2, 4), scores: (2,), classes: [0 0], classes_labels: [0]
 Process label: 0...
 yolo_non_max_suppression keeps boxes of different classes, and drops a box that overlaps a better one of the same class
+
 ```
 
 ![YOLO Non-Max Suppression](images/YOLO/NMS_tests.png?raw=true "YOLO Non-Max Suppression")
@@ -429,14 +431,14 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 
 - Training losses:
   ![MNIST GAN Losses](images/GAN/MNIST_DCGAN_history.png?raw=true "MNIST GAN Losses")
-- The Generated images as the training epochs progress:  
+- The Generated images as the training epochs progress:
   ![MNIST GAN](images/GAN/mnist_gan.gif?raw=true "MNIST GAN")
 
 ### MNIST WGAN-GP
 
 - Training losses:
   ![MNIST WGAN-GP Losses](images/GAN/MNIST_WGAN_GP_history.png?raw=true "MNIST WGAN-GP Losses")
-- The Generated images as the training epochs progress:  
+- The Generated images as the training epochs progress:
   ![MNIST WGAN-GP](images/GAN/mnist_wgan.gif?raw=true "MNIST WGAN-GP")
 
 ### Sine Wave
@@ -450,3 +452,7 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 ## Harvard Extended CS50 course works
 
 https://cs50.harvard.edu/ai/2024/
+
+```
+
+```

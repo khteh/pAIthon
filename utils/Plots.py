@@ -1,6 +1,7 @@
 import textwrap
 import matplotlib.pyplot as plt
 import matplotlib.lines as mlines
+from matplotlib.ticker import PercentFormatter
 from utils.FigureUtils import SaveOrShow
 #plt.style.use('./deeplearning.mplstyle')
 """
@@ -89,5 +90,29 @@ def PlotHistogram(data, title: str, xlabel: str, ylabel: str = "Count", bins="au
     ax.set_xlabel(xlabel, fontsize=15)
     ax.set_ylabel(ylabel, fontsize=15)
     ax.tick_params(labelsize=12)
+    SaveOrShow(fig, path)
+    return fig
+
+def PlotClassFrequency(labels, title: str, ylabel: str = "Examples in the class", figsize=(12, 7), path: str = None):
+    """
+    Bar chart of the percentage of the examples in each class.
+
+    labels: a pandas DataFrame with a row for each example and a column for each class: 1 if the example is in the class, 0 if not.
+            An example can be in several classes or in none, so the percentages don't have to add up to 100%.
+            For a single column of class names or numbers, pass pandas.get_dummies(column).
+    title: shown above the plot. Long titles wrap onto several lines.
+    ylabel: label of the y axis.
+    figsize: (width, height) in inches.
+    path: if given, the figure is saved to this file and closed instead of shown. See utils/FigureUtils.SaveOrShow.
+    Returns the figure.
+    """
+    fig, ax = plt.subplots(figsize=figsize, layout="constrained")
+    bars = ax.bar([str(name).replace("_", " ") for name in labels.columns], labels.mean())
+    ax.bar_label(bars, fmt="{:.1%}", fontsize=12)
+    ax.yaxis.set_major_formatter(PercentFormatter(1)) # 1: the value shown as 100%
+    ax.tick_params(labelsize=13)
+    ax.tick_params(axis="x", rotation=90)
+    ax.set_title(textwrap.fill(title, width=60), fontsize=18, fontweight="bold")
+    ax.set_ylabel(ylabel, fontsize=15)
     SaveOrShow(fig, path)
     return fig
