@@ -28,6 +28,7 @@ class CityscapesDataGenerator(PyDataset):
         with_instances: also load instance maps and return instance + boundary maps, a bool
         batch_size: number of examples per batch, a scalar
         shuffle: reshuffle the examples at the end of every epoch, a bool
+        flip: mirror each example left-right with probability 0.5 every time it is loaded (training only), a bool
     Each item is one batch:
         with_instances=False -> (img, label)
         with_instances=True  -> (img, label, inst, bound)
@@ -37,7 +38,7 @@ class CityscapesDataGenerator(PyDataset):
         bound: (B, H, W, 1)         float32 instance boundary map (0/1)
     '''
     def __init__(self, paths, n_classes=35, img_size=None, target_width=None,
-                 with_instances=False, batch_size=1, shuffle=True, **kwargs):
+                 with_instances=False, batch_size=1, shuffle=True, flip=False, **kwargs):
         super().__init__(**kwargs)
         if img_size is not None and target_width is not None:
             raise ValueError('Give either `img_size` or `target_width`, not both')
@@ -48,6 +49,7 @@ class CityscapesDataGenerator(PyDataset):
         self.with_instances = with_instances
         self.batch_size = batch_size
         self.shuffle = shuffle
+        self.flip = flip
 
         # Collect list of examples
         self.examples = {}
@@ -133,7 +135,12 @@ class CityscapesDataGenerator(PyDataset):
 
     def __getitem__(self, idx):
         batch = self.indices[idx * self.batch_size:(idx + 1) * self.batch_size]
-        return self.collate_fn([self.load_example(i) for i in batch])
+        examples = [self.load_example(i) for i in batch]
+        if self.flip:
+            # Mirror the photo and its maps together, so they stay aligned: every array is (H, W, C)
+            examples = [tuple(part[:, ::-1] for part in example) if numpy.random.random() < 0.5 else example
+                        for example in examples]
+        return self.collate_fn(examples)
 
     def __len__(self):
         return math.ceil(len(self.examples) / self.batch_size)

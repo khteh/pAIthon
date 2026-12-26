@@ -359,6 +359,13 @@ class Discriminator(Layer):
     Discriminator Class
     The multiscale discriminator in full which puts together the different subdiscriminator scales.
 
+    How it works. Each discriminator is a separate network with its own weights, and each sees something different. 
+    The generator has to satisfy all of them.
+
+                                What each discriminator sees	What it's good at catching
+    GauGAN, first	            the photo at full size	        wrong fine detail
+    GauGAN, second and third	the photo shrunk 2× and 4×	    wrong overall layout    
+    
     Values:
         in_channels: number of input channels to each discriminator, a scalar
         base_channels: number of channels in last hidden layer, a scalar
@@ -612,9 +619,10 @@ class Loss():
             vgg_loss += weight * ops.mean(ops.abs(ops.stop_gradient(real) - fake))
         return vgg_loss
 
-    def __call__(self, x_real, label_map, gaugan, training=True):
+    def __call__(self, x_real, label_map, gaugan, training=True, kl_scale=1.0):
         '''
         Function that computes the forward pass and total loss for GauGAN.
+        kl_scale: multiplies the KL weight lambda3; training raises it from near 0 to 1 (see GauGANApp._kl_scale)
         '''
         mu, logvar = gaugan.encode(x_real, training=training)
         z = gaugan.sample_z(mu, logvar)
@@ -630,7 +638,7 @@ class Loss():
             "adversarial": self.lambda0 * self.g_adv_loss(fake_preds_for_g),
             "feature_matching": self.lambda1 * self.fm_loss(real_preds_for_d, fake_preds_for_g) / gaugan.n_disc,
             "vgg": self.lambda2 * self.vgg_loss(x_real, x_fake),
-            "kl": self.lambda3 * self.kld_loss(mu, logvar),
+            "kl": kl_scale * self.lambda3 * self.kld_loss(mu, logvar),
         }
         g_loss = sum(g_terms[name] for name in G_LOSS_TERMS)
         d_loss = 0.5 * (
@@ -646,7 +654,8 @@ class GauGANApp():
     _epochs = 200                    # total number of train epochs
     _decay_after = 100               # number of epochs with constant lr
     _betas = [0.0, 0.999]
-    _learning_rate:float = 0.0002
+    _learning_rate:float = 0.0001    # generator and encoder
+    _d_learning_rate:float = 0.0004  # discriminator
     _batch_size:int = None
     _gaugan_config = None
     _loss: Loss = None
@@ -655,13 +664,16 @@ class GauGANApp():
     _g_optimizer:Adam = None
     _d_optimizer:Adam = None
     _train_step = None
-    def __init__(self, path, output_dir, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights=TORCHVISION_VGG19, checkpoint_path=None, val_path=VAL_DIRS, n_val_samples:int = 8):
+    def __init__(self, path, output_dir, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights=TORCHVISION_VGG19, checkpoint_path=None, val_path=VAL_DIRS, n_val_samples:int = 8,
+                 d_learning_rate=None, lambda_kl:float = 0.01, kl_warmup:int = 25):
         self._path = path                # a folder, or a list of folders, of Cityscapes images + gtFine label maps
         self._classes = classes
         self._betas = betas
         self._batch_size = batch_size
         self._decay_after = decay_after
-        self._learning_rate = learning_rate
+        self._learning_rate = learning_rate                          # generator and encoder
+        self._d_learning_rate = d_learning_rate or learning_rate     # discriminator: SPADE trains it 4x faster
+        self._kl_warmup = kl_warmup      # number of epochs over which the KL weight rises linearly to lambda_kl
         self._output_dir = output_dir
         # Everything needed to resume training: weights, optimizer and other model state, epoch and loss history.
         # models/ is git-ignored by default (see .gitignore): at (128, 256) the checkpoint is ~560 MiB, mostly Adam optimizer state.
@@ -681,11 +693,11 @@ class GauGANApp():
         }
         self._gaugan = GauGAN(**self._gaugan_config)
         self._PrepareData()
-        self._loss = Loss(vgg_weights=vgg_weights)
+        self._loss = Loss(lambda3=lambda_kl, vgg_weights=vgg_weights)
 
     def BuildModel(self):
         self._g_optimizer = Adam(learning_rate=self._learning_rate, beta_1 = self._betas[0], beta_2 = self._betas[1])
-        self._d_optimizer = Adam(learning_rate=self._learning_rate, beta_1 = self._betas[0], beta_2 = self._betas[1])
+        self._d_optimizer = Adam(learning_rate=self._d_learning_rate, beta_1 = self._betas[0], beta_2 = self._betas[1])
         # Build all variables with one forward pass, then the optimizers' slots for them
         x, labels = self._dataset[0]
         self._gaugan(x[:1], labels[:1], training=False)
@@ -706,19 +718,19 @@ class GauGANApp():
         state_vars = [v for v in gaugan.variables if id(v) not in trainable]
         vgg_vars = loss.vgg.variables  # frozen: passed in, never updated
 
-        def losses(g_vals, d_vals, state_vals, vgg_vals, x_real, labels):
+        def losses(g_vals, d_vals, state_vals, vgg_vals, x_real, labels, kl_scale):
             mapping = list(zip(g_vars, g_vals)) + list(zip(d_vars, d_vals)) + list(zip(state_vars, state_vals)) + list(zip(vgg_vars, vgg_vals))
             with keras.StatelessScope(state_mapping=mapping) as scope:
-                g_loss, d_loss, x_fake, g_terms = loss(x_real, labels, gaugan, training=True)
+                g_loss, d_loss, x_fake, g_terms = loss(x_real, labels, gaugan, training=True, kl_scale=kl_scale)
             new_state_vals = [scope.get_current_value(v) for v in state_vars]
             return (g_loss, d_loss), (x_fake, new_state_vals, g_terms)
 
-        def step(state, vgg_vals, x_real, labels):
+        def step(state, vgg_vals, x_real, labels, kl_scale):
             g_vals, d_vals, state_vals, g_opt_vals, d_opt_vals = state
             # One forward pass; then the generator loss is differentiated w.r.t. generator+encoder weights,
             # and the discriminator loss w.r.t. discriminator weights
             (g_loss, d_loss), vjp, (x_fake, state_vals, g_terms) = jax.vjp(
-                lambda g, d: losses(g, d, state_vals, vgg_vals, x_real, labels), g_vals, d_vals, has_aux=True)
+                lambda g, d: losses(g, d, state_vals, vgg_vals, x_real, labels, kl_scale), g_vals, d_vals, has_aux=True)
             g_grads, _ = vjp((ops.ones_like(g_loss), ops.zeros_like(d_loss)))
             _, d_grads = vjp((ops.zeros_like(g_loss), ops.ones_like(d_loss)))
             g_vals, g_opt_vals = self._g_optimizer.stateless_apply(g_opt_vals, g_grads, g_vals)
@@ -803,6 +815,13 @@ class GauGANApp():
         '''
         Trains for `epochs` epochs in total, saving a checkpoint every `checkpoint_every` epochs, after the last epoch, and on Ctrl+C.
         resume: continue from self._checkpoint_path if it exists, else start from scratch.
+        photo → [ENCODER] → mu, logvar
+                                ↓
+                    kld_loss(mu, logvar) = 51      ← SOURCE: raw KL, summed over the 8 photos in a batch
+                                ↓ × 0.001 (KL weight)
+                            kl = 0.051              ← added to the generator loss, printed in the Epoch line
+                                ↓ ÷ 0.001, ÷ 8   <- 0.001: lambda_kl = 0.01 in GauGANApp.__init__, divided by 10 in Loss.__init__
+                    KL per photo = 6.4           ← only for you to read, not used in training        
         '''
         if self._train_step is None:
             self.BuildModel()
@@ -821,9 +840,10 @@ class GauGANApp():
         for epoch in tqdm(range(start_epoch, epochs), initial=start_epoch, total=epochs):
             start = time.time()
             # Learning rate schedule: constant for decay_after epochs, then linear decay to 0
-            lr = self._learning_rate * self._lr_lambda(epoch)
-            self._g_optimizer.learning_rate = lr
-            self._d_optimizer.learning_rate = lr
+            lr_scale = self._lr_lambda(epoch)
+            self._g_optimizer.learning_rate = self._learning_rate * lr_scale
+            self._d_optimizer.learning_rate = self._d_learning_rate * lr_scale
+            kl_scale = numpy.float32(self._kl_scale(epoch))
             state = self._get_state()  # the learning rate is part of the optimizer state
             epoch_g_loss = epoch_d_loss = 0.0
             epoch_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
@@ -832,7 +852,7 @@ class GauGANApp():
             try:
                 for batch in tqdm(self._dataset, position=0):
                     x_real, labels = batch
-                    state, g_loss, d_loss, x_fake, step_terms = self._train_step(state, vgg_vals, x_real, labels)
+                    state, g_loss, d_loss, x_fake, step_terms = self._train_step(state, vgg_vals, x_real, labels, kl_scale)
                     g_loss, d_loss = float(g_loss), float(d_loss)
                     epoch_g_loss += g_loss / len(self._dataset)
                     epoch_d_loss += d_loss / len(self._dataset)
@@ -870,6 +890,11 @@ class GauGANApp():
                 g_terms[name].append(epoch_terms[name])
             tqdm.write(f"Epoch {epoch + 1}: {time.time()-start}s, Generator loss: {epoch_g_loss:.5f} "
                        f"({', '.join(f'{name} {value:.3f}' for name, value in epoch_terms.items())}), Discriminator loss: {epoch_d_loss:.5f}")
+            # Unweighted KL per photo: how much information z carries about the photo. Near 0 means the encoder has collapsed
+            # At the end of each epoch. It takes the epoch's average kl and undoes the weight and the sum over the batch.
+            # len(self._dataset) is 372 batches and len(self._dataset.examples) is 2,975 photos, so that part is the "÷ 8"
+            kl_per_photo = epoch_terms["kl"] * len(self._dataset) / (kl_scale * self._loss.lambda3 * len(self._dataset.examples))
+            tqdm.write(f"  KL per photo: {kl_per_photo:.2f} (KL weight at {kl_scale:.0%} of its final value)")
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
                 self.SaveCheckpoint(epoch + 1, cur_step, g_losses, d_losses, g_terms)
         PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot)
@@ -933,13 +958,25 @@ class GauGANApp():
         os.makedirs(os.path.dirname(to_file) or ".", exist_ok=True)
         PILImage.fromarray(grid).save(to_file)
         print(f"Saved {to_file}: columns are photo | label map | photo's style | label map alone (noise 1) | (noise 2)")
+        # The fakes differ only in z: differences near 0 mean the generator ignores z
+        difference = lambda a, b: numpy.abs(columns[a].astype(numpy.float32) - columns[b]).mean()
+        print(f"  Average pixel difference (0-255): fake from noise 1 vs fake from noise 2 {difference(3, 4):.1f}, "
+              f"fake from mu vs fake from noise 1 {difference(2, 3):.1f}")
         return grid
 
     def _PrepareData(self):
         # Cityscapes images + semantic label maps, resized to spatial_size, NHWC batches of NumPy arrays
         self._dataset = GauGANCityscapeDataGenerator(
             self._path, img_size=self._gaugan_config["spatial_size"], n_classes=self._classes,
-            batch_size=self._batch_size, shuffle=True)
+            batch_size=self._batch_size, shuffle=True, flip=True)
+
+    def _kl_scale(self, epoch):
+        '''
+        KL weight schedule: rises linearly over the first kl_warmup epochs, then stays at 1.
+        With the full weight from the start, the encoder outputs N(0, 1) for every photo before the generator has learned
+        to use z, and the generator then ignores z for good (posterior collapse).
+        '''
+        return min(1., (epoch + 1) / self._kl_warmup) if self._kl_warmup else 1.
 
     def _lr_lambda(self, epoch):
         ''' Function for scheduling learning rate '''
@@ -953,6 +990,8 @@ if __name__ == "__main__":
     parser.add_argument("--plot", action="store_true", help="only plot the loss history stored in the checkpoint, then exit")
     parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N",
                         help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
+    parser.add_argument("--epochs", type=int, default=200,
+                        help="total number of epochs to train (default 200); rerun with a larger number to continue")
     args = parser.parse_args()
     if args.plot:
         PlotCheckpointHistory(DEFAULT_CHECKPOINT, to_file=os.path.join("output/GauGAN", "GauGAN_history.png"))
@@ -968,10 +1007,11 @@ if __name__ == "__main__":
     # Default 32: decrease for memory. Measured at (128, 256): weights, optimizer state and VGG take ~0.6 GiB, and one training step
     # needs ~0.3 GiB per example: batch 4 ~2.0 GiB, batch 8 ~3.2 GiB, batch 16 ~5.5 GiB in total (the GPU needs somewhat less).
     batch_size = 8
-    epochs = 200                    # total number of train epochs
+    epochs = args.epochs            # total number of train epochs
     decay_after = 100               # number of epochs with constant lr
     betas = [0.0, 0.999]
-    learning_rate:float = 0.0002
+    learning_rate:float = 0.0001    # generator and encoder, as in SPADE
+    d_learning_rate:float = 0.0004  # discriminator, as in SPADE
 
     InitializeGPU()
     # Training split only: the test split's gtFine label maps are placeholders
@@ -979,7 +1019,7 @@ if __name__ == "__main__":
     Path("output/GauGAN").mkdir(parents=True, exist_ok=True)
     Path("output/GauGAN").is_dir()
     # def __init__(self, path, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights='imagenet', output_dir="output", checkpoint_path=None):
-    gaugan = GauGANApp(train_dirs, "output/GauGAN", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate)
+    gaugan = GauGANApp(train_dirs, "output/GauGAN", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate, d_learning_rate=d_learning_rate)
     gaugan.BuildModel()
     if args.sample:
         if not os.path.exists(DEFAULT_CHECKPOINT):
