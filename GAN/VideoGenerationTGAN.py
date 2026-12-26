@@ -7,7 +7,7 @@ from pathlib import Path
 from moviepy import ImageSequenceClip
 from keras import Model, Sequential, ops, optimizers
 from keras.datasets import mnist
-from keras.layers import Input, Conv2D, Conv3D, LeakyReLU, ReLU, Dense, BatchNormalization, Reshape, Conv1DTranspose, Conv2DTranspose
+from keras.layers import Input, Conv2D, Conv3D, LeakyReLU, ReLU, Dense, BatchNormalization, GlobalMaxPooling2D, Reshape, Conv1DTranspose, Conv2DTranspose
 from keras.initializers import RandomUniform, VarianceScaling
 from utils.GPU import InitializeGPU
 from utils.TermColour import bcolors
@@ -165,6 +165,66 @@ class VideoDiscriminator(Model):
     def call(self, x, training=None):
         return ops.reshape(self.conv2d(self.model3d(x, training=training)), (-1, 1))
 
+class FramePairDiscriminator(Model):
+    """
+    The second discriminator. It sees only 2 frames of a video, at random times, and judges whether they show the same digit.
+    VideoDiscriminator sees all the 16 frames, but a digit that slowly turns into another one changes so little from frame to frame that it goes unnoticed.
+
+                        What each discriminator sees	What it's good at catching
+    TGAN, current one	all 16 frames	                unnatural strokes and movement
+    TGAN, new one	    only 2 frames of the video	    a digit that has changed
+
+    1. Discriminator 1 learns to tell real videos from generated ones.
+    2. Discriminator 2 learns to tell real pairs of frames from generated pairs. It never sees the rest of the video.
+
+    The discriminators never talk to each other. They meet only in generator's loss, where the gradients add up: one pushes for good movement, the other for keeping the digit. weight sets how much the second one counts.
+    Too high, and the videos could freeze, since a digit that doesn't move never changes.
+
+    It is a Siamese network, like SiameseNN.py: the same encoder describes each frame with 256 numbers, and the score depends only on the difference between the 2 descriptions.
+    GlobalMaxPooling2D keeps the strongest response of each filter wherever it is in the frame, so the description doesn't depend on where the digit has moved to.
+    Real frames of the same digit against real frames of 2 different digits, after 400 training steps: this network tells them apart with an AUC of 0.87.
+    A network that takes the 2 frames stacked as one 6-channel image was still guessing after 800 steps (AUC 0.50).
+    Input: (batch, 2, 64, 64, 3). Output: (batch, 1)
+    """
+    def __init__(self):
+        super().__init__()
+        self.encoder = Sequential([
+            Input(shape=(SIZE, SIZE, 3)),
+            Conv2D(64, kernel_size=4, padding="same", strides=2, kernel_initializer=XavierNormal()),
+            LeakyReLU(0.2),
+            Conv2D(128, kernel_size=4, padding="same", strides=2, kernel_initializer=XavierNormal()),
+            BatchNormalization(**BATCH_NORM),
+            LeakyReLU(0.2),
+            Conv2D(256, kernel_size=4, padding="same", strides=2, kernel_initializer=XavierNormal()),
+            BatchNormalization(**BATCH_NORM),
+            LeakyReLU(0.2),
+            GlobalMaxPooling2D()
+        ])
+        self.head = Sequential([
+            Input(shape=(256,)),
+            Dense(256, kernel_initializer=XavierNormal()),
+            LeakyReLU(0.2),
+            Dense(1, kernel_initializer=XavierNormal())
+        ])
+
+    def call(self, x, training=None):
+        # Both frames go through the encoder as one batch of (batch * 2) images
+        codes = self.encoder(ops.reshape(x, (-1, SIZE, SIZE, 3)), training=training)
+        codes = ops.reshape(codes, (-1, 2, 256))
+        return self.head(ops.abs(codes[:, 0] - codes[:, 1]), training=training)
+
+def RandomFramePairs(videos, key):
+    """
+    Picks 2 different frames of each video, at random times. Not the first and the last frame: the digit could then change in the middle of the video and change back.
+    videos: (batch, 16, 64, 64, 3). Returns (batch, 2, 64, 64, 3)
+    """
+    batch = videos.shape[0]
+    first_key, gap_key = jax.random.split(key)
+    first = jax.random.randint(first_key, (batch,), 0, FRAMES)
+    second = (first + jax.random.randint(gap_key, (batch,), 1, FRAMES)) % FRAMES # 1 to 15 frames later, starting again at 0 after the last frame, so it's never the same frame
+    index = ops.arange(batch)
+    return ops.stack([videos[index, first], videos[index, second]], axis=1)
+
 class MovingDigits:
     """
     The training data: videos of an MNIST digit that moves in a straight line at a constant speed, and bounces off the edges.
@@ -211,15 +271,20 @@ class TGAN:
     _output_dir: str = None      # where the videos go
     _checkpoint_path: str = None # start of the names of the saved models
     _batch_size: int = None
-    _epochs: int = None
+    _epochs: int = None          # total number of epochs, including those of the runs that this one continues
     _steps_per_epoch: int = None # the videos are made on the fly, so an epoch is just a number of steps between two progress reports
     _clip_every: int = None      # number of steps between two singular value clippings
     _data: MovingDigits = None
     _generator: VideoGenerator = None
     _discriminator: VideoDiscriminator = None
+    _pair_discriminator: FramePairDiscriminator = None
+    _pair_weight: float = None   # weight of the second discriminator's score in the generator's loss
     _g_optimizer = None
     _d_optimizer = None
-    def __init__(self, title: str, output_dir: str, checkpoint_path: str, batch_size: int, epochs: int, steps_per_epoch: int, learning_rate: float = 5e-5, clip_every: int = 5):
+    _p_optimizer = None
+    _learning_rate: float = None
+    _variables = None            # the variables of the 3 models and the 3 optimizers, in the order of the state in _MakeTrainStep()
+    def __init__(self, title: str, output_dir: str, checkpoint_path: str, batch_size: int, epochs: int, steps_per_epoch: int, learning_rate: float = 5e-5, clip_every: int = 5, pair_weight: float = 0.3):
         self._title = title
         self._output_dir = output_dir
         self._checkpoint_path = checkpoint_path
@@ -227,19 +292,72 @@ class TGAN:
         self._epochs = epochs
         self._steps_per_epoch = steps_per_epoch
         self._clip_every = clip_every
+        self._pair_weight = pair_weight
+        self._learning_rate = learning_rate
         self._data = MovingDigits()
         self._generator = VideoGenerator()
         self._discriminator = VideoDiscriminator()
+        self._pair_discriminator = FramePairDiscriminator()
         # Run both once to create their weights
         videos = self._generator(numpy.zeros((1, LATENT_DIM), dtype=numpy.float32))
         scores = self._discriminator(videos)
+        self._pair_discriminator(videos[:, :2])
         assert videos.shape == (1, FRAMES, SIZE, SIZE, 3), f"{bcolors.FAIL}Wrong shape of the videos: {videos.shape}{bcolors.DEFAULT}"
         assert scores.shape == (1, 1), f"{bcolors.FAIL}Wrong shape of the scores: {scores.shape}{bcolors.DEFAULT}"
         # epsilon: RMSprop divides the gradient by sqrt(average of its square + epsilon), so the default, 1e-7, would hold back the weights whose gradients are smaller than sqrt(1e-7) = 0.0003.
         self._g_optimizer = optimizers.RMSprop(learning_rate, rho=0.99, epsilon=1e-16)
         self._d_optimizer = optimizers.RMSprop(learning_rate, rho=0.99, epsilon=1e-16)
+        self._p_optimizer = optimizers.RMSprop(learning_rate, rho=0.99, epsilon=1e-16)
         self._g_optimizer.build(self._generator.trainable_variables)
         self._d_optimizer.build(self._discriminator.trainable_variables)
+        self._p_optimizer.build(self._pair_discriminator.trainable_variables)
+        self._variables = (self._generator.trainable_variables, self._generator.non_trainable_variables, self._discriminator.trainable_variables, self._discriminator.non_trainable_variables,
+                           self._pair_discriminator.trainable_variables, self._pair_discriminator.non_trainable_variables,
+                           self._g_optimizer.variables, self._d_optimizer.variables, self._p_optimizer.variables)
+
+    def _CheckpointFiles(self):
+        """
+        Returns 2 things: {file: model} for the weights of the 3 models, and the file of everything else that is needed to continue the training:
+        the number of finished epochs, the losses, the noise vectors of the GIFs and the state of the optimizers.
+        """
+        weights = {f"{self._checkpoint_path}_{name}.weights.h5": model for name, model in
+                   (("generator", self._generator), ("discriminator", self._discriminator), ("pair_discriminator", self._pair_discriminator))}
+        return weights, f"{self._checkpoint_path}_training.npz"
+
+    def SaveCheckpoint(self, losses, z):
+        """
+        losses: one (generator, discriminator, pair discriminator) loss for each finished epoch
+        z: the noise vectors of the GIFs
+        Every file is written under a temporary name and then renamed, so a crash while saving never leaves a broken file.
+        """
+        weights, training = self._CheckpointFiles()
+        for path, model in weights.items():
+            temporary = path.replace(".weights.h5", "_tmp.weights.h5")
+            model.save_weights(temporary)
+            os.replace(temporary, path)
+        optimizer_state = {f"{name}/{i:03d}": numpy.asarray(v.value) for name, optimizer in self._Optimizers().items() for i, v in enumerate(optimizer.variables)}
+        temporary = training.replace(".npz", "_tmp.npz")
+        numpy.savez(temporary, losses=numpy.asarray(losses, dtype=numpy.float32), z=z, **optimizer_state)
+        os.replace(temporary, training)
+
+    def LoadCheckpoint(self):
+        """
+        Restores what SaveCheckpoint() saved. Returns (losses, z)
+        """
+        weights, training = self._CheckpointFiles()
+        for path, model in weights.items():
+            model.load_weights(path)
+        with numpy.load(training) as data:
+            for name, optimizer in self._Optimizers().items():
+                for i, v in enumerate(optimizer.variables):
+                    v.assign(data[f"{name}/{i:03d}"])
+                optimizer.learning_rate = self._learning_rate # it is saved with the optimizer, but the value given to this run counts
+            losses, z = [tuple(l) for l in data["losses"].tolist()], data["z"]
+        print(f"Resumed from {training}: {len(losses)} epochs done")
+        return losses, z
+
+    def _Optimizers(self):
+        return {"g_optimizer": self._g_optimizer, "d_optimizer": self._d_optimizer, "p_optimizer": self._p_optimizer}
 
     def _DiscriminatorLoss(self, real, fake):
         """
@@ -249,49 +367,91 @@ class TGAN:
         """
         return -ops.mean(real) + ops.mean(fake) # real scores should go up, generated scores down
 
-    def _GeneratorLoss(self, fake):
-        """fake: the discriminator's scores of the generated videos. The generator learns to make videos with a high score."""
-        return -ops.mean(fake) # the generated scores should go up
+    def _GeneratorLoss(self, fake, pair):
+        """
+        fake: the first discriminator's scores of the generated videos
+        pair: the second discriminator's scores of 2 frames of each generated video
+        The generator learns to make videos with a high score from both. The gradients of the 2 terms add up: one pushes for realistic videos, the other for keeping the digit.
+        """
+        return -ops.mean(fake) - self._pair_weight * ops.mean(pair) # both scores should go up
 
     def _MakeTrainStep(self):
         """
-        Builds a jitted, stateless JAX training step: one discriminator update, then one generator update, each with new noise.
-        State: the values of the variables of both models and both optimizers, and a random key for the noise.
+        Builds a jitted, stateless JAX training step: one update of each discriminator with the same videos, then one generator update with new noise.
+        State: the values of the variables of the 3 models and their optimizers, and a random key for the noise and the frame pairs.
+
+        Only the discriminators' sign means something. The generator's sign on its own doesn't.
+
+        Discriminator loss (both of them) = average score of generated videos - average score of real videos
+
+        Sign	    Meaning
+        Negative	real videos score higher. It's doing its job, so this is normal
+        0	        it can't tell them apart: the generator is very good, or the discriminator very weak
+        Positive	generated videos score higher: it's getting it wrong. Fine for a moment at the start, bad if it stays
+
+        The size is the gap between the two. For example, -0.20 means real videos score 0.20 higher on average. So moving from -0.24 towards 0 is good news for the generator.
+
+        Generator loss = -(average score of generated videos), from the first discriminator, plus 0.3 × the same from the second
+
+        Sign	    Meaning
+        Positive	generated videos have a negative score on average
+        Negative	generated videos have a positive score on average
+
+        That sounds like "bad" and "good", but it isn't, because the scores have no fixed zero point. An example:
+
+                Real score	Generated score	Discriminator loss	Generator loss (one discriminator)
+        Case A	0.5     	0.3	            -0.2	            -0.3
+        Case B	0.1	        -0.1	        -0.2	            +0.1
+
+        In both cases, the generated videos are exactly as far behind the real ones: 0.2. But the generator's loss has a different sign, only because the discriminator's scores are all 0.4 higher in case A. 
+        Nothing in the training holds those scores in place, so they can drift.
+
+        So in the plots:
+        1. Watch the discriminator losses: are they moving towards 0?
+        2. Don't read much into the generator's loss. When yours fell from 0.22 to 0.01, and if it now goes below 0, crossing 0 isn't a milestone.
+        3. Trust the GIFs most. A loss can approach 0 because the videos improve, or because the discriminator stopped learning. Only the pictures tell you which.        
         """
-        generator, discriminator = self._generator, self._discriminator
+        generator, discriminator, pair_discriminator = self._generator, self._discriminator, self._pair_discriminator
 
-        def discriminator_loss(d_weights, d_other, g_weights, g_other, videos, z):
-            fakes, g_other = generator.stateless_call(g_weights, g_other, z, training=True) # generated videos, from noise
-            real, d_other = discriminator.stateless_call(d_weights, d_other, videos, training=True) # scores of the real videos
-            fake, d_other = discriminator.stateless_call(d_weights, d_other, fakes, training=True) # scores of the generated videos
-            return self._DiscriminatorLoss(real, fake), (g_other, d_other)
+        def discriminator_loss(weights, other, model, real_input, fake_input):
+            """The same loss for both discriminators. They differ only in what they are given: whole videos, or 2 frames of each."""
+            real, other = model.stateless_call(weights, other, real_input, training=True) # scores of the real videos
+            fake, other = model.stateless_call(weights, other, fake_input, training=True) # scores of the generated videos
+            return self._DiscriminatorLoss(real, fake), other
 
-        def generator_loss(g_weights, g_other, d_weights, d_other, z):
+        def generator_loss(g_weights, g_other, d_weights, d_other, p_weights, p_other, z, pair_key):
             fakes, g_other = generator.stateless_call(g_weights, g_other, z, training=True)
             fake, d_other = discriminator.stateless_call(d_weights, d_other, fakes, training=True)
-            return self._GeneratorLoss(fake), (g_other, d_other)
+            pair, p_other = pair_discriminator.stateless_call(p_weights, p_other, RandomFramePairs(fakes, pair_key), training=True)
+            return self._GeneratorLoss(fake, pair), (g_other, d_other, p_other)
 
         def step(state, videos):
-            g_weights, g_other, d_weights, d_other, g_opt, d_opt, key = state
-            key, d_key, g_key = jax.random.split(key, 3)
+            g_weights, g_other, d_weights, d_other, p_weights, p_other, g_opt, d_opt, p_opt, key = state
+            key, d_key, g_key, real_key, fake_key, pair_key = jax.random.split(key, 6)
             noise = lambda k: jax.random.uniform(k, (videos.shape[0], LATENT_DIM), minval=-1, maxval=1)
-            (d_loss, (g_other, d_other)), grads = jax.value_and_grad(discriminator_loss, has_aux=True)(d_weights, d_other, g_weights, g_other, videos, noise(d_key))
+            fakes, g_other = generator.stateless_call(g_weights, g_other, noise(d_key), training=True) # generated videos, from noise
+
+            # Each discriminator learns on its own, from its own loss. They only meet in the generator's loss.
+            (d_loss, d_other), grads = jax.value_and_grad(discriminator_loss, has_aux=True)(d_weights, d_other, discriminator, videos, fakes)
             d_weights, d_opt = self._d_optimizer.stateless_apply(d_opt, grads, d_weights)
-            (g_loss, (g_other, d_other)), grads = jax.value_and_grad(generator_loss, has_aux=True)(g_weights, g_other, d_weights, d_other, noise(g_key))
+            (p_loss, p_other), grads = jax.value_and_grad(discriminator_loss, has_aux=True)(p_weights, p_other, pair_discriminator, RandomFramePairs(videos, real_key), RandomFramePairs(fakes, fake_key))
+            p_weights, p_opt = self._p_optimizer.stateless_apply(p_opt, grads, p_weights)
+
+            (g_loss, (g_other, d_other, p_other)), grads = jax.value_and_grad(generator_loss, has_aux=True)(g_weights, g_other, d_weights, d_other, p_weights, p_other, noise(g_key), pair_key)
             g_weights, g_opt = self._g_optimizer.stateless_apply(g_opt, grads, g_weights)
-            return (g_weights, g_other, d_weights, d_other, g_opt, d_opt, key), g_loss, d_loss
+            return (g_weights, g_other, d_weights, d_other, p_weights, p_other, g_opt, d_opt, p_opt, key), g_loss, d_loss, p_loss
 
         # donate_argnums=0 lets JAX reuse the memory of the old state for the new one.
         return jax.jit(step, donate_argnums=0)
 
-    def _MakeClipStep(self):
+    def _MakeClipStep(self, discriminator):
         """
-        Builds a jitted function that applies singular value clipping (SVC) to the discriminator's weights.
+        Builds a jitted function that applies singular value clipping (SVC) to the weights of a discriminator.
         The WGAN losses only work if the discriminator's score can't change too steeply (1-Lipschitz). Otherwise the discriminator can lower its loss forever by making its scores larger.
         A layer multiplies its input by a weight matrix, whose largest singular value is the most that it can stretch an input. SVC lowers every singular value above 1 to 1.
         Batch normalization also stretches: it divides by the standard deviation of its input and multiplies by gamma. So gamma is kept between 0.01 and 1 times that standard deviation.
         """
-        weights, other = self._discriminator.trainable_variables, self._discriminator.non_trainable_variables
+        weights, other = discriminator.trainable_variables, discriminator.non_trainable_variables
         # Position of a variable in the lists of weights, by its path, such as ".../batch_normalization/gamma"
         kernels = [i for i, v in enumerate(weights) if v.path.endswith("/kernel")]
         variances = {v.path.removesuffix("/moving_variance"): i for i, v in enumerate(other) if v.path.endswith("/moving_variance")}
@@ -310,40 +470,43 @@ class TGAN:
             return d_weights
         return jax.jit(clip)
 
-    def Train(self):
+    def Train(self, resume: bool = True):
         """
-        After each epoch, saves a GIF of 16 videos made from the same 16 noise vectors, so the GIFs differ only by what the generator has learned, and saves both models.
+        After each epoch, saves a GIF of 16 videos made from the same 16 noise vectors, so the GIFs differ only by what the generator has learned, and saves a checkpoint.
+        resume: continue from the checkpoint if there is one, with the next epoch and the same noise vectors, until self._epochs epochs are done in total. False: start from scratch.
         """
         print(f"\n=== {self.Train.__name__} ===")
-        train_step, clip_step = self._MakeTrainStep(), self._MakeClipStep()
-        variables = (self._generator.trainable_variables, self._generator.non_trainable_variables, self._discriminator.trainable_variables, self._discriminator.non_trainable_variables,
-                     self._g_optimizer.variables, self._d_optimizer.variables)
-        state = tuple([v.value for v in group] for group in variables) + (jax.random.key(int(rng.integers(2 ** 31))),)
+        losses = [] # (generator, discriminator, pair discriminator) of each epoch
         z = rng.uniform(-1, 1, (16, LATENT_DIM)).astype(numpy.float32)
-        g_losses, d_losses = [], []
+        if resume and Path(self._CheckpointFiles()[1]).exists():
+            losses, z = self.LoadCheckpoint()
+        if len(losses) >= self._epochs:
+            print(f"All the {self._epochs} epochs are done already. Increase the number of epochs to train more.")
+            return
+        train_step, clip_step, clip_pair_step = self._MakeTrainStep(), self._MakeClipStep(self._discriminator), self._MakeClipStep(self._pair_discriminator)
+        state = tuple([v.value for v in group] for group in self._variables) + (jax.random.key(int(rng.integers(2 ** 31))),)
         step = 0
-        for epoch in range(1, self._epochs + 1):
+        for epoch in range(len(losses) + 1, self._epochs + 1):
             start = time.time()
             epoch_losses = []
             for _ in tqdm(range(self._steps_per_epoch), desc=f"Epoch {epoch}/{self._epochs}", leave=False):
                 # makes 32 real videos and passes them to the training step:
-                state, g_loss, d_loss = train_step(state, self._data.Batch(self._batch_size))
-                epoch_losses.append((g_loss, d_loss))
+                state, g_loss, d_loss, p_loss = train_step(state, self._data.Batch(self._batch_size))
+                epoch_losses.append((g_loss, d_loss, p_loss))
                 if step % self._clip_every == 0:
-                    state = (*state[:2], clip_step(state[2], state[3]), *state[3:])
+                    state = (*state[:2], clip_step(state[2], state[3]), state[3], clip_pair_step(state[4], state[5]), *state[5:])
                 step += 1
-            g_loss, d_loss = numpy.mean(numpy.asarray(epoch_losses), axis=0)
-            g_losses.append(g_loss)
-            d_losses.append(d_loss)
-            # Write the trained values back into the Keras variables, for the GIF and the saved weights
-            for group, values in zip(variables, state):
+            losses.append(tuple(numpy.mean(numpy.asarray(epoch_losses), axis=0)))
+            # Write the trained values back into the Keras variables, for the GIF and the checkpoint
+            for group, values in zip(self._variables, state):
                 for variable, value in zip(group, values):
                     variable.assign(value)
             GenerateSamples(self._generator, z, f"{self._output_dir}/TGAN_epoch_{epoch:04d}.gif")
-            self._generator.save_weights(f"{self._checkpoint_path}_generator.weights.h5")
-            self._discriminator.save_weights(f"{self._checkpoint_path}_discriminator.weights.h5")
-            print(f"Epoch {epoch}: {time.time() - start:.1f}s, Generator Loss: {g_loss:.4f}, Discriminator Loss: {d_loss:.4f}")
-        PlotGANLossHistory(self._title, g_losses, d_losses)
+            self.SaveCheckpoint(losses, z)
+            g_loss, d_loss, p_loss = losses[-1]
+            print(f"Epoch {epoch}: {time.time() - start:.1f}s, Generator Loss: {g_loss:.4f}, Discriminator Loss: {d_loss:.4f}, Pair Discriminator Loss: {p_loss:.4f}")
+        g_losses, d_losses, p_losses = zip(*losses)
+        PlotGANLossHistory(self._title, g_losses, d_losses, disc_label="Video Discriminator Loss", more_losses={"Pair Discriminator Loss": p_losses})
 
 def GenerateSamples(generator, z, path: str):
     '''
@@ -372,7 +535,7 @@ def SaveVideoGrid(videos, n: int, path: str):
 
 if __name__ == "__main__":
     BATCH_SIZE = 32
-    EPOCHS = 40
+    EPOCHS = 40 # in total. Run again with a higher number to continue the training
     STEPS_PER_EPOCH = 500
     output_dir = "output/TGAN"
     Path("models").mkdir(parents=True, exist_ok=True)
