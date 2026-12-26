@@ -365,7 +365,7 @@ class Discriminator(Layer):
                                 What each discriminator sees	What it's good at catching
     GauGAN, first	            the photo at full size	        wrong fine detail
     GauGAN, second and third	the photo shrunk 2× and 4×	    wrong overall layout    
-    
+
     Values:
         in_channels: number of input channels to each discriminator, a scalar
         base_channels: number of channels in last hidden layer, a scalar
@@ -648,8 +648,12 @@ class Loss():
         return g_loss, d_loss, ops.stop_gradient(x_fake), g_terms
 
 class GauGANApp():
-    # https://www.tensorflow.org/datasets/catalog/cityscapes
-    # https://www.cityscapes-dataset.com/
+    """
+    https://www.tensorflow.org/datasets/catalog/cityscapes
+    https://www.cityscapes-dataset.com/
+
+    lambda_kl: raise it linearly from near 0 (0.01) over the first 25 epochs (kl_warmup).
+    """
     _path = None
     _epochs = 200                    # total number of train epochs
     _decay_after = 100               # number of epochs with constant lr
@@ -671,6 +675,7 @@ class GauGANApp():
         self._betas = betas
         self._batch_size = batch_size
         self._decay_after = decay_after
+        # Use SPADE's separate learning rates: 0.0001 for the generator and encoder, 0.0004 for the discriminator
         self._learning_rate = learning_rate                          # generator and encoder
         self._d_learning_rate = d_learning_rate or learning_rate     # discriminator: SPADE trains it 4x faster
         self._kl_warmup = kl_warmup      # number of epochs over which the KL weight rises linearly to lambda_kl
