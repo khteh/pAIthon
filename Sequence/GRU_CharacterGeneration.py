@@ -94,7 +94,6 @@ class GRU_CharacterGeneration():
         self._circuit_breaker = CreateCircuitBreakerCallback("val_log_perplexity", "min", 10) # The model has no accuracy metric; lower log perplexity is better
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
-            self._saved_model = True
             self._model = load_model(self._model_path) # https://github.com/tensorflow/tensorflow/issues/102475
    
     def BuildTrainModel(self, epochs:int, retrain:bool = False):
