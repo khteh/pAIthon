@@ -289,7 +289,7 @@ What it shows:
 - Identify name entities in input seqeunce:
   ![LSTM Name Entity Recognition](images/Sequence/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition")
 - Training history:
-  ![LSTM Name Entity Recognition History](images/Sequence/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition History")
+  ![LSTM Name Entity Recognition History](images/Sequence/LSTM_Name_Entity_Recognition_history.png?raw=true "LSTM Name Entity Recognition History")
 
   ```
   The model's accuracy in test set is: 0.9622. Always answering O: 0.8460
