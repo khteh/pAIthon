@@ -411,7 +411,7 @@ What it shows:
 - Pretrained DistilBERT
   ![DistilBERT Question Answering Architecture](images/Transformer/DistilBERTQuestionAnswering.png?raw=true "DistilBERT Question Answering Architecture")
 - Training history:
-  ![DistilBERT Question Answering history](images/Transformer/DistilBERTQuestionAnswering.png?raw=true "DistilBERT Question Answering history")
+  ![DistilBERT Question Answering history](images/Transformer/DistilBERT_Question_Answering_history.png?raw=true "DistilBERT Question Answering history")
 
 #### Comparisons
 
