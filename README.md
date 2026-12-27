@@ -401,8 +401,36 @@ What it shows:
 
 ### Question Answering
 
-- Encoder-Decoder Transformer architecture
+#### Encoder-Decoder Transformer
+
+- Encoder-Decoder Transformer architecture based on the original design from the 2017 paper "Attention Is All You Need".
   ![Question Answering Architecture](images/Transformer/QuestionAnswering.png?raw=true "Question Answering Architecture")
+
+#### DistilBERT
+
+- Pretrained DistilBERT
+  ![DistilBERT Question Answering Architecture](images/Transformer/DistilBERTQuestionAnswering.png?raw=true "DistilBERT Question Answering Architecture")
+- Training history:
+  ![DistilBERT Question Answering history](images/Transformer/DistilBERTQuestionAnswering.png?raw=true "DistilBERT Question Answering history")
+
+#### Comparisons
+
+|                                          |       | Exact match F1 | Right answers |
+| :--------------------------------------- | ----: | -------------: | ------------: |
+| QuestionAnswering (from scratch)         |  0.8% |           2.9% |      about 47 |
+| DistilBERTQuestionAnswering (pretrained) | 76.0% |          84.5% |   about 4,505 |
+
+Both example questions show the difference:
+
+| Question                                                   | Right answer |      From scratch |  DistilBERT |
+| :--------------------------------------------------------- | -----------: | ----------------: | ----------: |
+| In what year did Lavoisier publish his work on combustion? |         1777 |      17th century |        1777 |
+| Who refused to act until Loudoun approved plans?           |  Abercrombie | The Great Britain | Abercrombie |
+
+DistilBERT:
+
+- Jane and Africa: "September" is right. The example in the class docstring now really works.
+- The garden puzzle: "The garden" is right too, although this model never trained on the puzzles. One example doesn't show that it can solve them in general.
 
 ## Semantic Image Segmentation UNet
 

@@ -5,20 +5,60 @@ import tensorflow as tf # tf.data only
 # tensorflow_text has no wheel for Python 3.14. This one is plain Python, so it works with any backend.
 import sentencepiece
 from pathlib import Path
-from keras.models import load_model
+from keras import ops
+from keras.models import Model, load_model
 from keras.optimizers import Adam
 from keras.utils import pad_sequences
 from Transformer.NLPTransformer import NLPTransformer
 from Transformer.CustomSchedule import CustomSchedule
 from utils.GPU import InitializeGPU
+from utils.SQuAD import SQuAD
 from utils.TermColour import bcolors
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateCircuitBreakerCallback, CreateTensorBoardCallback
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
-
 wrapper = textwrap.TextWrapper(width=70)
+"""
+	                    QuestionAnswering.py	                        DistilBERTQuestionAnswering.py on SQuAD
+How it answers	        writes the answer, one word piece after another	points to the first and last token of the answer in the text
+What its loss measures	how well it predicts the next word piece	    how well it finds the two positions
+Model	                your own Transformer, about 16 million weights	DistilBERT, about 66 million weights
+Pretraining	            Custom 9,500 web texts	                        Wikipedia and thousands of books
+Encoder 	            yes, 4 layers	                                yes, 6 layers
+(reads the text and the question)
+Decoder             	yes, 4 layers	                                none: two small layers point to the start and the end
+(writes the answer, piece by piece)
+Attention	            yes, 4 heads	                                yes, 12 heads
+Position of each word	yes, calculated	                                yes, learned
 
+The two scores:
+These are the standard SQuAD scores. Both ignore capitals, punctuation and "a/an/the":
+1. Exact match: the share of answers that are exactly right.
+2. F1: gives part of the points if some of the words are right.
+
+For example, if the right answer is "September":
+
+Model's answer	Exact match	F1
+"September"	    1	        1.00
+"in September"	0	        0.67
+"Africa"	    0	        0.00
+
+Many test questions have several accepted answers. The best match counts.
+
+                                            Exact match	F1	    Right answers
+QuestionAnswering (from scratch)	        0.8%	    2.9%	about 47
+DistilBERTQuestionAnswering (pretrained)	76.0%	    84.5%	about 4,505
+
+Both example questions show the difference:
+Question	                                                Right answer	From scratch	    DistilBERT
+In what year did Lavoisier publish his work on combustion?	1777	        17th century	    1777
+Who refused to act until Loudoun approved plans?	        Abercrombie	    The Great Britain	Abercrombie
+
+DistilBERT:
+Jane and Africa: "September" is right. The example in the class docstring now really works.
+The garden puzzle: "The garden" is right too, although this model never trained on the puzzles. One example doesn't show that it can solve them in general.
+"""
 class QuestionAnswering():
     """
     Transformer Question Answering, trained from scratch in two phases:
@@ -28,6 +68,8 @@ class QuestionAnswering():
        SQuAD publishes only train-v2.0.json and dev-v2.0.json; its own test set is hidden. So 5% of the train-v2.0.json articles are held out as the validation set,
        split by article so the same paragraph never appears in both, and dev-v2.0.json is the test set: evaluate() once, after training.
     Each phase stops early when its validation loss stops improving, and keeps the weights of its best epoch.
+
+    It has both halves of the original design from the 2017 paper "Attention Is All You Need".
     """
     _path:str = None
     _model_path:str = None
@@ -48,6 +90,7 @@ class QuestionAnswering():
     _c4_dataset = None
     _c4_val_dataset = None
     # SQuAD fine-tuning data
+    _squad: SQuAD = None
     _train_data = None
     _train_targets = None
     _val_data = None
@@ -73,7 +116,7 @@ class QuestionAnswering():
     _circuit_breaker = None
     _model: NLPTransformer = None
     _saved_model: bool = False
-    def __init__(self, path, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
+    def __init__(self, path, squad_path:str, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
         self._path = path
         self._model_path = model_path
         # Define the model parameters
@@ -98,6 +141,7 @@ class QuestionAnswering():
         # Stop when the validation loss hasn't improved for 10 epochs, and keep the weights of the epoch with the lowest validation loss
         self._circuit_breaker = CreateCircuitBreakerCallback(monitor="val_loss", mode="min", patience=10)
         # SQuAD is needed for the test set even when a saved model is used. The C4 pretraining data is only prepared when the model trains: see TrainModel()
+        self._squad = SQuAD(squad_path, self._validation_fraction)
         self._LoadSquadDataset()
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...")
@@ -186,35 +230,47 @@ class QuestionAnswering():
     def GetRandomTestData(self):
         return self.GetTestData(rng.choice(len(self._test_data)))
 
-    def answer_question(self, question:str):
+    def Evaluate(self):
         """
-        A function for question answering using the transformer model
+        The two standard SQuAD scores of the answers to all the test questions. See SQuAD.PrintScores()
+        """
+        print(f"\n=== {self.Evaluate.__name__} ===")
+        answers = [answer.removeprefix("answer:").strip() for answer in self.AnswerQuestions(self._test_data)]
+        SQuAD.PrintScores("QuestionAnswering, trained from scratch", answers, self._squad.test)
+
+    def AnswerQuestions(self, questions:list) -> list:
+        """
+        A function for question answering using the transformer model. Answers batch_size questions at a time.
         Arguments:
-            question (str): "question: <Q> context: <P>"
+            questions (list): "question: <Q> context: <P>"
         Returns:
-            _ (str): The answer to the question, "answer: <A>"
+            _ (list): The answers to the questions, "answer: <A>"
         """
-        # QUESTION SETUP
-        # Tokenize the question, and pad or cut it to encoder_maxlen
-        padded_question = pad_sequences([self._tokenizer.encode(question)], maxlen=self._encoder_maxlen, padding='post', truncating='post').astype("int32")
-        # ANSWER SETUP
-        # All answers begin with the string "answer: ". The answer so far is padded to the length the model trained on (decoder_maxlen - 1), so every step runs
+        # The id of the most likely next token at every position. argmax inside the model: the logits of a batch, (batch, decoder_maxlen - 1, vocab_size), are some 400 MB,
+        # too much to copy from the GPU for every token.
+        view = self._model.FunctionalView(self._encoder_maxlen, self._decoder_maxlen - 1)
+        next_tokens = Model(view.inputs, ops.argmax(view.output, axis=-1))
+        # All answers begin with the string "answer: ". The answers so far are padded to the length the model trained on (decoder_maxlen - 1), so every step runs
         # the same compiled function (predict_on_batch()): an answer that grows by one token per step would compile (JAX) or trace (TensorFlow) once per length.
         # The padding comes after the last token, and the look-ahead mask stops the model from seeing it. See TextSummarizer.Summarize()
         prefix = self._tokenizer.encode("answer: ")
-        answer = numpy.zeros((1, self._decoder_maxlen - 1), dtype="int32")
-        answer[0, :len(prefix)] = prefix
-        length = len(prefix)
-        while length < answer.shape[1]:
-            # Predict the next token from the logits at the last position of the answer so far
-            logits = self._model.predict_on_batch((padded_question, answer)) # (1, decoder_maxlen - 1, vocab_size)
-            next_word = int(numpy.argmax(logits[0, length - 1]))
-            # The text generation stops if the model predicts the EOS token
-            if next_word == self._eos:
-                break
-            answer[0, length] = next_word
-            length += 1
-        return self._tokenizer.decode(answer[0, :length].tolist())
+        result = []
+        for i in range(0, len(questions), self._batch_size):
+            # Tokenize the questions, and pad or cut them to encoder_maxlen
+            batch = pad_sequences(self._tokenizer.encode(questions[i:i + self._batch_size]), maxlen=self._encoder_maxlen, padding='post', truncating='post').astype("int32")
+            answers = numpy.zeros((len(batch), self._decoder_maxlen - 1), dtype="int32")
+            answers[:, :len(prefix)] = prefix
+            finished = numpy.zeros(len(batch), dtype=bool)
+            for length in range(len(prefix), answers.shape[1]):
+                # Predict the next token of each answer from the last position of the answer so far
+                tokens = next_tokens.predict_on_batch([batch, answers])[:, length - 1]
+                # An answer ends when the model predicts the EOS token. The others in the batch go on
+                finished |= tokens == self._eos
+                if finished.all():
+                    break
+                answers[~finished, length] = tokens[~finished]
+            result += [self._tokenizer.decode(answer[answer != 0].tolist()) for answer in answers]
+        return result
 
     def _PrepareData(self):
         """
@@ -265,35 +321,17 @@ class QuestionAnswering():
         """
         Now,  you are going to fine tune the pretrained model for Question Answering using the [SQUad 2.0 dataset](https://rajpurkar.github.io/SQuAD-explorer/).
 
-        SQuAD, short for Stanford Question Answering Dataset, is a dataset designed for training and evaluating question answering systems. 
-        It consists of real questions posed by humans on a set of Wikipedia articles, where the answer to each question is a specific span of text within the corresponding article.
-
-        SQuAD 1.1, the previous version of the SQuAD dataset, contains 100,000+ question-answer pairs on about 500 articles.
-        SQuAD 2.0, contains 50.000 additional questions that are not meant to be answered. This extra set of questions can help to train models to detect unanswerable questions.
-        SQuAD publishes only train-v2.0.json and dev-v2.0.json: its test set is hidden. A random validation_fraction of the train-v2.0.json articles is the validation set,
-        split by article so the same paragraph never appears in both, and dev-v2.0.json is the test set.
+        utils/SQuAD.py reads the files and splits them into training, validation and test questions.
         """
         print(f"\n=== {self._LoadSquadDataset.__name__} ===")
-        with open(f'{self._path}/train-v2.0.json', 'r') as f:
-            train_json_dataset = json.load(f)['data']
-        order = numpy.random.default_rng(0).permutation(len(train_json_dataset)) # a fixed seed: the same split in every run
-        val_count = max(1, int(len(order) * self._validation_fraction))
-        val_articles = [train_json_dataset[i] for i in order[:val_count]]
-        train_articles = [train_json_dataset[i] for i in order[val_count:]]
-        print(f'Number of articles: {len(train_articles)} training, {len(val_articles)} validation')
-        self._train_data, self._train_targets = self._ParseSquad(train_articles)
-        self._val_data, self._val_targets = self._ParseSquad(val_articles)
-        print(f"Number of question/answer pairs: {len(self._train_data)} training, {len(self._val_data)} validation")
+        self._train_data, self._train_targets = self._ParseSquad(self._squad.train)
+        self._val_data, self._val_targets = self._ParseSquad(self._squad.validation)
         print(f'\nFirst Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._train_data[0]}{bcolors.DEFAULT}')
         print(f'\ntargets (training): {bcolors.OKGREEN}{self._train_targets[0]}{bcolors.DEFAULT}')
         print(f'\nLast Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._train_data[-1]}{bcolors.DEFAULT}')
         print(f'\ntargets: {bcolors.OKGREEN}{self._train_targets[-1]}{bcolors.DEFAULT}')
 
-        with open(f'{self._path}/dev-v2.0.json', 'r') as f:
-            test_json_dataset = json.load(f)['data']
-        print('Number of articles (test): ' + str(len(test_json_dataset)))
-        self._test_data, self._test_targets = self._ParseSquad(test_json_dataset)
-        print("Number of question/answer pairs: " + str(len(self._test_data)))
+        self._test_data, self._test_targets = self._ParseSquad(self._squad.test)
         print(f'\nFirst Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._test_data[0]}{bcolors.DEFAULT}')
         print(f'\ntargets (test): {bcolors.OKGREEN}{self._test_targets[0]}{bcolors.DEFAULT}')
         print(f'\nLast Q/A pair:\n\ninputs: {bcolors.OKBLUE}{self._test_data[-1]}{bcolors.DEFAULT}')
@@ -315,69 +353,22 @@ class QuestionAnswering():
         targets = pad_sequences(targets, maxlen=self._decoder_maxlen, padding='post', truncating='post').astype("int32")
         return tf.data.Dataset.from_tensor_slices((inputs, targets))
 
-    def _ParseSquad(self, dataset):
+    def _ParseSquad(self, examples):
         """
-        Generate input/output pairs for a Question Answering (QA) model using the SQuAD 2.0 dataset. Each pair follows the structure:
+        Generate input/output pairs for a Question Answering (QA) model from SQuAD questions. Each pair follows the structure:
 
         - inputs: `question: <Q> context: <P>`
         - targets: `answer: <A>`
             
-        Here, `<Q>` represents the question in the context of the given paragraph `<P>`, and `<A>` is a possible answer.
-
-        In this notebook, we will focus on a single answer per question. However, it's essential to note that the dataset contains questions with multiple answers. When training a model in real-life scenarios, consider including all available information.
-
-        <a name='ex-2'></a>
-        ### Exercise 2 - Parse the SQuaD 2.0 Dataset
-
-        Your task is to implement the parse_squad function, which iterates over all the articles, paragraphs, and questions in the SQuAD dataset. Extract pairs of inputs and targets for the QA model using the provided code template.
-        - Start with two empty lists: `inputs` and `targets`.
-        - Loop over all the articles in the dataset.
-        - For each article, loop over each paragraph.
-        - Extract the context from the paragraph.
-        - Loop over each question in the given paragraph.
-        - Check if the question is not impossible and has at least one answer.
-        - If the above condition is met, create the `question_context` sequence as described in the input structure.
-        - Create the `answer` sequence using the first answer from the available answers.
-        - Append the `question_context` to the `inputs` list.
-        - Append the `answer` to the `targets` list.        
-        Extract all the answers/questions pairs from the SQuAD dataset
+        Here, `<Q>` represents the question in the context of the given paragraph `<P>`, and `<A>` is the first of its accepted answers.
 
         Args:
-            dataset (dict): The imported JSON dataset
+            examples (list): SQuADExamples
 
         Returns:
             inputs, targets: Two lists containing the inputs and the targets for the QA model
         """
-        print(f"\n=== {self._ParseSquad.__name__} ===")
-        inputs, targets = [], []
-        print(f"dataset: {type(dataset)} {len(dataset)}")
-        # Loop over all the articles
-        for article in dataset:
-            #print(f"article: {article}")
-            # Loop over each paragraph of each article
-            for paragraph in article['paragraphs']:
-                #print(f"paragraph: {paragraph}")
-                # Extract context from the paragraph
-                context = paragraph['context']
-                
-                #Loop over each question of the given paragraph
-                for qa in paragraph['qas']:
-                    
-                    # If this question is not impossible and there is at least one answer
-                    if len(qa['answers']) > 0 and not(qa['is_impossible']):
-                        
-                        # Create the question/context sequence
-                        question_context = 'question: ' + qa['question'] + ' context: ' + paragraph['context']
-                        
-                        # Create the answer sequence. Use the text field of the first answer
-                        answer = 'answer: ' + qa['answers'][0]['text']
-                        
-                        # Add the question_context to the inputs list
-                        inputs.append(question_context)
-                        
-                        # Add the answer to the targets list
-                        targets.append(answer)
-        return inputs, targets
+        return [f"question: {example.question} context: {example.context}" for example in examples], [f"answer: {example.answers[0]}" for example in examples]
 
     def _display_input_target_pairs(self, inputs_targets_pairs, wrapper=textwrap.TextWrapper(width=70)):
         for i, inp_tgt_pair in enumerate(inputs_targets_pairs, 1):
@@ -500,29 +491,29 @@ if __name__ == "__main__":
     """
     https://docs.python.org/3/library/argparse.html
     'store_true' and 'store_false' - These are special cases of 'store_const' used for storing the values True and False respectively. In addition, they create default values of False and True respectively:
-    """
-    parser = argparse.ArgumentParser(description='Transformer Question Answering')
-    parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
-    args = parser.parse_args()
-
-    InitializeGPU()
-    """
     _num_layers = 2
     _embedding_dim = 128
     _fully_connected_dim = 128
     _num_heads = 2
     _positional_encoding_length = 256
     """
-    # def __init__(self, path, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
+    parser = argparse.ArgumentParser(description='Transformer Question Answering')
+    parser.add_argument('-r', '--retrain', action='store_true', help='Retrain the model')
+    args = parser.parse_args()
+
+    InitializeGPU()
+    # def __init__(self, path, squad_path:str, model_path:str, num_layers:int, embedding_dim:int, fully_connected_dim:int, num_heads:int, positional_encoding_length:int, learning_rate: float, dropout_rate:float, encoder_maxlen:int, decoder_maxlen:int, batch_size: int, buffer_size:int):
     # encoder_maxlen = 256, the most the positional encoding allows (positional_encoding_length): 16% of the SQuAD training inputs are cut, and 2.2% lose their answer.
     # With 150, it was 71% and 17%. If the GPU runs out of memory, halve batch_size to 32
-    qa = QuestionAnswering("data/QuestionAnswering", "models/QuestionAnswering.keras", 4, 128, 128, 4, 256, 0.0002, 0.1, 256, 50, 64, 10000)
+    qa = QuestionAnswering("data/QuestionAnswering", "data/SQuAD", "models/QuestionAnswering.keras", 4, 128, 128, 4, 256, 0.0002, 0.1, 256, 50, 64, 10000)
     qa.BuildModel()
     # Upper limits: each phase stops early when its validation loss stops improving
     qa.TrainModel(100, 100, args.retrain)
 
-    for question, label in (qa.GetTestData(1234), qa.GetTestData(5678), qa.GetRandomTestData()):
-        result = qa.answer_question(question)
+    qa.Evaluate()
+
+    questions, labels = zip(*(qa.GetTestData(1234), qa.GetTestData(5678), qa.GetRandomTestData()))
+    for question, label, result in zip(questions, labels, qa.AnswerQuestions(list(questions))):
         print(f"\nQuestion: {question}")
         print(f"Answer: {label}")
         print(f"Prediction: {result}")
