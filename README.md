@@ -422,10 +422,10 @@ What it shows:
 
 Both example questions show the difference:
 
-| Question                                                   | Right answer |      From scratch |  DistilBERT |
-| :--------------------------------------------------------- | -----------: | ----------------: | ----------: |
-| In what year did Lavoisier publish his work on combustion? |         1777 |      17th century |        1777 |
-| Who refused to act until Loudoun approved plans?           |  Abercrombie | The Great Britain | Abercrombie |
+| Question                                                   | Right answer |   From scratch    | DistilBERT  |
+| :--------------------------------------------------------- | :----------: | :---------------: | :---------: |
+| In what year did Lavoisier publish his work on combustion? |     1777     |   17th century    |    1777     |
+| Who refused to act until Loudoun approved plans?           | Abercrombie  | The Great Britain | Abercrombie |
 
 DistilBERT:
 
