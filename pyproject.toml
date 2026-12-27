@@ -17,7 +17,6 @@ dependencies = [
     "requests",
     "pillow",
     "python-magic",
-    "tf-keras",
     "tabulate",
     "networkx",
     "pydot",

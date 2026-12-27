@@ -10,8 +10,3 @@ for pkg, mod in (("TensorFlow", "tensorflow"), ("JAX", "jax")):
         print(f"{pkg}: {m.__version__}")
     except ImportError:
         print(f"{pkg}: not installed")
-
-try:
-    print(f"tf-keras: {md.version("tf-keras")}")
-except md.PackageNotFoundError:
-    print("tf-keras: not installed")

@@ -2707,7 +2707,6 @@ dependencies = [
     { name = "tabulate" },
     { name = "tensorboard" },
     { name = "tensorflow-cuda13", extra = ["and-cuda"] },
-    { name = "tf-keras" },
     { name = "tqdm" },
     { name = "transformers" },
     { name = "xgboost" },
@@ -2761,7 +2760,6 @@ requires-dist = [
     { name = "tabulate" },
     { name = "tensorboard", specifier = ">=2.21.0" },
     { name = "tensorflow-cuda13", extras = ["and-cuda"], specifier = ">=2.22.0" },
-    { name = "tf-keras" },
     { name = "tqdm" },
     { name = "transformers" },
     { name = "xgboost" },
@@ -3927,7 +3925,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/50/bd/b01ce7a14fb5f069b8692b29b4568b8cfac3b4308c5a1e347d06b1aecfcb/tensorflow-2.22.1-cp314-cp314-macosx_12_0_arm64.whl", hash = "sha256:cd08af17f011c15b6897002b2246447a75bca2d827c2f161b181834d86e720d0", size = 245561404, upload-time = "2026-12-22T04:47:39.9Z" },
     { url = "https://files.pythonhosted.org/packages/3f/b2/fa1d18a25d1cb3b59102093f3f6fd94fd44cbbd70bcee69c9e53119e71e4/tensorflow-2.22.1-cp314-cp314-manylinux_2_27_aarch64.whl", hash = "sha256:9805b226bb6cdb4b2580b72e9e7fbc429f8e06e4072514ed53170ab246ecc867", size = 304469846, upload-time = "2026-12-22T04:47:47.222Z" },
     { url = "https://files.pythonhosted.org/packages/e0/09/d91d5a4a6a9cb90afbdcfce990fa793acd81e97f2ddd5df6f41c90ddc22b/tensorflow-2.22.1-cp314-cp314-manylinux_2_27_x86_64.whl", hash = "sha256:228293a1aadd585332963e359ff0c847482faea8490ae527b048485edcfc5a09", size = 635615857, upload-time = "2026-12-22T04:48:01.808Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/ae/22aab3981ba4b93c2f8df307d05c30596d2b66f04a9dc3274816b6684157/tensorflow-2.22.1-cp314-cp314-win_amd64.whl", hash = "sha256:6cfa1cc590c41d777acc7b044f01577b0699c101df17aa8a953e4cfbeaa24f84", size = 382736894, upload-time = "2026-12-22T04:48:15.818Z" },
 ]
 
 [[package]]
@@ -3994,18 +3991,6 @@ name = "termcolor"
 version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/8a/48/a76be51647d0eb9f10e2a4511bf3ffb8cc1e6b14e9e4fab46173aa79f981/termcolor-1.1.0.tar.gz", hash = "sha256:1d6d69ce66211143803fbc56652b41d73b4a400a2891d7bf7a1cdf4c02de613b", size = 3912, upload-time = "2011-01-13T18:45:33.979Z" }
-
-[[package]]
-name = "tf-keras"
-version = "2.22.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "tensorflow" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9a/90/df620dec5652c633632bb6f540d61b810a5c16b41be81e89984163b7c958/tf_keras-2.22.0.tar.gz", hash = "sha256:6f7fddb64358ddd7cdd0f68cdfdf7f0882c43fc89857169b2e4220c9ae2f8be2", size = 1257545, upload-time = "2026-12-01T22:48:19.426Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/c6/03c871061ab79cc97541991e3a39a3565560e4cc8326d1b457bd81ccddce/tf_keras-2.22.0-py3-none-any.whl", hash = "sha256:e091d0459e0f1a3bbbd5d596dd245a4fa81e3ab01c15a7d6c0467b76ea52dc22", size = 1697970, upload-time = "2026-12-01T22:48:17.988Z" },
-]
 
 [[package]]
 name = "threadpoolctl"
