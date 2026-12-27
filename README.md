@@ -286,8 +286,37 @@ What it shows:
 ### Name Entity Recognition
 
 - Bidirection LSTM
-- Identify name entities in input seqeunce
+- Identify name entities in input seqeunce:
   ![LSTM Name Entity Recognition](images/Sequence/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition")
+- Training history:
+  ![LSTM Name Entity Recognition History](images/Sequence/LSTM_NameEntityRecognition.png?raw=true "LSTM Name Entity Recognition History")
+
+  ```
+  The model's accuracy in test set is: 0.9622. Always answering O: 0.8460
+                precision    recall  f1-score   support
+
+        B-art       0.12      0.06      0.08        66
+        B-eve       0.42      0.27      0.33        37
+        B-geo       0.86      0.83      0.85      5567
+        B-gpe       0.96      0.95      0.95      2492
+        B-nat       0.62      0.45      0.53        33
+        B-org       0.71      0.71      0.71      3058
+        B-per       0.80      0.75      0.77      2478
+        B-tim       0.89      0.88      0.89      3105
+        I-art       0.10      0.06      0.07        35
+        I-eve       0.24      0.12      0.16        33
+        I-geo       0.78      0.77      0.77      1022
+        I-gpe       0.88      0.76      0.82        38
+        I-nat       0.50      0.30      0.38        10
+        I-org       0.79      0.75      0.77      2579
+        I-per       0.88      0.78      0.83      2521
+        I-tim       0.75      0.78      0.76       987
+
+    micro avg       0.83      0.80      0.82     24061
+    macro avg       0.64      0.58      0.60     24061
+  weighted avg       0.83      0.80      0.82     24061
+  ```
+
 - Example:
   - Inpuut: "Peter Parker , the White House director of trade and manufacturing policy of U.S , said in an interview on Sunday morning that the White House was working to prepare for the possibility of a second wave of the coronavirus in the fall , though he said it wouldn ’t necessarily come"
   - Output:
@@ -296,7 +325,7 @@ What it shows:
     Parker: I-per
     White: B-org
     House: I-org
-    U.S: B-org
+    U.S: B-tim
     Sunday: B-tim
     morning: I-tim
     White: B-org
@@ -340,6 +369,35 @@ What it shows:
 
 - Encoder-Decoder Transformer architecture
   ![Text Summarizer Architecture](images/Transformer/TransformerTextSummarizer.png?raw=true "Text Summarizer Architecture")
+
+### Name Entity Recognition
+
+- DistilBert with transformer layers
+  ![DistilBert Name Entity Recognition](images/Transformer/NameEntityRecognition.png?raw=true "DistilBert Name Entity Recognition")
+- Training data tags:
+  ![DistilBert Name Entity Recognition Tags](images/Transformer/NameEntityRecognition_tags.png?raw=true "DistilBert Name Entity Recognition Tags")
+- Training history:
+  ![DistilBert Name Entity Recognition History](images/Transformer/Name_Entity_Recognition_history.png?raw=true "DistilBert Name Entity Recognition History")
+
+  ```
+  Accuracy: 93.1%. Always answering Empty: 83.5%
+                      precision    recall  f1-score   support
+
+        College Name       0.88      0.85      0.87       190
+  Companies worked at       0.58      0.39      0.47       204
+              Degree       0.81      0.90      0.85       160
+          Designation       0.82      0.69      0.75       176
+        Email Address       0.71      0.84      0.77       618
+      Graduation Year       0.44      0.35      0.39        40
+            Location       0.85      0.70      0.77        71
+                Name       0.84      1.00      0.91       102
+              Skills       0.83      0.81      0.82      1504
+  Years of Experience       0.18      0.13      0.15        15
+
+            micro avg       0.79      0.78      0.78      3080
+            macro avg       0.69      0.67      0.67      3080
+        weighted avg       0.78      0.78      0.78      3080
+  ```
 
 ### Question Answering
 

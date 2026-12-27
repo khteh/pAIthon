@@ -3,14 +3,43 @@ from pathlib import Path
 os.environ.setdefault("KERAS_BACKEND", "jax")
 import tensorflow as tf # tf.data, and the string tensors that TextVectorization reads
 from keras import ops, saving
+from keras.callbacks import LambdaCallback
 from keras.utils import plot_model, pad_sequences
 from keras.models import Sequential, load_model
 from keras.layers import Bidirectional, Dense, Input, LSTM, Embedding, TextVectorization, SpatialDropout1D
 from keras.losses import SparseCategoricalCrossentropy
 from keras.optimizers import Adam
+from sklearn.metrics import classification_report, f1_score
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotModelHistory
 from utils.TrainingUtils import CreateTensorBoardCallback, CreateCircuitBreakerCallback
+
+"""
+The two name entity recognition modules compared (Dec 2026):
+
+                                        Sequence/LSTM_NameEntityRecognition.py                   Transformer/NameEntityRecognition.py
+--------------------------------------  -------------------------------------------------------  ----------------------------------------------
+Data                                    Kaggle: 47,958 separate sentences, mostly news           219 résumés
+Training data                           33,570 sentences, 734,364 words                          177 résumés, 135,372 tokens
+Training entities                       78,271                                                   2,706
+Tags                                    8 types, as B- (begins) and I- (continues): 16 tags + O  10 types, 1 tag each: 10 tags + Empty
+Neighbouring entities of the same type  Stay separate: B- marks where the next one begins        Come out as one
+Outside any entity (test)               84.6% (O)                                                83.5% (Empty)
+Model                                   Word embedding + bidirectional LSTM                      DistilBERT (6 transformer layers) + Dense
+Weights                                 1.5 million, trained from scratch                        66.4 million, pretrained, then fine-tuned
+Saved model                             18 MB, with Adam's state                                 266 MB, without Adam's state
+Reads                                   Whole words split at spaces, case-sensitive              Word pieces and punctuation, lowercase only
+Words not seen in training              All become the same unknown word                         Cut into known pieces, e.g. accent ##ure
+Learning rate, batch size               0.001, 64                                                0.00001, 4
+Early stopping, best epoch              Validation macro F1, patience 10                         Validation macro F1, patience 10
+Best epoch / epochs run                 16 / 26                                                  35 / 45
+Test accuracy                           96.2%                                                    93.1%
+Test macro F1                           0.60 (0.46 when stopping by val_loss)                    0.67 (0.54 when stopping by val_loss)
+Test micro F1                           0.82 (0.82 when stopping by val_loss)                    0.78 (0.77 when stopping by val_loss)
+Weakest tags (F1)                       I-art 0.07, B-art 0.08, I-eve 0.16                       Years of Experience 0.15, Graduation Year 0.39
+
+The scores can't show which model is better: the data and the tags are different. A fair test would train both on the same data.
+"""
 
 @saving.register_keras_serializable()
 def masked_loss(y_true, y_pred):
@@ -150,8 +179,9 @@ class LSTM_NameEntityRecognition():
         self._learning_rate = learning_rate
         self._embedding_dim = embedding_dimension
         self._PrepareData()
-        # val_loss rather than val_masked_accuracy: the loss rises as soon as the model gets overconfident, while the accuracy, mostly "O" tags, barely moves
-        self._circuit_breaker = CreateCircuitBreakerCallback("val_loss", "min", 10)
+        # val_macro_f1 rather than val_loss: val_loss is lowest around epoch 6, before the model has learned the rare tags (artifacts, events, natural phenomena).
+        # Not val_masked_accuracy either: it's mostly about the "O" tags, and barely moves
+        self._circuit_breaker = CreateCircuitBreakerCallback("val_macro_f1", "max", 10)
         if self._model_path and len(self._model_path) and Path(self._model_path).exists() and Path(self._model_path).is_file():
             print(f"Using saved model {self._model_path}...") 
             self.model = load_model(self._model_path)
@@ -188,19 +218,73 @@ class LSTM_NameEntityRecognition():
             # https://github.com/tensorflow/tensorflow/issues/103397
             # The training sentences were never shuffled: fit(shuffle=True) is ignored for a tf.data.Dataset. Shuffle them here, with a new order every epoch.
             history = self.model.fit(self._train_dataset.shuffle(len(self._train_sentences), reshuffle_each_iteration=True).batch(self._batch_size),
-                                        validation_data = self._val_dataset.batch(self._batch_size), shuffle=False, epochs = epochs, validation_freq=1, callbacks=[tensorboard, self._circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
+                                        validation_data = self._val_dataset.batch(self._batch_size), shuffle=False, epochs = epochs, validation_freq=1, callbacks=[LambdaCallback(on_epoch_end=self._AddMacroF1), tensorboard, self._circuit_breaker]) # shuffle: Boolean, whether to shuffle the training data before each epoch. This argument is ignored when x is a generator or a tf.data.Dataset.
             PlotModelHistory("LSTM Name Entity Recognition", history)
             if self._model_path:
                 self.model.save(self._model_path)
                 print(f"Model saved to {self._model_path}.")
 
     def Evaluate(self):
+        """
+        Accuracy, and the precision, recall and F1 score of each tag, over the words of the test sentences. Most words are O, so accuracy alone says little:
+        a model which answers O for every word already reaches the accuracy printed next to the model's.
+
+        The model's accuracy in test set is: 0.9622. Always answering O: 0.8460
+                     precision    recall  f1-score   support
+
+               B-art      0.12      0.06      0.08        66
+               B-eve      0.42      0.27      0.33        37
+               B-geo      0.86      0.83      0.85      5567
+               B-gpe      0.96      0.95      0.95      2492
+               B-nat      0.62      0.45      0.53        33
+               B-org      0.71      0.71      0.71      3058
+               B-per      0.80      0.75      0.77      2478
+               B-tim      0.89      0.88      0.89      3105
+               I-art      0.10      0.06      0.07        35
+               I-eve      0.24      0.12      0.16        33
+               I-geo      0.78      0.77      0.77      1022
+               I-gpe      0.88      0.76      0.82        38
+               I-nat      0.50      0.30      0.38        10
+               I-org      0.79      0.75      0.77      2579
+               I-per      0.88      0.78      0.83      2521
+               I-tim      0.75      0.78      0.76       987
+
+           micro avg      0.83      0.80      0.82     24061
+           macro avg      0.64      0.58      0.60     24061
+        weighted avg      0.83      0.80      0.82     24061
+
+        support is the number of words in the test sentences whose true tag is the one in that row. It's the same column as in the résumé module, but this module counts whole words instead of tokens.
+        For example:
+        B-geo 5,567: in the 7,194 test sentences, 5,567 words are annotated as the beginning of a place.
+        I-nat 10: only 10 words are annotated as the continuation of a natural phenomenon.
+        24,061 in the average rows: all the words with a tag other than O. The test sentences have 156,234 words in total, and the other 132,173 are O, which the table leaves out.
+
+        It comes from the annotations, not from the model. That's why the support column is identical in your two runs, although the model changed.
+        It's useful in two ways:
+        1. To see how many words were found: recall × support. For B-geo, 0.83 × 5,567 is about 4,620 words found. For I-nat, 0.30 × 10 = 3 words found.
+        2. To see how far to trust a row: one more I-nat word found would raise its recall from 0.30 to 0.40. One more B-geo word would change nothing you can see. 
+           So the scores of the rare tags are only rough.
+        """
         # Convert the sentences into ids
         test_sentences_id = self._Vectorize(self._test_sentences)
         # Rename to prettify next function call
         y_true = self._test_label_vector
         y_pred = self.model.predict(test_sentences_id)
-        print(f"The model's accuracy in test set is: {float(ops.convert_to_numpy(masked_accuracy(y_true,y_pred))):.4f}")
+        real = y_true != -1 # -1: padding
+        truth = y_true[real]
+        predictions = y_pred.argmax(axis=-1)[real]
+        print(f"The model's accuracy in test set is: {float(ops.convert_to_numpy(masked_accuracy(y_true,y_pred))):.4f}. Always answering O: {(truth == self._tag_map['O']).mean():.4f}")
+        tags = [tag for tag in self._tags if tag != "O"]
+        print(classification_report(truth, predictions, labels=[self._tag_map[tag] for tag in tags], target_names=tags, zero_division=0))
+
+    def _AddMacroF1(self, epoch:int, logs:dict):
+        """
+        Runs after each epoch: adds val_macro_f1, the mean F1 score of the tags over the validation words, without O. Every tag counts the same, however rare it is.
+        """
+        predictions = self.model.predict(self._Vectorize(self._val_sentences), batch_size=self._batch_size, verbose=0).argmax(axis=-1)
+        real = self._val_label_vector != -1 # -1: padding
+        labels = [id for tag, id in self._tag_map.items() if tag != "O"]
+        logs["val_macro_f1"] = f1_score(self._val_label_vector[real], predictions[real], labels=labels, average="macro", zero_division=0)
 
     def Predict(self, sentence:str):
         """
@@ -242,6 +326,20 @@ class LSTM_NameEntityRecognition():
         return pred
        
     def _PrepareData(self):
+        """
+        Frequent tags                  Words    Rare tags                    Words
+        B-geo (place)                 26,343    B-art (artifact)               299
+        B-tim (time)                  14,219    B-eve (event)                  240
+        B-org (organization)          13,950    I-art                          232
+        I-per                         12,220    I-eve                          185
+        B-per (person)                11,980    B-nat (natural phenomenon)     137
+        I-org                         11,540    I-gpe                          137
+        B-gpe (geopolitical entity)   11,103    I-nat                           35
+        I-geo                          5,236
+        I-tim                          4,632
+        Total                        111,223    Total                        1,265
+                                     (98.9%)                                (1.1%)
+        """
         self._train_sentences = self._load_data(f'{self._path}/large/train/sentences.txt')
         self._train_labels = self._load_data(f'{self._path}/large/train/labels.txt')
 
