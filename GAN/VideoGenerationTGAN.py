@@ -15,7 +15,10 @@ from utils.TrainingMetricsPlot import PlotGANLossHistory
 rng = numpy.random.Generator(numpy.random.PCG64DXSM())
 
 LATENT_DIM = 100 # size of the latent vector z_c, and of each temporal vector
-FRAMES = 16      # frames in a video
+FRAMES = 32      # frames in a video
+# The image generator gets CONTENT_CHANNELS + MOTION_CHANNELS channels for each frame.
+CONTENT_CHANNELS = 480 # what is in the video: the same for all its frames
+MOTION_CHANNELS = 256  # what changes from frame to frame
 SIZE = 64        # height and width of a video, in pixels
 
 # The initial weights and the batch normalization settings
@@ -40,14 +43,14 @@ With all images created, our last step is to concatenate all of the images to fo
 class TemporalGenerator(Model):
     """
     ## The Temporal Generator G_t
-    Here we will be implementing our temporal generator. It transforms a vector in R{100} to multiple (16 to be exact) vectors in R{100}. 
+    Here we will be implementing our temporal generator. It transforms a vector in R{100} to multiple (32 to be exact) vectors in R{100}. 
     In TGAN they used a series of transposed 1D convolutions.
-    Input: (batch, 100). Output: (batch, 16, 100)
+    Input: (batch, 100). Output: (batch, 32, 100)
     """
     def __init__(self):
         super().__init__()
-        # Create a sequential model to turn one vector into 16: one time step with 100 channels, then the number of time steps doubles 4 times
-        # The generator turns 1 time step into 16 by doubling it 4 times (1 → 2 → 4 → 8 → 16)
+        # Create a sequential model to turn one vector into 32: one time step with 100 channels, then the number of time steps doubles 5 times
+        # The generator turns 1 time step into 32 by doubling it 5 times (1 → 2 → 4 → 8 → 16 → 32)
         # strides tells you what each does to the number of time steps: strides=1 keeps it, strides=2 doubles it.
         self.model = Sequential([
             Input(shape=(LATENT_DIM,)),
@@ -56,6 +59,9 @@ class TemporalGenerator(Model):
             BatchNormalization(**BATCH_NORM),
             ReLU(),
             Conv1DTranspose(256, kernel_size=4, strides=2, padding="same", kernel_initializer=XavierUniform()),
+            BatchNormalization(**BATCH_NORM),
+            ReLU(),
+            Conv1DTranspose(128, kernel_size=4, strides=2, padding="same", kernel_initializer=XavierUniform()),
             BatchNormalization(**BATCH_NORM),
             ReLU(),
             Conv1DTranspose(128, kernel_size=4, strides=2, padding="same", kernel_initializer=XavierUniform()),
@@ -74,12 +80,12 @@ class VideoGenerator(Model):
     """
     With our vector z_c generated, and our temporal vectors created, it is time to generate our individual images. 
     The first step is to map the two vectors into appropriate sizes to be fed into a transposed 2D convolutional kernel. 
-    This is done by a linear transformation with a nonlinearity. Each newly transformed vector is reshaped to a (4,4,256) tensor. 
+    This is done by a linear transformation with a nonlinearity. Each newly transformed vector is reshaped to a (4,4,channels) tensor. 
     In this shape the two sets of vectors are concatenated across the channel dimension.
     After the vectors are transformed, reshaped, and concatenated, it's finally time for us to make the images! 
     TGAN ensues with a generic image generator of multiple transposed 2D convolutions. After enough transposed convolutions, batchnorms, and ReLUs, the final two operations are a transposed convolution to 3 color channels and a tanh activation.
     Our last step is to alter the shape so that the tensor has time, height, width and color-channel dimensions. We now have a video!
-    Input: (batch, 100). Output: (batch, 16, SIZE, SIZE, 3), with pixels between -1 and 1
+    Input: (batch, 100). Output: (batch, 32, 64, 64, 3), with pixels between -1 and 1
     """
     def __init__(self):
         super().__init__()
@@ -89,24 +95,24 @@ class VideoGenerator(Model):
         # create a transformation for the temporal vectors: what changes from frame to frame
         self.fast = Sequential([
             Input(shape=(LATENT_DIM,)),
-            Dense(256 * 4**2, use_bias=False, kernel_initializer=SmallUniform()),
+            Dense(MOTION_CHANNELS * 4**2, use_bias=False, kernel_initializer=SmallUniform()),
             BatchNormalization(**BATCH_NORM),
             ReLU(),
-            Reshape((4, 4, 256))
+            Reshape((4, 4, MOTION_CHANNELS))
         ])
 
         # create a transformation for the content vector: what stays the same in the whole video
         self.slow = Sequential([
             Input(shape=(LATENT_DIM,)),
-            Dense(256 * 4**2, use_bias=False, kernel_initializer=SmallUniform()),
+            Dense(CONTENT_CHANNELS * 4**2, use_bias=False, kernel_initializer=SmallUniform()),
             BatchNormalization(**BATCH_NORM),
             ReLU(),
-            Reshape((4, 4, 256))
+            Reshape((4, 4, CONTENT_CHANNELS))
         ])
 
         # define the image generator: 4x4 -> 8x8 -> 16x16 -> 32x32 -> 64x64
         self.model = Sequential([
-            Input(shape=(4, 4, 512)),
+            Input(shape=(4, 4, CONTENT_CHANNELS + MOTION_CHANNELS)),
             Conv2DTranspose(256, kernel_size=4, strides=2, padding="same", use_bias=False, kernel_initializer=SmallUniform()),
             BatchNormalization(**BATCH_NORM),
             ReLU(),
@@ -123,10 +129,10 @@ class VideoGenerator(Model):
         ])
 
     def call(self, x, training=None):
-        # one temporal vector for each frame. The frames of all the videos go through the image generator as one batch of (batch * 16) images
+        # one temporal vector for each frame. The frames of all the videos go through the image generator as one batch of (batch * 32) images
         z_fast = ops.reshape(self.temp(x, training=training), (-1, LATENT_DIM))
         z_fast = self.fast(z_fast, training=training)
-        # the same content for the 16 frames of a video: v0 v0 ... v0 v1 v1 ... v1, the order of the frames in z_fast
+        # the same content for the 32 frames of a video: v0 v0 ... v0 v1 v1 ... v1, the order of the frames in z_fast
         z_slow = ops.repeat(self.slow(x, training=training), FRAMES, axis=0)
 
         # concatenate the temporal and content vectors
@@ -137,14 +143,24 @@ class VideoGenerator(Model):
 
 class VideoDiscriminator(Model):
     """
-    We're no longer operating on images, so now we need to rethink our discriminator. 2D convolutions won't work due to our time dimension, what should we do? 
+    2D convolutions won't work due to our time dimension.
     TGAN proposes a discriminator composed of a series of 3D convolutions and singular 2D convolution. From one video it produces a single score.
+
+    The video discriminator judges everything: does this look like a real video? It sees all 32 frames together, so it covers three things:
+
+    It checks	                                        Example of what it punishes
+    Appearance: is each frame a clear digit on black?	grey background, blobs, two digits at once, empty frames
+    Movement: does the digit move naturally?	        standing still, jumping, moving too fast
+    The video as a whole	                            a digit that fades or falls apart along the way
+
+    Nobody programmed these three points. It's only told "these videos are real, those are generated", and it finds whatever differences help it tell them apart.
+
     Once our discriminator performs inference on some samples the generated scores are then used in the WGAN formulation
-    Input: (batch, 16, SIZE, SIZE, 3). Output: (batch, 1)
+    Input: (batch, 32, 64, 64, 3). Output: (batch, 1)
     """
     def __init__(self):
         super().__init__()
-        # Each convolution halves the frames, the height and the width: (16, 64, 64) -> (1, 4, 4)
+        # Each of the first 4 convolutions halves the frames, the height and the width: (32, 64, 64) -> (2, 4, 4). The last one puts the 2 halves of the video together: (1, 4, 4)
         self.model3d = Sequential([
             Input(shape=(FRAMES, SIZE, SIZE, 3)),
             Conv3D(64, kernel_size=4, padding="same", strides=2, kernel_initializer=XavierNormal()),
@@ -158,6 +174,9 @@ class VideoDiscriminator(Model):
             Conv3D(512, kernel_size=4, padding="same", strides=2, kernel_initializer=XavierNormal()),
             BatchNormalization(**BATCH_NORM),
             LeakyReLU(0.2),
+            Conv3D(512, kernel_size=(2, 1, 1), padding="valid", kernel_initializer=XavierNormal()),
+            BatchNormalization(**BATCH_NORM),
+            LeakyReLU(0.2),
             Reshape((4, 4, 512)) # drop the time dimension, which is 1 by now
         ])
         self.conv2d = Conv2D(1, kernel_size=4, strides=1, padding="valid", kernel_initializer=XavierNormal())
@@ -168,10 +187,11 @@ class VideoDiscriminator(Model):
 class FramePairDiscriminator(Model):
     """
     The second discriminator. It sees only 2 frames of a video, at random times, and judges whether they show the same digit.
-    VideoDiscriminator sees all the 16 frames, but a digit that slowly turns into another one changes so little from frame to frame that it goes unnoticed.
+    It sees only the difference between its descriptions of two frames. If they match, it's satisfied, whatever they show.
+    VideoDiscriminator sees all the 32 frames, but a digit that slowly turns into another one changes so little from frame to frame that it goes unnoticed.
 
                         What each discriminator sees	What it's good at catching
-    TGAN, current one	all 16 frames	                unnatural strokes and movement
+    TGAN, current one	all 32 frames	                unnatural strokes and movement
     TGAN, new one	    only 2 frames of the video	    a digit that has changed
 
     1. Discriminator 1 learns to tell real videos from generated ones.
@@ -216,12 +236,12 @@ class FramePairDiscriminator(Model):
 def RandomFramePairs(videos, key):
     """
     Picks 2 different frames of each video, at random times. Not the first and the last frame: the digit could then change in the middle of the video and change back.
-    videos: (batch, 16, 64, 64, 3). Returns (batch, 2, 64, 64, 3)
+    videos: (batch, 32, 64, 64, 3). Returns (batch, 2, 64, 64, 3)
     """
     batch = videos.shape[0]
     first_key, gap_key = jax.random.split(key)
     first = jax.random.randint(first_key, (batch,), 0, FRAMES)
-    second = (first + jax.random.randint(gap_key, (batch,), 1, FRAMES)) % FRAMES # 1 to 15 frames later, starting again at 0 after the last frame, so it's never the same frame
+    second = (first + jax.random.randint(gap_key, (batch,), 1, FRAMES)) % FRAMES # 1 to 31 frames later, starting again at 0 after the last frame, so it's never the same frame
     index = ops.arange(batch)
     return ops.stack([videos[index, first], videos[index, second]], axis=1)
 
@@ -236,7 +256,7 @@ class MovingDigits:
         self._digits = (images.astype(numpy.float32) - 127.5) / 127.5
 
     def Batch(self, batch_size: int):
-        """Returns batch_size videos: (batch_size, 16, 64, 64, 3), with pixels between -1 and 1. The digits are grey, so the 3 colour channels are equal."""
+        """Returns batch_size videos: (batch_size, 32, 64, 64, 3), with pixels between -1 and 1. The digits are grey, so the 3 colour channels are equal."""
         digit_size = self._digits.shape[1]
         limit = SIZE - digit_size # the furthest that the top-left corner of a digit can go
         digits = self._digits[rng.integers(len(self._digits), size=batch_size)]
@@ -244,7 +264,7 @@ class MovingDigits:
         speed = rng.uniform(1, 4, (batch_size, 1))            # pixels per frame
         angle = rng.uniform(0, 2 * numpy.pi, (batch_size, 1))
         velocity = numpy.stack([speed * numpy.sin(angle), speed * numpy.cos(angle)], axis=-1) # (batch_size, 1, 2)
-        positions = start + velocity * numpy.arange(FRAMES)[None, :, None] # (batch_size, 16, 2), as if there were no edges
+        positions = start + velocity * numpy.arange(FRAMES)[None, :, None] # (batch_size, 32, 2), as if there were no edges
         # Bounce: fold the straight line back at 0 and at the limit
         positions = limit - numpy.abs(positions % (2 * limit) - limit)
         positions = numpy.rint(positions).astype(int)
@@ -262,15 +282,29 @@ class TGAN:
 
     Number	    What it is	                    Can you change it?
     16 videos	how many are shown in each GIF	yes, freely
-    16 frames	the length of each video	    not easily: the networks are built for it. The generator turns 1 time step into 16 by doubling it 4 times (1 → 2 → 4 → 8 → 16), and the discriminator halves it back to 1
+    32 frames	the length of each video	    not easily: the networks are built for it. The generator turns 1 time step into 32 by doubling it 5 times (1 → 2 → 4 → 8 → 16 → 32), and the discriminator halves it back to 1
     32 videos	the batch size: how many real 	yes, but more needs more GPU memory
                 and how many generated videos
                 are compared in each training step
+
+    _pair_weight is used to balance the loss ratio of the 2 discriminators:
+
+                                If the generator changes its video slightly, the score changes by
+    fake (video discriminator)	0.014
+    pair (pair discriminator)	0.044, about 3.2 times as much
+
+    Without a multiplier, changing the video to please the pair discriminator would pay off 3.2 times as much. 
+    The generator would mostly do that, and neglect the video discriminator. With the multiplier:
+
+    fake:  1.0 × 0.014 = 0.014
+    pair:  0.3 × 0.044 = 0.013     → about equal    
     """
     _title: str = None           # title of the loss history plot, which also names its file
     _output_dir: str = None      # where the videos go
+    _model_path: str = None     # saved .h5 files
     _checkpoint_path: str = None # start of the names of the saved models
     _batch_size: int = None
+    _parts: int = None           # number of parts that a batch is split into, to use less GPU memory. 1: the whole batch at once. See PARTS at the end of this file
     _epochs: int = None          # total number of epochs, including those of the runs that this one continues
     _steps_per_epoch: int = None # the videos are made on the fly, so an epoch is just a number of steps between two progress reports
     _clip_every: int = None      # number of steps between two singular value clippings
@@ -284,11 +318,14 @@ class TGAN:
     _p_optimizer = None
     _learning_rate: float = None
     _variables = None            # the variables of the 3 models and the 3 optimizers, in the order of the state in _MakeTrainStep()
-    def __init__(self, title: str, output_dir: str, checkpoint_path: str, batch_size: int, epochs: int, steps_per_epoch: int, learning_rate: float = 5e-5, clip_every: int = 5, pair_weight: float = 0.3):
+    def __init__(self, title: str, output_dir: str, model_path:str, checkpoint_path: str, batch_size: int, epochs: int, steps_per_epoch: int, learning_rate: float = 5e-5, clip_every: int = 5, pair_weight: float = 0.3, parts: int = 1):
         self._title = title
         self._output_dir = output_dir
+        self._model_path = model_path
         self._checkpoint_path = checkpoint_path
+        assert batch_size % parts == 0, f"{bcolors.FAIL}The batch size {batch_size} can't be split into {parts} equal parts{bcolors.DEFAULT}"
         self._batch_size = batch_size
+        self._parts = parts
         self._epochs = epochs
         self._steps_per_epoch = steps_per_epoch
         self._clip_every = clip_every
@@ -320,9 +357,9 @@ class TGAN:
         Returns 2 things: {file: model} for the weights of the 3 models, and the file of everything else that is needed to continue the training:
         the number of finished epochs, the losses, the noise vectors of the GIFs and the state of the optimizers.
         """
-        weights = {f"{self._checkpoint_path}_{name}.weights.h5": model for name, model in
+        weights = {f"{self._model_path}_{name}.weights.h5": model for name, model in
                    (("generator", self._generator), ("discriminator", self._discriminator), ("pair_discriminator", self._pair_discriminator))}
-        return weights, f"{self._checkpoint_path}_training.npz"
+        return weights, f"{self._checkpoint_path}.npz"
 
     def SaveCheckpoint(self, losses, z):
         """
@@ -330,15 +367,15 @@ class TGAN:
         z: the noise vectors of the GIFs
         Every file is written under a temporary name and then renamed, so a crash while saving never leaves a broken file.
         """
-        weights, training = self._CheckpointFiles()
+        weights, checkpoint_path = self._CheckpointFiles()
         for path, model in weights.items():
             temporary = path.replace(".weights.h5", "_tmp.weights.h5")
             model.save_weights(temporary)
             os.replace(temporary, path)
         optimizer_state = {f"{name}/{i:03d}": numpy.asarray(v.value) for name, optimizer in self._Optimizers().items() for i, v in enumerate(optimizer.variables)}
-        temporary = training.replace(".npz", "_tmp.npz")
+        temporary = checkpoint_path.replace(".npz", "_tmp.npz")
         numpy.savez(temporary, losses=numpy.asarray(losses, dtype=numpy.float32), z=z, **optimizer_state)
-        os.replace(temporary, training)
+        os.replace(temporary, checkpoint_path)
 
     def LoadCheckpoint(self):
         """
@@ -413,31 +450,58 @@ class TGAN:
         """
         generator, discriminator, pair_discriminator = self._generator, self._discriminator, self._pair_discriminator
 
-        def discriminator_loss(weights, other, model, real_input, fake_input):
-            """The same loss for both discriminators. They differ only in what they are given: whole videos, or 2 frames of each."""
-            real, other = model.stateless_call(weights, other, real_input, training=True) # scores of the real videos
-            fake, other = model.stateless_call(weights, other, fake_input, training=True) # scores of the generated videos
-            return self._DiscriminatorLoss(real, fake), other
+        def split(x):
+            """(batch, ...) -> (parts, batch / parts, ...)"""
+            return ops.reshape(x, (self._parts, -1) + x.shape[1:])
 
-        def generator_loss(g_weights, g_other, d_weights, d_other, p_weights, p_other, z, pair_key):
-            fakes, g_other = generator.stateless_call(g_weights, g_other, z, training=True)
-            fake, d_other = discriminator.stateless_call(d_weights, d_other, fakes, training=True)
-            pair, p_other = pair_discriminator.stateless_call(p_weights, p_other, RandomFramePairs(fakes, pair_key), training=True)
-            return self._GeneratorLoss(fake, pair), (g_other, d_other, p_other)
+        def mean_gradients(loss_function, weights, other, *inputs):
+            """
+            The loss and its gradients with respect to the weights, averaged over the parts of the batch. jax.lax.scan does the parts one after the other,
+            so the GPU memory only has to hold the intermediate results of one part. The weights are updated once, with the average, as with the whole batch at once.
+            The only difference is batch normalization, which uses the mean and variance of each part.
+            """
+            def one_part(carry, part):
+                total, other = carry
+                (loss, other), grads = jax.value_and_grad(loss_function, has_aux=True)(weights, other, *part)
+                return (jax.tree.map(ops.add, total, grads), other), loss
+            zeros = jax.tree.map(ops.zeros_like, weights)
+            (total, other), losses = jax.lax.scan(one_part, (zeros, other), tuple(split(x) for x in inputs))
+            return ops.mean(losses), other, jax.tree.map(lambda g: g / self._parts, total)
+
+        def discriminator_loss(model):
+            """The same loss for both discriminators. They differ only in what they are given: whole videos, or 2 frames of each."""
+            def loss(weights, other, real_input, fake_input):
+                real, other = model.stateless_call(weights, other, real_input, training=True) # scores of the real videos
+                fake, other = model.stateless_call(weights, other, fake_input, training=True) # scores of the generated videos
+                return self._DiscriminatorLoss(real, fake), other
+            return loss
+
+        def generate(g_weights, g_other, z):
+            def one_part(g_other, z):
+                fakes, g_other = generator.stateless_call(g_weights, g_other, z, training=True)
+                return g_other, fakes
+            g_other, fakes = jax.lax.scan(one_part, g_other, split(z))
+            return ops.reshape(fakes, (-1,) + fakes.shape[2:]), g_other
 
         def step(state, videos):
             g_weights, g_other, d_weights, d_other, p_weights, p_other, g_opt, d_opt, p_opt, key = state
             key, d_key, g_key, real_key, fake_key, pair_key = jax.random.split(key, 6)
             noise = lambda k: jax.random.uniform(k, (videos.shape[0], LATENT_DIM), minval=-1, maxval=1)
-            fakes, g_other = generator.stateless_call(g_weights, g_other, noise(d_key), training=True) # generated videos, from noise
+            fakes, g_other = generate(g_weights, g_other, noise(d_key)) # generated videos, from noise
 
             # Each discriminator learns on its own, from its own loss. They only meet in the generator's loss.
-            (d_loss, d_other), grads = jax.value_and_grad(discriminator_loss, has_aux=True)(d_weights, d_other, discriminator, videos, fakes)
+            d_loss, d_other, grads = mean_gradients(discriminator_loss(discriminator), d_weights, d_other, videos, fakes)
             d_weights, d_opt = self._d_optimizer.stateless_apply(d_opt, grads, d_weights)
-            (p_loss, p_other), grads = jax.value_and_grad(discriminator_loss, has_aux=True)(p_weights, p_other, pair_discriminator, RandomFramePairs(videos, real_key), RandomFramePairs(fakes, fake_key))
+            p_loss, p_other, grads = mean_gradients(discriminator_loss(pair_discriminator), p_weights, p_other, RandomFramePairs(videos, real_key), RandomFramePairs(fakes, fake_key))
             p_weights, p_opt = self._p_optimizer.stateless_apply(p_opt, grads, p_weights)
 
-            (g_loss, (g_other, d_other, p_other)), grads = jax.value_and_grad(generator_loss, has_aux=True)(g_weights, g_other, d_weights, d_other, p_weights, p_other, noise(g_key), pair_key)
+            def generator_loss(g_weights, other, z, pair_key):
+                g_other, d_other, p_other = other
+                fakes, g_other = generator.stateless_call(g_weights, g_other, z, training=True)
+                fake, d_other = discriminator.stateless_call(d_weights, d_other, fakes, training=True)
+                pair, p_other = pair_discriminator.stateless_call(p_weights, p_other, RandomFramePairs(fakes, pair_key[0]), training=True)
+                return self._GeneratorLoss(fake, pair), (g_other, d_other, p_other)
+            g_loss, (g_other, d_other, p_other), grads = mean_gradients(generator_loss, g_weights, (g_other, d_other, p_other), noise(g_key), jax.random.split(pair_key, self._parts))
             g_weights, g_opt = self._g_optimizer.stateless_apply(g_opt, grads, g_weights)
             return (g_weights, g_other, d_weights, d_other, p_weights, p_other, g_opt, d_opt, p_opt, key), g_loss, d_loss, p_loss
 
@@ -478,8 +542,12 @@ class TGAN:
         print(f"\n=== {self.Train.__name__} ===")
         losses = [] # (generator, discriminator, pair discriminator) of each epoch
         z = rng.uniform(-1, 1, (16, LATENT_DIM)).astype(numpy.float32)
-        if resume and Path(self._CheckpointFiles()[1]).exists():
-            losses, z = self.LoadCheckpoint()
+        weights, checkpoint_path = self._CheckpointFiles()
+        if resume:
+            if Path(checkpoint_path).exists():
+                losses, z = self.LoadCheckpoint()
+            elif any(Path(path).exists() for path in weights):
+                raise SystemExit(f"{bcolors.FAIL}Found trained models but no checkpoint {checkpoint_path}. Training from scratch would overwrite them. Move the models away first, or call Train(resume=False).{bcolors.DEFAULT}")
         if len(losses) >= self._epochs:
             print(f"All the {self._epochs} epochs are done already. Increase the number of epochs to train more.")
             return
@@ -492,7 +560,8 @@ class TGAN:
             for _ in tqdm(range(self._steps_per_epoch), desc=f"Epoch {epoch}/{self._epochs}", leave=False):
                 # makes 32 real videos and passes them to the training step:
                 state, g_loss, d_loss, p_loss = train_step(state, self._data.Batch(self._batch_size))
-                epoch_losses.append((g_loss, d_loss, p_loss))
+                # float() waits for the step to finish. Without it, JAX would already queue the next steps, whose videos take GPU memory too
+                epoch_losses.append((float(g_loss), float(d_loss), float(p_loss)))
                 if step % self._clip_every == 0:
                     state = (*state[:2], clip_step(state[2], state[3]), state[3], clip_pair_step(state[4], state[5]), *state[5:])
                 step += 1
@@ -527,20 +596,31 @@ def SaveVideoGrid(videos, n: int, path: str):
     grid = videos.reshape(n, n, t, h, w, c).transpose(2, 0, 3, 1, 4, 5).reshape(t, n * h, n * w, c)
     grid = ((grid + 1) / 2 * 255).astype(numpy.uint8)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    # fps=8 is the playback speed (frames per second), and 16 is the number of frames in the video. They don't need to match.
-    # The number of frames comes from list(grid), which has 16 pictures. All 16 are in the GIF.
+    # fps=8 is the playback speed (frames per second), and 32 is the number of frames in the video. They don't need to match.
+    # The number of frames comes from list(grid), which has 32 pictures. All 32 are in the GIF.
     # fps=8 only says how long each picture stays on the screen: 1/8 of a second.
-    # So the GIF lasts 16 frames ÷ 8 frames per second = 2 seconds, then repeats.
+    # So the GIF lasts 32 frames ÷ 8 frames per second = 4 seconds, then repeats.
     ImageSequenceClip(list(grid), fps=8).write_gif(path, fps=8, logger=None)
 
 if __name__ == "__main__":
     BATCH_SIZE = 32
-    EPOCHS = 40 # in total. Run again with a higher number to continue the training
+    # PARTS exists only to save GPU memory: a batch is processed in PARTS equal parts, one after the other, and their gradients are averaged before the weights are updated.
+    # On a GPU with more memory, set PARTS = 1 to process the whole batch at once. Nothing else has to change.
+    # Memory that a training step needs for 32 videos of 32 frames (measured on the CPU, the GPU may need a little more):
+    #   PARTS   memory   GPU
+    #   1       3.4 GB   at least 6 GB, because InitializeGPU() lets JAX use 75% of the GPU memory. An RTX A2000 with 4 GB ran out of memory, even when JAX could use 95%
+    #   2       1.8 GB   4 GB
+    #   4       1.0 GB   for a larger BATCH_SIZE or more FRAMES
+    # The memory grows in proportion to BATCH_SIZE / PARTS and to FRAMES. BATCH_SIZE must be a multiple of PARTS.
+    # Don't make the parts too small: batch normalization uses the mean and variance of each part, and with 1 video in a part the generator learns nothing.
+    PARTS = 2
+    EPOCHS = 60 # in total. Run again with a higher number to continue the training
     STEPS_PER_EPOCH = 500
-    output_dir = "output/TGAN"
+    output_dir = f"output/TGAN_{FRAMES}_frames"
     Path("models").mkdir(parents=True, exist_ok=True)
+    Path("checkpoints").mkdir(parents=True, exist_ok=True)
     InitializeGPU()
-    tgan = TGAN("TGAN Moving Digits", output_dir, "models/TGAN", BATCH_SIZE, EPOCHS, STEPS_PER_EPOCH)
+    tgan = TGAN(f"TGAN Moving Digits {FRAMES} frames", output_dir, f"models/TGAN_{FRAMES}_frames", f"checkpoints/TGAN_{FRAMES}_frames", BATCH_SIZE, EPOCHS, STEPS_PER_EPOCH, parts=PARTS)
     # what the generated videos should look like. No neural network is involved in this file, and the training doesn't read it. 
     # It's only there for you, to compare with the generator's results:
     SaveVideoGrid(tgan._data.Batch(16), 4, f"{output_dir}/TGAN_real.gif")
