@@ -415,10 +415,10 @@ What it shows:
 
 #### Comparisons
 
-|                                          |       | Exact match F1 | Right answers |
-| :--------------------------------------- | ----: | -------------: | ------------: |
-| QuestionAnswering (from scratch)         |  0.8% |           2.9% |      about 47 |
-| DistilBERTQuestionAnswering (pretrained) | 76.0% |          84.5% |   about 4,505 |
+|                                          | Exact match |    F1 | Right answers |
+| :--------------------------------------- | ----------: | ----: | ------------: |
+| QuestionAnswering (from scratch)         |        0.8% |  2.9% |      about 47 |
+| DistilBERTQuestionAnswering (pretrained) |       76.0% | 84.5% |   about 4,505 |
 
 Both example questions show the difference:
 
