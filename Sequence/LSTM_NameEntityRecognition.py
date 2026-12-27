@@ -39,6 +39,42 @@ Test micro F1                           0.82 (0.82 when stopping by val_loss)   
 Weakest tags (F1)                       I-art 0.07, B-art 0.08, I-eve 0.16                       Years of Experience 0.15, Graduation Year 0.39
 
 The scores can't show which model is better: the data and the tags are different. A fair test would train both on the same data.
+
+The differences that matter
+1. Pretraining: DistilBERT already knows a lot about English before it sees a résumé, which is why 177 are enough to reach 0.70. The LSTM learns every word from zero, so it needs its large dataset.
+2. Unknown words: 
+   - The LSTM turns every word it never saw in training into the same "unknown" token. That's 2.2% of the test words, but 6.7% of the words inside entities, because names are often rare.
+     Of the test words that are part of an entity (their true tag isn't O), 6.7% never appeared in the training data. The LSTM turns each of those into the same "unknown" word.
+   - DistilBERT cuts such a word into known pieces (accent + ##ure).
+3. Neighbouring entities: here the LSTM module is better. Its tags mark where an entity begins (B-per) and continues (I-per), so two people in a row stay separate. In the résumé module they come out as one.
+4. Punctuation: the LSTM module splits only at spaces, so your text must have them around punctuation: Miami , and not Miami,. DistilBERT's tokenizer handles this itself.
+5. Label quality: the résumé annotations are inconsistent, as we saw with "Years of Experience". I haven't checked the quality of the Kaggle labels.
+
+Which one is better?
+Their scores can't answer that, because the data and the tags are different. A fair test would train DistilBERT on the Kaggle sentences and compare both on the same test set. I'd expect DistilBERT to win, at the cost of a slower and much larger model, but I haven't tested it.
+As a rule: with little labelled data, use the pretrained model. With lots of data and a need for a small, fast model, the LSTM is reasonable.
+
+Take "Sharon Floyd flew to Miami on Friday":
+
+Words inside an entity: Sharon, Floyd, Miami, Friday
+Words outside any entity (O): flew, to, on
+
+These are the numbers for the test sentences:
+
+Test words	How many	Never seen in training	Share
+Inside an entity	24,061	about 1,600	6.7%
+Outside any entity (O)	132,173	about 1,780	1.3%
+All words	156,234	about 3,380	2.2%
+
+So an entity word is about 5 times as likely to be unknown as an O word. That makes sense: O words are mostly common ones like "to", "on" and "said", which the training data is full of. Entity words are often names, and there are always names that the training data doesn't have.
+
+Why it matters: the entity words are exactly the ones the model has to find. Suppose "Floyd" isn't in the training data. The LSTM then sees:
+
+Sharon [unknown] flew to Miami on Friday
+
+It can still guess the tag from the words around it, since "Sharon" before and "flew" after suggest a person. But the word itself no longer tells it anything.
+
+DistilBERT doesn't have this problem to the same degree. It cuts a word it doesn't know into smaller pieces that it does know, so some information about the word remains.
 """
 
 @saving.register_keras_serializable()
