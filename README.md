@@ -541,11 +541,10 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 - Q-Network and it can be trained by adjusting its weights at each iteration to minimize the mean-squared error in the Bellman equation.
 - Use techniques which consist of a **_Target Network_** and **_Experience Replay_** to stabilize the reinforcement learning of action-value functions estimation.
   ![Q-Network](images/ReinforcementLearning/lunar_lander_model.png?raw=true "Q-Network")
-
 - The total point history along with the moving average:
   ![Q-Network history](images/ReinforcementLearning/lunar_lander_history.png?raw=true "Q-Network history")
-
 - The result:
+
   ![Q-Network result](images/ReinforcementLearning/lunar_lander.gif?raw=true "Q-Network result")
 
 ## Harvard Extended CS50 course works
