@@ -74,6 +74,7 @@ def InitializeGPU():
     https://www.tensorflow.org/api_docs/python/tf/config/experimental/set_memory_growth
     https://www.tensorflow.org/guide/gpu
     https://docs.jax.dev/en/latest/gpu_memory_allocation.html
+    https://raw.githubusercontent.com/NVIDIA/open-gpu-kernel-modules/main/src/common/sdk/nvidia/inc/nvstatuscodes.h
     """
     if _BACKEND == "jax":
         _hide_gpus_from_tensorflow()
