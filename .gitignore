@@ -18,7 +18,7 @@ data/QuestionAnswering/*/cache-*.arrow
 models/*
 
 # Pretrained downloads that the code only loads: keep in git
-!models/vgg19_weights_tf_dim_ordering_tf_kernels_notop.h5
+!models/vgg19_torchvision_notop.weights.h5
 !models/densenet.hdf5
 !models/pretrained_model.h5
 !models/trigger_word_detection.h5
