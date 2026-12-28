@@ -12,7 +12,6 @@ if keras.config.backend() != "jax":
                        "Import GAN.GauGAN before anything else that imports keras, or export KERAS_BACKEND=jax.")
 from tqdm import tqdm
 from keras import ops
-from keras.applications.vgg19 import VGG19
 from keras.models import Sequential, Model
 from keras.layers import Conv2D, ReLU, Flatten, Dense, Reshape, BatchNormalization, GroupNormalization, AveragePooling2D, Layer, SpectralNormalization, UpSampling2D, LeakyReLU, ZeroPadding2D
 from keras.optimizers import Adam
@@ -21,6 +20,7 @@ from PIL import Image as PILImage
 from .CityscapesDataGenerator import GauGANCityscapeDataGenerator
 from utils.Image import show_tensor_images
 from utils.GPU import InitializeGPU, UseCPU
+from utils.VGG19 import VGG19Features, vgg_loss, TORCHVISION_VGG19
 from utils.TrainingMetricsPlot import HistoryPlotFile # importing it also sets the shared ggplot style
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
@@ -28,8 +28,6 @@ from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
 DEFAULT_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint.npz")
-# torchvision's ImageNet VGG19 converted to Keras (ConvertVGG19TorchToKeras.py): the network the official SPADE code uses for its VGG loss
-TORCHVISION_VGG19 = os.path.join("models", "vgg19_torchvision_notop.weights.h5")
 # The generator loss is the sum of these weighted terms (see Loss.__call__)
 G_LOSS_TERMS = ("adversarial", "feature_matching", "vgg", "kl")
 VAL_DIRS = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
@@ -490,59 +488,6 @@ class GauGAN(Model):
     def d_variables(self):
         return self.discriminator.trainable_variables
 
-class _VGG19(Model):
-    '''
-    VGG19 Class
-    Wrapper for pretrained VGG19 to output intermediate feature maps (relu1_1, relu2_1, relu3_1, relu4_1, relu5_1).
-    Input: images in [-1, 1], channels-last.
-    weights:
-      a .weights.h5 file (default TORCHVISION_VGG19): torchvision's VGG19 converted to Keras. Images in [-1, 1] go in
-          directly, exactly as in the official SPADE code, so the VGG loss has the size the paper's loss weights were tuned for.
-      'imagenet' or the Keras .h5 file: Keras's VGG19, ported from the original Caffe model. It expects 0-255 BGR minus the
-          ImageNet mean, and its features are ~150x larger, so the VGG term outweighs the other loss terms (measured with
-          CompareVGGScale.py). Kept for comparison and for older checkpoints.
-      None: random weights, for tests only.
-
-    imagenet_bgr_mean = [103.939, 116.779, 123.68]:
-    They're the average blue, green and red pixel values (0–255 scale) of the ImageNet training images, copied them from Keras: keras.applications.vgg19.preprocess_input uses this exact list in its "caffe" mode.
-    Where they originally come from: the Oxford team that created VGG (Simonyan and Zisserman, 2014) subtracted the training set's mean RGB value from every pixel, and that was their only preprocessing. 
-    Keras's VGG19 weights are a port of that network, so its inputs need the same subtraction.
-
-    Why the order is blue, green, red: the original was trained in Caffe, which loaded images as BGR. That's why the code flips the channels before subtracting:
-
-    x = ops.flip((x + 1.0) * 127.5, axis=-1) - mean   # [-1, 1] RGB -> [0, 255] BGR -> mean-subtracted
-
-    You may know them in another form: PyTorch's ImageNet mean, [0.485, 0.456, 0.406], is almost the same thing in RGB order on a 0–1 scale. Multiplied by 255 and reversed, it gives [103.53, 116.28, 123.67]. 
-    The small differences are because the two were computed separately.
-
-    Your current run doesn't use them. They apply only when _VGG19 loads Keras's own weights (setup == "keras-caffe"). The default here is the converted torchvision file, which takes images in [-1, 1] directly, 
-    as the official SPADE code does. The attribute is only there so you can still switch back with vgg_weights='imagenet' to compare.
-    '''
-    feature_layers = ['block1_conv1', 'block2_conv1', 'block3_conv1', 'block4_conv1', 'block5_conv1']
-    imagenet_bgr_mean = [103.939, 116.779, 123.68]
-    def __init__(self, weights=TORCHVISION_VGG19, **kwargs):
-        kwargs.setdefault('name', 'vgg19_features')
-        super().__init__(**kwargs)
-        if isinstance(weights, str) and weights.endswith(".weights.h5"):
-            if not os.path.exists(weights):
-                raise FileNotFoundError(f"{weights} not found. Create it once with ConvertVGG19TorchToKeras.py:\n"
-                                        f"  uv run ConvertVGG19TorchToKeras.py --out {os.path.abspath(weights)}")
-            vgg = VGG19(weights=None, include_top=False)
-            vgg.load_weights(weights)
-            self.setup = "torchvision"   # images in [-1, 1] fed directly
-        else:
-            vgg = VGG19(weights=weights, include_top=False)
-            self.setup = "keras-caffe" if weights is not None else "random"
-        vgg.trainable = False
-        self.features = Model(inputs=vgg.input, outputs=[vgg.get_layer(name).output for name in self.feature_layers])
-        self.features.trainable = False
-
-    def call(self, x):
-        if self.setup == "keras-caffe":
-            # Same as keras.applications.vgg19.preprocess_input: [-1, 1] RGB -> [0, 255] BGR -> mean-subtracted
-            x = ops.flip((x + 1.0) * 127.5, axis=-1) - ops.convert_to_tensor(self.imagenet_bgr_mean, dtype=x.dtype)
-        return self.features(x, training=False)
-
 class Loss():
     '''
     Loss Class
@@ -558,11 +503,10 @@ class Loss():
         lambda2: weight for vgg perceptual loss, a float
         lambda3: weight for KLD loss, a float
         norm_weight_to_one: whether to normalize weights to (0, 1], a bool
-        vgg_weights: weights for the VGG19 perceptual-loss network: TORCHVISION_VGG19 (default, as in the official code), 'imagenet' or None (random, for testing only); see _VGG19
+        vgg_weights: weights for the VGG19 perceptual-loss network: TORCHVISION_VGG19 (default, as in the official code), 'imagenet' or None (random, for testing only); see utils/VGG19.py
     '''
     def __init__(self, lambda1=10., lambda2=10., lambda3=0.05, norm_weight_to_one=True, vgg_weights=TORCHVISION_VGG19):
-        self.vgg = _VGG19(weights=vgg_weights)
-        self.vgg_weights = [1.0/32, 1.0/16, 1.0/8, 1.0/4, 1.0]
+        self.vgg = VGG19Features(weights=vgg_weights)
 
         lambda0 = 1.0
         # Keep ratio of composite loss, but scale down max to 1.0
@@ -607,18 +551,6 @@ class Loss():
                 fm_loss += ops.mean(ops.abs(ops.stop_gradient(real_feature) - fake_feature))
         return fm_loss
 
-    def vgg_loss(self, x_real, x_fake):
-        """
-        NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
-        """
-        vgg_real = self.vgg(x_real)
-        vgg_fake = self.vgg(x_fake)
-
-        vgg_loss = 0.0
-        for real, fake, weight in zip(vgg_real, vgg_fake, self.vgg_weights):
-            vgg_loss += weight * ops.mean(ops.abs(ops.stop_gradient(real) - fake))
-        return vgg_loss
-
     def __call__(self, x_real, label_map, gaugan, training=True, kl_scale=1.0):
         '''
         Function that computes the forward pass and total loss for GauGAN.
@@ -637,7 +569,7 @@ class Loss():
         g_terms = {
             "adversarial": self.lambda0 * self.g_adv_loss(fake_preds_for_g),
             "feature_matching": self.lambda1 * self.fm_loss(real_preds_for_d, fake_preds_for_g) / gaugan.n_disc,
-            "vgg": self.lambda2 * self.vgg_loss(x_real, x_fake),
+            "vgg": self.lambda2 * vgg_loss(self.vgg, x_real, x_fake),
             "kl": kl_scale * self.lambda3 * self.kld_loss(mu, logvar),
         }
         g_loss = sum(g_terms[name] for name in G_LOSS_TERMS)

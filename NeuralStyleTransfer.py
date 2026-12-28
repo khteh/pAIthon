@@ -6,42 +6,11 @@ from pathlib import Path
 from PIL import Image
 from tqdm import tqdm
 from keras import ops
-from keras.models import Model
 from keras.optimizers import Adam
 from keras.optimizers.schedules import CosineDecay
-from keras.applications.vgg19 import VGG19
 from utils.FigureUtils import SaveOrShow
 from utils.GPU import InitializeGPU
-# torchvision's ImageNet VGG19 converted to Keras (tools/ConvertVGG19TorchToKeras.py): the same file as GauGAN's VGG loss uses
-TORCHVISION_VGG19 = os.path.join("models", "vgg19_torchvision_notop.weights.h5")
-class _VGG19(Model):
-    '''
-    VGG19 Class
-    Wrapper for pretrained VGG19 to output the activations of the given layers, in the same order.
-    Use the eponymously named VGG network from the [original NST paper](https://arxiv.org/abs/1508.06576) published by the Visual Geometry Group at University of Oxford in 2014. Specifically, you'll use VGG-19, a 19-layer version of the VGG network. 
-    This model has already been trained on the very large ImageNet database, and has learned to recognize a variety of low level features (at the shallower layers) and high level features (at the deeper layers). 
-    Input: RGB images in [0, 1], channels-last.
-    Adapted from GauGAN's _VGG19, with two differences: the layers are an argument, because the content cost needs block5_conv4 as well, and
-    the images are normalized with ImageNet's mean and standard deviation, as torchvision's VGG19 was trained. GauGAN leaves that out on purpose, to match the official SPADE code.
-    '''
-    # Mean and standard deviation of ImageNet's pixels in [0, 1], per channel (R, G, B). The weights were trained by torchvision on images normalized with exactly these values.
-    # Converting the file to Keras only reordered the kernels' axes, so the network still expects this input: don't tune these numbers.
-    imagenet_mean = [0.485, 0.456, 0.406]
-    imagenet_std = [0.229, 0.224, 0.225]
-    def __init__(self, feature_layers, weights=TORCHVISION_VGG19, **kwargs):
-        kwargs.setdefault('name', 'vgg19_features')
-        super().__init__(**kwargs)
-        if not os.path.exists(weights):
-            raise FileNotFoundError(f"{weights} not found. Create it once with tools/ConvertVGG19TorchToKeras.py:\n"
-                                    f"  uv run tools/ConvertVGG19TorchToKeras.py --out {os.path.abspath(weights)}")
-        vgg = VGG19(weights=None, include_top=False)
-        vgg.load_weights(weights)
-        self.features = Model(inputs=vgg.input, outputs=[vgg.get_layer(name).output for name in feature_layers])
-        self.features.trainable = False
-
-    def call(self, x):
-        x = (x - ops.convert_to_tensor(self.imagenet_mean, dtype=x.dtype)) / ops.convert_to_tensor(self.imagenet_std, dtype=x.dtype)
-        return self.features(x, training=False)
+from utils.VGG19 import VGG19Features
 
 class NeuralStyleTransfer():
     """
@@ -73,7 +42,7 @@ class NeuralStyleTransfer():
     _learning_rate: float = None
     _alpha: float = None # weight of the content cost
     _beta: float = None # weight of the style cost
-    _vgg: _VGG19 = None
+    _vgg: VGG19Features = None
     def __init__(self, path:str, content_path:str, style_path:str, image_size:int, learning_rate:float = 0.01, alpha:float = 10, beta:float = 40):
         self._img_size = image_size
         self._output_dir = path
@@ -84,7 +53,7 @@ class NeuralStyleTransfer():
         self._beta = beta
         Path(self._output_dir).mkdir(parents=True, exist_ok=True)
         # The model outputs the activations of the STYLE_LAYERS, then of the content layer
-        self._vgg = _VGG19([name for name, _ in self.STYLE_LAYERS] + [self.CONTENT_LAYER])
+        self._vgg = VGG19Features([name for name, _ in self.STYLE_LAYERS] + [self.CONTENT_LAYER], normalize=True)
 
     def Train(self, epochs:int):
         """

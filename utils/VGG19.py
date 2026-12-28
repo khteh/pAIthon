@@ -1,0 +1,95 @@
+"""
+Pretrained VGG19 as a feature extractor, shared by GAN/GauGAN.py, GAN/Pix2PixHD.py and NeuralStyleTransfer.py.
+Importing this module imports keras, so choose the backend (KERAS_BACKEND) before.
+"""
+import os
+from keras import ops
+from keras.applications.vgg19 import VGG19
+from keras.models import Model
+
+# torchvision's ImageNet VGG19 converted to Keras (tools/ConvertVGG19TorchToKeras.py): the network the official SPADE code uses for its VGG loss
+TORCHVISION_VGG19 = os.path.join("models", "vgg19_torchvision_notop.weights.h5")
+# The layers that vgg_loss compares (relu1_1, relu2_1, relu3_1, relu4_1, relu5_1), and the weight of each. The deeper the layer, the more it counts.
+VGG_LOSS_LAYERS = ('block1_conv1', 'block2_conv1', 'block3_conv1', 'block4_conv1', 'block5_conv1')
+VGG_LOSS_WEIGHTS = (1.0/32, 1.0/16, 1.0/8, 1.0/4, 1.0)
+
+class VGG19Features(Model):
+    '''
+    Wrapper for pretrained VGG19 to output the activations of the given layers, in the same order.
+    VGG-19 is a 19-layer version of the VGG network, published by the Visual Geometry Group at University of Oxford in 2014. It has already been trained on the very large ImageNet database,
+    and has learned to recognize a variety of low level features (at the shallower layers) and high level features (at the deeper layers). It is frozen: training never changes it.
+    The [original NST paper](https://arxiv.org/abs/1508.06576) uses the same network.
+
+    Input: RGB images, channels-last. The range depends on normalize:
+        normalize   Input range   Used by                What happens to the images
+        False       [-1, 1]       GauGAN, Pix2PixHD      Fed in directly, exactly as in the official SPADE code, so the VGG loss has the size the paper's loss weights were tuned for
+        True        [0, 1]        NeuralStyleTransfer    Normalized with ImageNet's mean and standard deviation, as torchvision's VGG19 was trained
+
+    Values:
+        feature_layers: names of the layers to output, a list. Default: the five layers of vgg_loss
+        weights:
+            a .weights.h5 file (default TORCHVISION_VGG19): torchvision's VGG19 converted to Keras
+            'imagenet' or the Keras .h5 file: Keras's VGG19, ported from the original Caffe model. It expects 0-255 BGR minus the
+                ImageNet mean, and its features are ~150x larger, so the VGG term outweighs the other loss terms (measured with
+                tools/CompareVGGScale.py). Kept for comparison and for older checkpoints. Only with normalize=False.
+            None: random weights, for tests only
+        normalize: see the table above, a bool
+
+    imagenet_bgr_mean = [103.939, 116.779, 123.68]:
+    They're the average blue, green and red pixel values (0–255 scale) of the ImageNet training images, copied from Keras: keras.applications.vgg19.preprocess_input uses this exact list in its "caffe" mode.
+    Where they originally come from: the Oxford team that created VGG (Simonyan and Zisserman, 2014) subtracted the training set's mean RGB value from every pixel, and that was their only preprocessing.
+    Keras's VGG19 weights are a port of that network, so its inputs need the same subtraction.
+
+    Why the order is blue, green, red: the original was trained in Caffe, which loaded images as BGR. That's why the code flips the channels before subtracting:
+
+    x = ops.flip((x + 1.0) * 127.5, axis=-1) - mean   # [-1, 1] RGB -> [0, 255] BGR -> mean-subtracted
+
+    You may know them in another form: PyTorch's ImageNet mean, [0.485, 0.456, 0.406], is almost the same thing in RGB order on a 0–1 scale. Multiplied by 255 and reversed, it gives [103.53, 116.28, 123.67].
+    The small differences are because the two were computed separately.
+
+    They apply only when Keras's own weights are loaded (setup == "keras-caffe"). The default, the converted torchvision file, doesn't use them.
+    '''
+    imagenet_bgr_mean = [103.939, 116.779, 123.68]
+    # Mean and standard deviation of ImageNet's pixels in [0, 1], per channel (R, G, B). The weights were trained by torchvision on images normalized with exactly these values.
+    # Converting the file to Keras only reordered the kernels' axes, so the network still expects this input: don't tune these numbers.
+    imagenet_mean = [0.485, 0.456, 0.406]
+    imagenet_std = [0.229, 0.224, 0.225]
+    def __init__(self, feature_layers=VGG_LOSS_LAYERS, weights=TORCHVISION_VGG19, normalize=False, **kwargs):
+        kwargs.setdefault('name', 'vgg19_features')
+        super().__init__(**kwargs)
+        self.normalize = normalize
+        if isinstance(weights, str) and weights.endswith(".weights.h5"):
+            if not os.path.exists(weights):
+                raise FileNotFoundError(f"{weights} not found. Create it once with tools/ConvertVGG19TorchToKeras.py:\n"
+                                        f"  uv run tools/ConvertVGG19TorchToKeras.py --out {os.path.abspath(weights)}")
+            vgg = VGG19(weights=None, include_top=False)
+            vgg.load_weights(weights)
+            self.setup = "torchvision"
+        else:
+            vgg = VGG19(weights=weights, include_top=False)
+            self.setup = "keras-caffe" if weights is not None else "random"
+        if normalize and self.setup == "keras-caffe":
+            raise ValueError("normalize=True is for torchvision's weights. Keras's own weights need the preprocessing in call().")
+        self.features = Model(inputs=vgg.input, outputs=[vgg.get_layer(name).output for name in feature_layers])
+        self.features.trainable = False
+
+    def call(self, x):
+        if self.normalize:
+            x = (x - ops.convert_to_tensor(self.imagenet_mean, dtype=x.dtype)) / ops.convert_to_tensor(self.imagenet_std, dtype=x.dtype)
+        elif self.setup == "keras-caffe":
+            # Same as keras.applications.vgg19.preprocess_input: [-1, 1] RGB -> [0, 255] BGR -> mean-subtracted
+            x = ops.flip((x + 1.0) * 127.5, axis=-1) - ops.convert_to_tensor(self.imagenet_bgr_mean, dtype=x.dtype)
+        return self.features(x, training=False)
+
+def vgg_loss(vgg, x_real, x_fake):
+    """
+    Perceptual loss: how different the real and the generated images look to VGG19. For each of the five layers, the mean absolute difference
+    between the activations of both, times the layer's weight, summed. Only x_fake gets a gradient.
+    NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+
+    vgg: a VGG19Features with its default layers
+    """
+    loss = 0.0
+    for real, fake, weight in zip(vgg(x_real), vgg(x_fake), VGG_LOSS_WEIGHTS):
+        loss += weight * ops.mean(ops.abs(ops.stop_gradient(real) - fake))
+    return loss
