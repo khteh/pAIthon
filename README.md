@@ -535,6 +535,30 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 - The Generated images as the training epochs progress:
   ![Sine Wave GAN](images/GAN/sinewave_gan.gif?raw=true "Sine Wave GAN")
 
+### StyleGAN
+
+- Architecture:
+  ![StyleGAN Architecture](images/GAN/StyleGAN.gif?raw=true "StyleGAN Architecture")
+- How the generator turns one sample's noise vector into a picture. Shapes are (height, width, values per pixel):
+
+| Step                                                                                  | In the code              | Shape afterwards |
+| ------------------------------------------------------------------------------------- | ------------------------ | ---------------- |
+| Noise vector `z` → intermediate noise vector `w`, which sets the style in every block | `map`                    | (496)            |
+| Starting constant                                                                     | `starting_constant`      | (4, 4, 512)      |
+| First block: convolution, noise, AdaIN, LeakyReLU                                     | `block0`                 | (4, 4, 256)      |
+| Second block: the same, after enlarging to 8x8                                        | `block1` → `x_small`     | (8, 8, 256)      |
+| **Picture A**: becomes a picture first, then is enlarged                              |                          |                  |
+| 256 values → 3 colours                                                                | `block1_to_image`        | (8, 8, 3)        |
+| Scale up                                                                              | `upsample_to_match_size` | **(16, 16, 3)**  |
+| **Picture B**: starts again from `x_small`, is enlarged first, then becomes a picture |                          |                  |
+| Enlarge the feature map                                                               | `block2`: `upsample`     | (16, 16, 256)    |
+| Convolution, noise, AdaIN, LeakyReLU                                                  | the rest of `block2`     | (16, 16, 256)    |
+| 256 values → 3 colours                                                                | `block2_to_image`        | **(16, 16, 3)**  |
+| **Result**: `(1 - alpha) * A + alpha * B`                                             | `_lerp`                  | **(16, 16, 3)**  |
+
+- 10 untrained samples (columns) with alpha = 0, 0.25, 0.5, 0.75 and 1 (rows, top to bottom):
+  ![StyleGAN samples](images/StyleGAN/StyleGAN_images.png)
+
 ## Reinforcement Learning
 
 - https://gymnasium.farama.org/environments/box2d/lunar_lander
