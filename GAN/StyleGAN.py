@@ -193,6 +193,8 @@ class MicroStyleGANGeneratorBlock(Layer):
         # 5. Create a LeakyReLU activation with slope 0.2
         if self._use_upsample:
             self.upsample = UpSampling2D(factor, interpolation='bilinear') # size: The upsampling factors for rows and columns.
+        # The thin coloured lines around some images, clearest in column 3, are normal too. The convolutions fill the area outside the image with zeros (padding="same"), so the pixels at the edge come out differently.
+        # In an untrained network nothing corrects that.    
         self.conv = Conv2D(out_chan, kernel_size, padding="same")
         self.inject_noise = InjectNoise(out_chan)
         self.adain = AdaIN(out_chan, w_dim)
@@ -233,6 +235,9 @@ class MicroStyleGANGenerator(Model):
     However to reiterate, in practice, StyleGAN will slowly phase out the upsampled image by increasing the alpha parameter over many training steps, doing this process repeatedly with larger and larger alpha values until it is 1—at this point, 
     the combined image is solely comprised of the image from the generator block. This method of gradually training the generator increases the stability and fidelity of the model.
 
+    In StyleGAN_images.png, look down any column: the picture should go from smooth and blurry at the top to grainy at the bottom, with some of the same colours carrying through. 
+    The patterns differ on every run.
+    
     Where the output pictures come from:
     No photos are involved. The generator makes every picture from random numbers. Each column starts from its own list of 128 random numbers and goes through these steps:
     1. The generator turns the numbers into an 8x8 grid with 256 values per cell.
@@ -295,6 +300,9 @@ class MicroStyleGANGenerator(Model):
 
     How 256 values become 3 colours: each colour is a weighted sum of the pixel's 256 values, plus a constant. The weights are learned in training. 
     That's the Conv2D(out_chan, kernel_size=1) in the code.
+
+    The thin coloured lines around some images, clearest in column 3, are normal too. The convolutions fill the area outside the image with zeros (padding="same"), so the pixels at the edge come out differently.
+    In an untrained network nothing corrects that.    
     Values:
         z_dim: the dimension of the noise vector, a scalar
         map_hidden_dim: the mapping inner dimension, a scalar

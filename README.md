@@ -557,6 +557,7 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 | **Result**: `(1 - alpha) * A + alpha * B`                                             | `_lerp`                  | **(16, 16, 3)**  |
 
 - 10 untrained samples (columns) with alpha = 0, 0.25, 0.5, 0.75 and 1 (rows, top to bottom):
+  Look down any column: the picture should go from smooth and blurry at the top to grainy at the bottom, with some of the same colours carrying through.The patterns differ on every run.
   ![StyleGAN samples](images/GAN/StyleGAN_images.png)
 
 ## Reinforcement Learning
