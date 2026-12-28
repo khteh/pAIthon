@@ -1,4 +1,5 @@
 import numpy, pandas as pd
+from collections import Counter
 from pathlib import Path
 from utils.TermColour import bcolors
 from utils.UniVariatePlot import UniVariatePlot
@@ -57,6 +58,21 @@ def testZip():
     print(f"Manhattan distance: {c}")
     d = sum([abs(i- j) for i, j in zip(a, b)])
     print(f"Manhattan distance: {d}")
+    c, d = zip(*zip(a,b))
+    assert c == tuple(a), f"{bcolors.FAIL}Expect c ({c}) == {a}{bcolors.DEFAULT}"
+    assert d == tuple(b), f"{bcolors.FAIL}Expect d ({d}) == {b}{bcolors.DEFAULT}"
+
+def testCollectionsCounter():
+    print(f"\n=== {testCollectionsCounter.__name__} ===")
+    # Counter counts how often each word appears, and & keeps the smaller count of the two.
+    fruits1 = Counter(["apple", "banana", "apple", "orange", "apple"])
+    fruits2 = Counter(["orange", "pineapple", "apple", "orange", "apple"])
+    intersection = fruits1 & fruits2
+    print(f"fruits1: {fruits1}, fruits2: {fruits2}, intersection: {intersection}")
+    assert 2 == intersection["apple"], f"{bcolors.FAIL}Expect apple to have count of 2 but get {intersection["apple"]} instead!{bcolors.DEFAULT}"
+    assert 1 == intersection["orange"], f"{bcolors.FAIL}Expect orange to have count of 1 but get {intersection["orange"]} instead!{bcolors.DEFAULT}"
+    assert 0 == intersection["banana"], f"{bcolors.FAIL}Expect banana to have count of 0 but get {intersection["banana"]} instead!{bcolors.DEFAULT}"
+    assert 0 == intersection["pineapple"], f"{bcolors.FAIL}Expect pineapple to have count of 0 but get {intersection["pineapple"]} instead!{bcolors.DEFAULT}"
 
 def primary_diagonal(matrix):
     sum = 0
@@ -303,6 +319,7 @@ if __name__ == "__main__":
     permutations([0], list(range(1, len(portnames)))) # This will start the recursion with 0 ("PAN") as the first stop
     print(' '.join([portnames[i] for i in bestroute]) + " %.1f kg" % smallest)
     testZip()
+    testCollectionsCounter()
     matrix_sums()
     PathlibMkdirTest()
     #univariate_plot() This blocks
