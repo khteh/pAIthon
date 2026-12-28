@@ -1,28 +1,65 @@
-import glob, imageio, matplotlib.pyplot as plt, os, time
-import numpy, math, tensorflow as tf
-import matplotlib.pyplot as plt
-from tqdm import tqdm
-from pathlib import Path
-from utils.Image import CreateGIF, ShowImage
-from tensorflow.keras.initializers import Orthogonal
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Input, Conv2D, Activation, ReLU, Embedding, Dense, BatchNormalization, AveragePooling2D, MaxPool2D, Layer, SpectralNormalization, UpSampling2D
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras import layers, losses, optimizers, regularizers
-from tensorflow.keras.regularizers import l2
-from utils.GPU import InitializeGPU, UseCPU
-from utils.TrainingMetricsPlot import PlotGANLossHistory
-from numpy.random import Generator, PCG64DXSM
-rng = Generator(PCG64DXSM())
+import os
+# BigGAN runs on Keras 3. The backend must be chosen before anything imports keras.
+os.environ.setdefault("KERAS_BACKEND", "jax")
+import keras, numpy
+from keras import ops
+from keras.initializers import Orthogonal
+from keras.models import Model, Sequential
+from keras.layers import Input, Conv2D, Activation, ReLU, Embedding, Dense, BatchNormalization, AveragePooling2D, MaxPool2D, Layer, SpectralNormalization, UpSampling2D
+from keras.optimizers import Adam
+from keras.utils import plot_model
+from utils.GPU import UseCPU
+from utils.TermColour import bcolors
 
 def orthogonal_regularization(weight):
     '''
     Function for computing the orthogonal regularization term for a given weight matrix.
+
+    ## The Truncation Trick and Orthogonal Regularization
+    Truncates the range of values of random noise z. Truncation to values close to 0 increases fidelity but decreases variety. Truncation to values further from 0 does the opposite.
+    Truncation results in a different distribution of z values from the one seen in training, which can cause saturation artifacts. 
+    The authors address this by making G well-defined, or *smooth*, on the full distribution of z values.
+
+    To do this, they employ orthogonal regularization, first introduced in [Neural Photo Editing with Introspective Adversarial Networks](https://arxiv.org/abs/1609.07093) (Brock et al. 2017). 
+    The authors modify this regularization technique for BigGAN and formulate it as
+
+    R_beta(W) = beta||W_transpose * W dot (1 - I)||^2_F,
+
+    where 1 denotes a matrix of 1's. This regularization term removes the diagonal terms from the regularization and aims to minimize the pairwise cosine similarity between filters without constraining their norm.
+    Refer to the StyleGAN notebook for the truncation trick code.
+
+    weight: a Conv2D or Dense kernel. Keras stores the filters in the last dimension.
+    Returns the term without beta. It is 0 when all filters are orthogonal (perpendicular) to each other. Not called yet: this module doesn't train.
     '''
-    weight = weight.flatten(1)
-    return tf.norm(
-        tf.dot(weight, weight) * (tf.ones_like(weight) - tf.eye(weight.shape[0]))
-    )
+    weight = ops.reshape(weight, [-1, weight.shape[-1]])   # One column per filter
+    similarity = ops.matmul(ops.transpose(weight), weight) # (filters, filters): the dot product of each pair of filters
+    return ops.sum(ops.square(similarity * (1 - ops.eye(weight.shape[-1]))))
+
+def orthogonal_regularization_test():
+    '''
+    Tests orthogonal_regularization with weights whose result is known.
+    '''
+    print(f"\n=== {orthogonal_regularization_test.__name__} ===")
+    # 1. Orthogonal filters: every pair has a dot product of 0. The filters' lengths (1, 2 and 3) don't matter, because the diagonal is left out.
+    result = float(orthogonal_regularization(ops.convert_to_tensor(numpy.diag([1., 2., 3.]), dtype="float32")))
+    assert result == 0, f"{bcolors.FAIL}Orthogonal filters: expected 0, got {result}{bcolors.DEFAULT}"
+
+    # 2. Filters 0 and 1 are the same, filter 2 is orthogonal to both. The pairs (0, 1) and (1, 0) count 1 * 1 each: 2 in total.
+    weight = ops.convert_to_tensor([[1., 1., 0.], [0., 0., 1.]], dtype="float32") # One column per filter
+    result = float(orthogonal_regularization(weight))
+    assert result == 2, f"{bcolors.FAIL}Two identical filters: expected 2, got {result}{bcolors.DEFAULT}"
+
+    # 3. A random Conv2D kernel (height, width, input channels, filters), compared with the same sum written as a loop over all pairs of filters.
+    kernel = numpy.random.default_rng(0).normal(size=(3, 3, 4, 8)).astype("float32")
+    filters = kernel.reshape(-1, 8)
+    expected = sum(numpy.dot(filters[:, i], filters[:, j]) ** 2 for i in range(8) for j in range(8) if i != j)
+    result = float(orthogonal_regularization(ops.convert_to_tensor(kernel)))
+    assert numpy.isclose(result, expected, rtol=1e-4), f"{bcolors.FAIL}Random kernel: expected {expected}, got {result}{bcolors.DEFAULT}"
+
+    # 4. A Conv2D kernel created with the Orthogonal() initializer, as in this module. Not exactly 0 because of rounding.
+    result = float(orthogonal_regularization(Orthogonal(seed=0)((3, 3, 16, 32))))
+    assert result < 1e-6, f"{bcolors.FAIL}Orthogonal() kernel: expected almost 0, got {result}{bcolors.DEFAULT}"
+    print(f"{bcolors.OKGREEN}All tests passed!{bcolors.DEFAULT}")
 
 class ClassConditionalBatchNorm2d(Layer):
     '''
@@ -86,7 +123,8 @@ class AttentionBlock(Layer):
         self.phi = SpectralNormalization(Conv2D(channels // 8, kernel_size=1, padding="valid", use_bias=False, kernel_initializer=Orthogonal()))
         self.g = SpectralNormalization(Conv2D(channels // 2, kernel_size=1, padding="valid", use_bias=False, kernel_initializer=Orthogonal()))
         self.o = SpectralNormalization(Conv2D(channels, kernel_size=1, padding="valid", use_bias=False, kernel_initializer=Orthogonal()))
-        self.gamma = tf.Variable(0., requires_grad=True)
+        # A trainable weight. It starts at 0, so an untrained attention block returns its input unchanged.
+        self.gamma = self.add_weight(name="gamma", shape=(), initializer="zeros", trainable=True)
 
     def call(self, x):
         spatial_size = x.shape[1] * x.shape[2]
@@ -107,22 +145,22 @@ class AttentionBlock(Layer):
         tmp: (5, 64, 768)
         """
         # print(f"spatial_size: {spatial_size}, theta: {theta.shape}")
-        theta = tf.reshape(theta, [-1, spatial_size, self.channels // 8])
+        theta = ops.reshape(theta, [-1, spatial_size, self.channels // 8])
         # print(f"theta: {theta.shape}, phi: {phi.shape}")
-        phi = tf.reshape(phi, [-1, spatial_size // 4, self.channels // 8])
+        phi = ops.reshape(phi, [-1, spatial_size // 4, self.channels // 8])
         # print(f"phi: {phi.shape}, g: {g.shape}")
-        g = tf.reshape(g, [-1, spatial_size // 4, self.channels // 2])
+        g = ops.reshape(g, [-1, spatial_size // 4, self.channels // 2])
         # print(f"g: {g.shape}")
         # Compute dot product attention with query (theta) and key (phi) matrices
-        phi_transposed = tf.transpose(phi, perm=[0, 2, 1])
+        phi_transposed = ops.transpose(phi, axes=[0, 2, 1])
         # print(f"theta: {theta.shape}, phi: {phi.shape}, transposed: {phi_transposed.shape}, ")
-        beta = tf.nn.softmax(tf.matmul(theta, phi_transposed), axis=-1)
+        beta = ops.softmax(ops.matmul(theta, phi_transposed), axis=-1)
 
         # Compute scaled dot product attention with value (g) and attention (beta) matrices
         # print(f"g: {g.shape}, beta: {beta.shape}")
-        tmp = tf.matmul(beta, g)
+        tmp = ops.matmul(beta, g)
         # print(f"tmp: {tmp.shape}")
-        tmp = tf.reshape(tmp, [-1, x.shape[1], x.shape[2], self.channels // 2])
+        tmp = ops.reshape(tmp, [-1, x.shape[1], x.shape[2], self.channels // 2])
         o = self.o(tmp)
 
         # Apply gain and residual
@@ -192,11 +230,12 @@ class Generator():
     _base_channels: int = None
     _bottom_width:int = None
     _z_dim:int = None
+    _n_chunks: int = None
     _z_chunk_size: int = None
     _shared_dim:int = None
     shared_emb = None
     _classes:int = None
-    _g_blocks = []
+    _g_blocks = None
     _proj_z = None
     _proj_o = None
     model = None
@@ -209,15 +248,16 @@ class Generator():
         self._shared_dim = shared_dim
         self._classes = n_classes
  
-        n_chunks = 6    # 5 (generator blocks) + 1 (generator input)
-        self._z_chunk_size = z_dim // n_chunks
+        self._n_chunks = 6    # 5 (generator blocks) + 1 (generator input)
+        self._z_chunk_size = z_dim // self._n_chunks
  
         # No spectral normalization on embeddings, which authors observe to cripple the generator
-        self.shared_emb = Embedding(n_classes, shared_dim)
+        self.shared_emb = Embedding(n_classes, shared_dim, embeddings_initializer=Orthogonal())
  
         self._proj_z = Dense(16 * base_channels * bottom_width ** 2, kernel_initializer=Orthogonal())
 
-        # Can't use one big nn.Sequential since we are adding class+noise at each block
+        # Can't use one big Sequential since we are adding class+noise at each block
+        self._g_blocks = []
         self._g_blocks.append([
                 GResidualBlock(shared_dim + self._z_chunk_size, 16 * base_channels, 16 * base_channels),
                 AttentionBlock(16 * base_channels),
@@ -244,6 +284,9 @@ class Generator():
             SpectralNormalization(Conv2D(3, kernel_size=1, padding="valid", kernel_initializer=Orthogonal())),
             Activation("tanh")
         ])
+        z = Input(shape=(z_dim,), name="noise")
+        y = Input(shape=(shared_dim,), name="class_embedding")
+        self.model = Model([z, y], self.forward(z, y), name="Generator")
         self.optimizer = Adam(learning_rate=1e-4, beta_1=0.0, beta_2=0.999, epsilon=1e-6) # Intelligent gradient descent which automatically adjusts the learning rate (alpha) depending on the direction of the gradient descent.
 
     def forward(self, z, y):
@@ -254,14 +297,14 @@ class Generator():
             y should be class embeddings from self.shared_emb, not the raw class labels
         '''
         # Chunk z and concatenate to shared class embeddings
-        zs = tf.split(z, self._z_chunk_size, axis=1)
+        zs = ops.split(z, self._n_chunks, axis=1) # 6 chunks of 20 values each
         z = zs[0]
-        ys = [tf.concat([y, z], axis=1) for z in zs[1:]]
+        ys = [ops.concatenate([y, z], axis=1) for z in zs[1:]]
  
         # Project noise and reshape to feed through generator blocks
         h = self._proj_z(z)
         # print(f"h: {h.shape}")
-        h = tf.reshape(h, [h.shape[0], self._bottom_width, self._bottom_width, -1])
+        h = ops.reshape(h, [-1, self._bottom_width, self._bottom_width, 16 * self._base_channels])
         # print(f"h: {h.shape}")
 
         # Feed through generator blocks
@@ -275,11 +318,11 @@ class Generator():
 class DResidualBlock(Layer):
     '''
     Discriminator residual block, which is simpler than the generator's. Note that the last residual block does not apply downsampling.
-    1. h := relu-conv-relu-downsample(x)
+    1. h := relu-conv-relu-conv-downsample(x)
     2. x := conv-downsample(x)
 
     In the official BigGAN implementation, the architecture is slightly different for the first discriminator residual block, since it handles the raw image as input:
-    1. h := conv-relu-downsample(x)
+    1. h := conv-relu-conv-downsample(x)
     2. x := downsample-conv(x)
 
     After these two steps, you can return the residual connection h + x. You might notice that there is no class information in these residual blocks. 
@@ -310,7 +353,7 @@ class DResidualBlock(Layer):
 
     def build(self, input_shape):
         """
-        When creating custom Keras layers by subclassing tf.keras.layers.Layer, it is common practice to implement a build() method. 
+        When creating custom Keras layers by subclassing keras.layers.Layer, it is common practice to implement a build() method. 
         This method is where you define and create the layer's weights and biases, often depending on the input shape.
         """
         self._conv1 = SpectralNormalization(Conv2D(self._out_channels, kernel_size=3, padding="same", kernel_initializer=Orthogonal()))
@@ -339,9 +382,10 @@ class DResidualBlock(Layer):
 
     def call(self, x):
         # Apply preactivation if applicable
-        h = tf.nn.relu(x) if self._use_preactivation else x
+        h = ops.relu(x) if self._use_preactivation else x
         h = self._conv1(h)
         h = self._activation(h)
+        h = self._conv2(h) # The notebook creates conv2 but never calls it. The paper's block (Figure 15c) has both convolutions.
         if self._downsample:
             h = self._downsample_fn(h)
         return h + self._residual(x)
@@ -365,8 +409,8 @@ class Discriminator():
         self._base_channels = base_channels
         self._classes = n_classes
         # For adding class-conditional evidence
-        self.shared_emb = SpectralNormalization(Embedding(n_classes, 16 * base_channels))
-        self._d_blocks = Sequential([
+        self.shared_emb = SpectralNormalization(Embedding(n_classes, 16 * base_channels, embeddings_initializer=Orthogonal()))
+        self._d_blocks = [
             DResidualBlock(3, base_channels, downsample=True, use_preactivation=False),
             AttentionBlock(base_channels),
 
@@ -386,22 +430,29 @@ class Discriminator():
             AttentionBlock(16 * base_channels),
 
             ReLU(),
-        ])
+        ]
         self._proj_o = SpectralNormalization(Dense(1, kernel_initializer=Orthogonal()))
+        x = Input(shape=(128, 128, 3), name="image")
+        y = Input(shape=(), dtype="int32", name="class_label")
+        self.model = Model([x, y], self.forward(x, y), name="Discriminator")
         self.optimizer = Adam(learning_rate=4e-4, beta_1=0.0, beta_2=0.999, epsilon=1e-6)
 
     def forward(self, x, y=None):
-        h = self._d_blocks(x)
-        # print(f"h: {h.shape}") # h: (5, 24576)
-        h = tf.math.reduce_sum(h, axis=[1, 2])
-        # print(f"h: {h.shape} {type(h)}")# h: (5, 4, 4, 1536)
+        h = x
+        for d_block in self._d_blocks:
+            h = d_block(h)
+        # print(f"h: {h.shape}") # h: (5, 4, 4, 1536)
+        h = ops.sum(h, axis=[1, 2])
+        # print(f"h: {h.shape}") # h: (5, 1536)
         # Class-unconditional output
         uncond_out = self._proj_o(h)
         if y is None:
             return uncond_out
 
         # Class-conditional output
-        cond_out = tf.math.reduce_sum(tf.cast(self.shared_emb(y), tf.float32) * h, axis=-1, keepdims=True)
+        # SpectralNormalization casts its output to the type of its input. With integer labels, the embedding values, which are
+        # small fractions, would all become 0 and the class would have no effect. So the labels go in as float; Embedding casts them back to int.
+        cond_out = ops.sum(self.shared_emb(ops.cast(y, "float32")) * h, axis=-1, keepdims=True)
         return uncond_out + cond_out
     
 class BigGAN():
@@ -410,36 +461,48 @@ class BigGAN():
     BigGAN performs a conditional generation task, so unlike StyleGAN, it conditions on a certain class to generate results. 
     BigGAN is based mainly on empirical results and shows extremely good results when trained on ImageNet and its 1000 classes.
 
-    The authors propose a several changes that improve state-of-the-art Inception Score (IS) and Frechet Inception Distance (FID), including:
+    The authors propose several changes that improve state-of-the-art Inception Score (IS) and Frechet Inception Distance (FID), including:
     - **Increasing batch size by a factor of 8**, which improves IS by 46% and improves FID by 35%, but also induces complete mode collapse in training.
     - **Increasing the number of convolutional channels by 1.5x**, which improves IS by 21% and FID by 23%.
     - **Using shared class-conditional embeddings $c$ in BatchNorm layers**, which reduces the number of parameters and increases IS by 2% and FID by 4%.
     - **Adding skip connections from latent noise $z$** by concatenating chunks of $z$ to $c$. This improves IS by 1% and FID by 5%.
+
+    The weights of both networks take about 630 MB. The attention block does it: it compares every pixel with a 2x2-pooled copy of the image, and the generator's last block does that at 128x128:
+
+    Pixels	                                128 x 128 = 16,384
+    Pixels after pooling	                64 x 64 = 4,096
+    Attention scores per image	            16,384 x 4,096 = 67 million
+    Memory for 5 images, 4 bytes per score	1.34 GB    
     """
     _generator:Generator = None
-    _discrinimator:Discriminator = None
-    _checkpoint: tf.train.Checkpoint = None
-    n_classes:int = None
+    _discriminator:Discriminator = None
+    _classes:int = None
+    _z_dim:int = None
     def __init__(self, base_channels, z_dim, n_classes, shared_dim):
         self._classes = n_classes
+        self._z_dim = z_dim
         self._generator = Generator(base_channels=base_channels, bottom_width=4, z_dim=z_dim, shared_dim=shared_dim, n_classes=n_classes)
         self._discriminator = Discriminator(base_channels=base_channels, n_classes=n_classes)
-        """
-        self._checkpoint = tf.train.Checkpoint(generator_optimizer = self._generator.optimizer,
-                                        discriminator_optimizer = self._discriminator.optimizer,
-                                        generator = self._generator.model,
-                                        discriminator = self._discriminator.model)
-        """
+        # The weights start orthogonal: every Conv2D, Dense and Embedding layer is created with the Orthogonal() initializer.
+        # The Adam optimizers are created in Generator and Discriminator. They aren't used yet: this module doesn't train.
+        for model in (self._generator.model, self._discriminator.model):
+            model.summary()
+            plot_model(model, to_file=f"output/BigGAN_{model.name}.png", show_shapes=True, show_dtype=True, show_layer_names=True, rankdir="TB", expand_nested=True, show_layer_activations=True)
+
     def SampleForwardPass(self):
         batch_size = self._classes
-        z = tf.random.normal((batch_size, z_dim))                 # Generate random noise (z)
-        y = tf.range(start=0, limit=self._classes, dtype=tf.int64)# Generate a batch of labels (y), one for each class
+        z = keras.random.normal((batch_size, self._z_dim))        # Generate random noise (z)
+        y = ops.arange(self._classes, dtype="int32")              # Generate a batch of labels (y), one for each class
         y_emb = self._generator.shared_emb(y)                     # Retrieve class embeddings (y_emb) from generator
         #print(f"z: {z.shape}, y: {y.shape}, y_emb: {y_emb.shape}") # z: (5, 120), y: (5,), y_emb: (5, 128)
         #print(f"y: {y}, y_emb: {y_emb}")
-        x_gen = self._generator.forward(z, y_emb)                 # Generate fake images from z and y_emb
-        score = self._discriminator.forward(x_gen, y)             # Generate classification for fake images
-        # x_gen: (5, 128, 128, 3), score: (5, 1) 
+        # training=True, as in the notebook: batch normalization and spectral normalization only take full effect in training mode
+        x_gen = self._generator.model([z, y_emb], training=True)  # Generate fake images from z and y_emb
+        # A score is the discriminator's opinion on "is this a real image of this class?". It adds up two parts: how real the image looks in general, and how well it fits the class label.
+        # It isn't a probability. It can be any number, positive or negative.
+        # In a trained BigGAN, higher means "more likely real". Training pushes the scores of real images above 1 and those of fake images below -1.
+        score = self._discriminator.model([x_gen, y], training=True) # Score each fake image: how real it looks for its class label y. Higher = more real        
+        # x_gen: (5, 128, 128, 3), score: (5, 1)
         print(f"x_gen: {x_gen.shape}, score: {score.shape} {score}")
 
 if __name__ == "__main__":
@@ -449,5 +512,6 @@ if __name__ == "__main__":
     n_classes = 5   # 5 classes is used instead of the original 1000, for efficiency
     shared_dim = 128
     UseCPU() # It will OOM due to the size of BigGAN if using GPU.
+    orthogonal_regularization_test()
     biggan = BigGAN(base_channels, z_dim, n_classes, shared_dim)
     biggan.SampleForwardPass()
