@@ -538,7 +538,7 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 ### StyleGAN
 
 - Architecture:
-  ![StyleGAN Architecture](images/GAN/StyleGAN.gif?raw=true "StyleGAN Architecture")
+  ![StyleGAN Architecture](images/GAN/StyleGAN.png?raw=true "StyleGAN Architecture")
 - How the generator turns one sample's noise vector into a picture. Shapes are (height, width, values per pixel):
 
 | Step                                                                                  | In the code              | Shape afterwards |
