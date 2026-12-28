@@ -23,9 +23,9 @@ def orthogonal_regularization(weight):
     To do this, they employ orthogonal regularization, first introduced in [Neural Photo Editing with Introspective Adversarial Networks](https://arxiv.org/abs/1609.07093) (Brock et al. 2017). 
     The authors modify this regularization technique for BigGAN and formulate it as
 
-    R_beta(W) = beta||W.T * W @ (1 - I)||^2_F,
+    R_beta(W) = beta||(W.T @ W) * (1 - I)||^2_F,
 
-    where 1 denotes a matrix of 1's. This regularization term removes the diagonal terms from the regularization and aims to minimize the pairwise cosine similarity between filters without constraining their norm.
+    where 1 denotes a matrix of 1's (ops.eye). This regularization term removes the diagonal terms from the regularization and aims to minimize the pairwise cosine similarity between filters without constraining their norm.
     Refer to the StyleGAN notebook for the truncation trick code.
 
     weight: a Conv2D or Dense kernel. Keras stores the filters in the last dimension.
