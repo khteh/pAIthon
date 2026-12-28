@@ -12,7 +12,7 @@ from utils.GPU import UseCPU
 from utils.TermColour import bcolors
 
 def orthogonal_regularization(weight):
-    '''
+    """
     Function for computing the orthogonal regularization term for a given weight matrix.
 
     ## The Truncation Trick and Orthogonal Regularization
@@ -23,16 +23,74 @@ def orthogonal_regularization(weight):
     To do this, they employ orthogonal regularization, first introduced in [Neural Photo Editing with Introspective Adversarial Networks](https://arxiv.org/abs/1609.07093) (Brock et al. 2017). 
     The authors modify this regularization technique for BigGAN and formulate it as
 
-    R_beta(W) = beta||W_transpose * W dot (1 - I)||^2_F,
+    R_beta(W) = beta||W.T * W @ (1 - I)||^2_F,
 
     where 1 denotes a matrix of 1's. This regularization term removes the diagonal terms from the regularization and aims to minimize the pairwise cosine similarity between filters without constraining their norm.
     Refer to the StyleGAN notebook for the truncation trick code.
 
     weight: a Conv2D or Dense kernel. Keras stores the filters in the last dimension.
     Returns the term without beta. It is 0 when all filters are orthogonal (perpendicular) to each other. Not called yet: this module doesn't train.
-    '''
+
+    Example: 3 filters with 2 weights each, one filter per column: a = (1, 0), b = (0, 2), c = (1, 1)
+
+    weight           similarity = W.T * W     with the diagonal set to 0    squared
+         a  b  c          a  b  c                  a  b  c                       a  b  c
+       [[1, 0, 1],   a  [[1, 0, 1],           a  [[0, 0, 1],                a  [[0, 0, 1],
+        [0, 2, 1]]   b   [0, 4, 2],           b   [0, 0, 2],                b   [0, 0, 4],
+                     c   [1, 2, 2]]           c   [1, 2, 0]]                c   [1, 4, 0]]
+
+    W has the shape (2, 3): 2 weights per filter, 3 filters. W.T's shape is (3, 2), with one filter per row:
+
+    W, shape (2, 3)          W.T, shape (3, 2)
+         a  b  c
+       [[1, 0, 1],           a  [[1, 0],
+        [0, 2, 1]]           b   [0, 2],
+                             c   [1, 1]]
+
+    W.T * W then multiplies every row of W.T (a filter) with every column of W (also a filter). That gives one dot product for each pair of filters, so the shape is (3, 2) x (2, 3) = (3, 3):
+
+            a                  b                  c
+    a   1*1 + 0*0 = 1      1*0 + 0*2 = 0      1*1 + 0*1 = 1
+    b   0*1 + 2*0 = 0      0*0 + 2*2 = 4      0*1 + 2*1 = 2
+    c   1*1 + 1*0 = 1      1*0 + 1*2 = 2      1*1 + 1*1 = 2
+
+    W.T @ W: What it does is list every pair in two places, because it compares all filters with all filters. The matrix is symmetric: the part above the diagonal is a mirror image of the part below.
+
+    Result: the sum of the last matrix = 1 + 4 + 1 + 4 = 10
+    - a and b are orthogonal: their dot product is 1 * 0 + 0 * 2 = 0, so they add nothing.
+    - a and c point partly in the same direction: 1 * 1 + 0 * 1 = 1. So do b and c: 0 * 1 + 2 * 1 = 2. Every pair counts twice: (a, c) and (c, a) when the function adds up all the cells.
+    - The diagonal is each filter with itself (its squared length: 1, 4 and 2). It is set to 0, so a filter's length adds nothing by itself.
+    Without c, the result would be 0.
+    """
+    # ops.reshape first puts each filter's weights into one column.
     weight = ops.reshape(weight, [-1, weight.shape[-1]])   # One column per filter
     similarity = ops.matmul(ops.transpose(weight), weight) # (filters, filters): the dot product of each pair of filters
+    # 1. ops.eye(3) makes a 3x3 matrix with 1 on the diagonal and 0 elsewhere. The 3 is weight.shape[-1], the number of filters.
+
+    # [[1, 0, 0],
+    #  [0, 1, 0],
+    #  [0, 0, 1]]
+
+    # 2. 1 - ops.eye(3) turns that around: 0 on the diagonal, 1 elsewhere.
+
+    # [[0, 1, 1],
+    #  [1, 0, 1],
+    #  [1, 1, 0]]
+
+    # 3. similarity * (...) multiplies cell by cell. This sets the diagonal to 0: a cell times 0 becomes 0, and a cell times 1 stays as it is.
+
+    # similarity         times              result
+    # [[1, 0, 1],       [[0, 1, 1],       [[0, 0, 1],
+    #  [0, 4, 2],        [1, 0, 1],        [0, 0, 2],
+    #  [1, 2, 2]]        [1, 1, 0]]        [1, 2, 0]]
+
+    # 4. ops.square(...) squares each cell. The 1 for a · c stays 1 in both places, because 1 * 1 = 1, and the 2 for b · c becomes 4 in both places.
+
+    # [[0, 0, 1],
+    #  [0, 0, 4],
+    #  [1, 4, 0]]
+
+    # 5. ops.sum(...) adds up all the cells: 1 + 4 + 1 + 4 = 10. Only here do the two copies of each pair come together.
     return ops.sum(ops.square(similarity * (1 - ops.eye(weight.shape[-1]))))
 
 def orthogonal_regularization_test():
@@ -41,6 +99,9 @@ def orthogonal_regularization_test():
     '''
     print(f"\n=== {orthogonal_regularization_test.__name__} ===")
     # 1. Orthogonal filters: every pair has a dot product of 0. The filters' lengths (1, 2 and 3) don't matter, because the diagonal is left out.
+    # array([[1.,  0,  0],
+    #        [ 0, 2.,  0],
+    #        [ 0,  0, 3.]]) shape: (3, 3)
     result = float(orthogonal_regularization(ops.convert_to_tensor(numpy.diag([1., 2., 3.]), dtype="float32")))
     assert result == 0, f"{bcolors.FAIL}Orthogonal filters: expected 0, got {result}{bcolors.DEFAULT}"
 
@@ -469,10 +530,10 @@ class BigGAN():
 
     The weights of both networks take about 630 MB. The attention block does it: it compares every pixel with a 2x2-pooled copy of the image, and the generator's last block does that at 128x128:
 
-    Pixels	                                128 x 128 = 16,384
-    Pixels after pooling	                64 x 64 = 4,096
-    Attention scores per image	            16,384 x 4,096 = 67 million
-    Memory for 5 images, 4 bytes per score	1.34 GB    
+    Pixels                                  128 x 128 = 16,384
+    Pixels after pooling                    64 x 64 = 4,096
+    Attention scores per image              16,384 x 4,096 = 67 million
+    Memory for 5 images, 4 bytes per score  1.34 GB
     """
     _generator:Generator = None
     _discriminator:Discriminator = None
