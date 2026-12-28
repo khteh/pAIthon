@@ -535,6 +535,17 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 - The Generated images as the training epochs progress:
   ![Sine Wave GAN](images/GAN/sinewave_gan.gif?raw=true "Sine Wave GAN")
 
+## Reinforcement Learning
+
+- https://gymnasium.farama.org/environments/box2d/lunar_lander
+- Q-Network and it can be trained by adjusting its weights at each iteration to minimize the mean-squared error in the Bellman equation.
+- Use techniques which constsis of a **_Target Network_** and **_Experience Replay_** to stabilize the reinforcement learning to estimate action-value functions.
+  ![Q-Network](images/ReinforcementLearning/lunar_lander_model.png?raw=true "Q-Network")
+- The total point history along with the moving average:
+  ![Q-Network history](images/ReinforcementLearning/lunar_lander_history.png?raw=true "Q-Network history")
+- The result:
+  ![Q-Network result](images/ReinforcementLearning/lunar_lander.mp4?raw=true "Q-Network result")
+
 ## Harvard Extended CS50 course works
 
 https://cs50.harvard.edu/ai/2024/

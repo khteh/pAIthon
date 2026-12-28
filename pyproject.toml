@@ -49,9 +49,13 @@ dependencies = [
     "scikit-surprise>=1.1.5",
     "sentencepiece>=0.2.3",
     "moviepy>=2.2.1",
+    "gymnasium[box2d]>=1.4.0",
 ]
 
 [dependency-groups]
 dev = [
     "check50",
 ]
+
+[tool.uv.extra-build-dependencies]
+box2d-py = ["swig"]
