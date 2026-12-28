@@ -190,6 +190,7 @@ class ReinforcementLearning():
         # Experience replay consists of storing the agent's experiences (i.e the states, actions, and rewards the agent receives) in a memory buffer and then sampling a random mini-batch of experiences from the buffer to do the learning.
         # The experience tuples $(S_t, A_t, R_t, S_{t+1})$ will be added to the memory buffer at each time step as the agent interacts with the environment.
         # For convenience, we will store the experiences as named tuples.
+        # The `done` variable is a Boolean variable that takes the value `True` when an episode terminates at step j+1 and it is `False` otherwise.
         self._experience = namedtuple("Experience", field_names=["state", "action", "reward", "next_state", "done"])
         self._model_path = model_path
         self._mp4_path = mp4_path
@@ -354,6 +355,13 @@ class ReinforcementLearning():
     def _compute_loss(self, weights, target_weights, experiences):
         """
         Calculates the loss.
+        Implement line y[j] = R[j] of the Deep Q-Learning with Experience Replay algorithm and compute the loss between the y targets and the Q(s,a) values.
+        This function takes in a mini-batch of experience tuples. This mini-batch of experience tuples is unpacked to extract the `states`, `actions`, `rewards`, `next_states`, and `done_vals`. 
+        Keep in mind that the sizes of these variables depend on the mini-batch size. For example, if the mini-batch size is `64` then both `rewards` and `done_vals` will have `64` elements.
+        Using `if/else` statements to set the $y$ targets will not work when the variables are tensors with many elements. However, notice that you can use the `done_vals` to implement the above in a single line of code. 
+        To do this, recall that the `done` variable is a Boolean variable that takes the value `True` when an episode terminates at step j+1 and it is `False` otherwise. 
+        Use the factor `(1 - done_vals)` to implement the above in a single line of code. `(1 - done_vals)` has a value of `0` when `done_vals` is `True` and a value of `1` when `done_vals` is `False`.
+        Compute the loss by calculating the Mean-Squared Error (`MSE`) between the `y_targets` and the `q_values`
 
         Args:
         weights: The weights of the Q-Network
@@ -391,6 +399,8 @@ class ReinforcementLearning():
     def _agent_learn(self, weights, target_weights, optimizer_state, experiences) -> tuple:
         """
         One learning update. Returns the new weights of both networks, and the new state of the optimizer.
+        This function implements the last 3 lines of the Deep Q-Learning with Experience Replay algorithm. It will update the weights of the Q and target ^Q networks using a custom training loop. 
+        Because we are using a custom training loop we need to retrieve the gradients via a `jax.grad`, and then call `optimizer.stateless_apply()` to update the weights of our Q-Network.
         """
         # Get the gradients of the loss with respect to the weights. jax.grad only does so for the first argument
         gradients = jax.grad(self._compute_loss)(weights, target_weights, experiences)
