@@ -492,11 +492,14 @@ class ReinforcementLearning():
         Creates a video of one landing. The agent uses the q_network to map states to Q values, and a greedy policy to choose its actions
         (i.e it will choose the actions that yield the maximum Q values).
 
-        The format comes from the file extension of the path (.mp4, .gif, etc..).
+        Saved as a GIF, next to the path of the mp4 and with the same name.
         """
         weights = [v.value for v in self._q_network.trainable_variables]
         # macro_block_size: the frames are 600 x 400 pixels. By default, imageio would resize them to multiples of 16
-        with imageio.get_writer(self._mp4_path, fps=self._fps, macro_block_size=8) as video:
+        #with imageio.get_writer(self._mp4_path, fps=self._fps, macro_block_size=8) as video:
+        # GitHub shows a GIF in README.md, but not an mp4. duration: milliseconds per frame. loop=0: repeat forever
+        gif_path = Path(self._mp4_path).with_suffix(".gif")
+        with imageio.get_writer(gif_path, duration=1000 / self._fps, loop=0) as video:
             done = False
             state, _ = self._env.reset(seed=2_000_000)
             video.append_data(self._env.render())
@@ -504,7 +507,7 @@ class ReinforcementLearning():
                 state, _, terminated, truncated, _ = self._env.step(self._get_action(weights, state))
                 video.append_data(self._env.render())
                 done = terminated or truncated
-        print(f"Video saved to {self._mp4_path}.")
+        print(f"Video saved to {gif_path}.")
 
 if __name__ == "__main__":
     """
