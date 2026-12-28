@@ -64,13 +64,16 @@ class SQuAD():
 
     @staticmethod
     def _F1(prediction:str, answer:str) -> float:
-        predicted, right = SQuAD._Words(prediction), SQuAD._Words(answer)
-        if not predicted or not right: # Nothing left of an answer such as "A"
-            return float(predicted == right)
-        common = sum((Counter(predicted) & Counter(right)).values()) # The words in both, counted as often as they are in both
-        if common == 0:
+        predicted_words, answer_words = SQuAD._Words(prediction), SQuAD._Words(answer)
+        if not predicted_words or not answer_words: # Nothing left of an answer such as "A"
+            return float(predicted_words == answer_words)
+        true_positives = sum((Counter(predicted_words) & Counter(answer_words)).values()) # The words in both, counted as often as they are in both
+        if true_positives == 0:
             return 0.0
-        precision, recall = common / len(predicted), common / len(right)
+        # Precision = #True positives / (#True + #False positives) = #True positives / (#Total predicted positives)
+        # Recall (TPR) = #True positives / (#True positives + #False negatives) = #True positives / (#Total actual positives) 
+        precision = true_positives / len(predicted_words) # TP / (TP + FP)
+        recall = true_positives / len(answer_words) # TP / (TP + FN)
         return 2 * precision * recall / (precision + recall)
 
     @staticmethod
