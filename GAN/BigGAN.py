@@ -25,7 +25,7 @@ def orthogonal_regularization(weight):
 
     R_beta(W) = beta||(W.T @ W) * (1 - I)||^2_F,
 
-    where 1 denotes a matrix of 1's (ops.eye). This regularization term removes the diagonal terms from the regularization and aims to minimize the pairwise cosine similarity between filters without constraining their norm.
+    where 1 denotes a matrix of 1's, I the identity matrix (ops.eye: 1 on the diagonal, 0 elsewhere), @ matrix multiplication and * cell-by-cell multiplication. This regularization term removes the diagonal terms from the regularization and aims to minimize the pairwise cosine similarity between filters without constraining their norm.
     Refer to the StyleGAN notebook for the truncation trick code.
 
     weight: a Conv2D or Dense kernel. Keras stores the filters in the last dimension.
@@ -33,7 +33,7 @@ def orthogonal_regularization(weight):
 
     Example: 3 filters with 2 weights each, one filter per column: a = (1, 0), b = (0, 2), c = (1, 1)
 
-    weight           similarity = W.T * W     with the diagonal set to 0    squared
+    weight           similarity = W.T @ W     with the diagonal set to 0    squared
          a  b  c          a  b  c                  a  b  c                       a  b  c
        [[1, 0, 1],   a  [[1, 0, 1],           a  [[0, 0, 1],                a  [[0, 0, 1],
         [0, 2, 1]]   b   [0, 4, 2],           b   [0, 0, 2],                b   [0, 0, 4],
@@ -47,7 +47,7 @@ def orthogonal_regularization(weight):
         [0, 2, 1]]           b   [0, 2],
                              c   [1, 1]]
 
-    W.T * W then multiplies every row of W.T (a filter) with every column of W (also a filter). That gives one dot product for each pair of filters, so the shape is (3, 2) x (2, 3) = (3, 3):
+    W.T @ W then multiplies every row of W.T (a filter) with every column of W (also a filter). That gives one dot product for each pair of filters, so the shape is (3, 2) x (2, 3) = (3, 3):
 
             a                  b                  c
     a   1*1 + 0*0 = 1      1*0 + 0*2 = 0      1*1 + 0*1 = 1

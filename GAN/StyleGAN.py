@@ -237,7 +237,7 @@ class MicroStyleGANGenerator(Model):
 
     In StyleGAN_images.png, look down any column: the picture should go from smooth and blurry at the top to grainy at the bottom, with some of the same colours carrying through. 
     The patterns differ on every run.
-    
+
     Where the output pictures come from:
     No photos are involved. The generator makes every picture from random numbers. Each column starts from its own list of 128 random numbers and goes through these steps:
     1. The generator turns the numbers into an 8x8 grid with 256 values per cell.
@@ -262,34 +262,36 @@ class MicroStyleGANGenerator(Model):
 
     For a pixel with brightness 100 in A and 200 in B:
 
-    Row	Alpha	Share of A	Share of B	Result
-    1	0	    100%	    0%	        100
-    2	0.25	75%	        25%	        125
-    3	0.5	    50%	        50%	        150
-    4	0.75	25%	        75%	        175
-    5	1	    0%	        100%	    200
+    Row   Alpha   Share of A   Share of B   Result
+    1     0       100%         0%           100
+    2     0.25    75%          25%          125
+    3     0.5     50%          50%          150
+    4     0.75    25%          75%          175
+    5     1       0%           100%         200
 
     So "25% more per row" means B's share rises by 25 percentage points with each row.
 
-    Grain is the speckle: neighbouring pixels with very different colours. It comes from B, because its extra block adds a separate random number to each of the 16x16 pixels (InjectNoise). In A, the scaling up has smoothed such differences out. The more B in the mix, the more speckle you see.
+    Grain is the speckle: neighbouring pixels with very different colours. It comes from B, because its extra block adds a separate random number to each of the 16x16 pixels (InjectNoise). In A, the scaling up has smoothed such differences out. 
+    The more B in the mix, the more speckle you see.
 
     Bottom row in the output picture:
 
     Alpha is 1, so it's 100% B and nothing of A. "Full grain" meant that B's speckle is no longer softened by the smooth A.
 
     Why StyleGAN does this:
-    It's for training. A generator that already makes good 8x8 pictures gets a new, untrained 16x16 block. Switching to that block at once would ruin the pictures, so alpha rises slowly from 0 to 1 while the new block learns. Your image shows five moments of that change, but without any training.
+    It's for training. A generator that already makes good 8x8 pictures gets a new, untrained 16x16 block. Switching to that block at once would ruin the pictures, so alpha rises slowly from 0 to 1 while the new block learns. 
+    Your image shows five moments of that change, but without any training.
     
     Here are all the steps with their shapes, for one sample:
-    Step	                                In the code	            Shape afterwards
-    Feature map from step 1	                x_small	                (8, 8, 256)
+    Step                                    In the code               Shape afterwards
+    Feature map from step 1                 x_small                   (8, 8, 256)
     Picture A
-    256 values → 3 colours	                block1_to_image	        (8, 8, 3)
-    Scale up	                            upsample_to_match_size	(16, 16, 3)
+    256 values → 3 colours                  block1_to_image           (8, 8, 3)
+    Scale up                                upsample_to_match_size    (16, 16, 3)
     Picture B, starting again from x_small
-    Enlarge the feature                     map	block2: upsample	(16, 16, 256)
-    Convolution, noise, AdaIN, LeakyReLU	the rest of block2	    (16, 16, 256)
-    256 values → 3 colours	                block2_to_image	        (16, 16, 3)
+    Enlarge the feature map                 block2: upsample          (16, 16, 256)
+    Convolution, noise, AdaIN, LeakyReLU    the rest of block2        (16, 16, 256)
+    256 values → 3 colours                  block2_to_image           (16, 16, 3)
 
     Both pictures end up as (16, 16, 3), so they can be mixed pixel by pixel.
 
