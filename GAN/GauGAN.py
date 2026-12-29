@@ -535,11 +535,16 @@ class Loss():
         Adversarial loss: low when the discriminator scores the fakes as real.
         vgg and feature_matching both compare the fake with one particular photo. The adversarial loss doesn't. It only asks "does this look like a real street photo?", 
         so it pushes for realistic, sharp detail, even where that differs from the original photo.
+
+        score(fake) is in both, with opposite signs. If it goes up, the adversarial loss goes down and the discriminator loss goes up. One network's gain is the other's loss.
+        What each one trains:
+        Loss	                                        Updates	                Leaves alone
+        Adversarial, with vgg, feature_matching and kl	generator and encoder	discriminators
         """
         adv_loss = 0.0
         for preds in discriminator_preds:
             pred = preds[-1]
-            adv_loss += -ops.mean(pred)
+            adv_loss += -ops.mean(pred) # adversarial = -score(fake)
         return adv_loss
 
     def d_adv_loss(self, discriminator_preds, is_real):
@@ -548,6 +553,13 @@ class Loss():
         The discriminator loss is useful for checking that neither network is overpowering the other.
         vgg and feature_matching both compare the fake with one particular photo. The adversarial loss doesn't. It only asks "does this look like a real street photo?", 
         so it pushes for realistic, sharp detail, even where that differs from the original photo.
+
+        score(fake) is in both, with opposite signs. If it goes up, the adversarial loss goes down and the discriminator loss goes up. One network's gain is the other's loss.
+        The discriminator loss also includes the real photo. The adversarial loss never looks at the real photo.
+        relu stops the discriminator loss at 0. Once a patch of a fake scores below -1, or a patch of a real photo scores above +1, it adds nothing more. The adversarial loss has no such limit.
+        What each one trains:
+        Loss	        Updates	        Leaves alone
+        Discriminator	discriminators	generator and encoder
         """
         # Hinge loss: mean(relu(1 - D(real))) or mean(relu(1 + D(fake)))
         adv_loss = 0.0
