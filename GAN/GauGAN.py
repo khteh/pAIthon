@@ -120,10 +120,9 @@ class SPADE(Layer):
 
     Values:
         channels: the number of channels in the input, a scalar
-        cond_channels: the number of channels in conditional input (one-hot semantic labels), a scalar
         hidden_channels: the number of channels in the hidden convolution, a scalar (128 in the official code)
     '''
-    def __init__(self, channels, cond_channels, hidden_channels=128, **kwargs):
+    def __init__(self, channels, hidden_channels=128, **kwargs):
         super().__init__(**kwargs)
         # Parameter-free batch norm (PyTorch BatchNorm2d(affine=False)): gamma and beta come from the segmentation map
         self.batchnorm = BatchNormalization(center=False, scale=False)
@@ -153,7 +152,6 @@ class ResidualBlock(Layer):
     Values:
         in_channels: the number of input channels, a scalar
         out_channels: the number of output channels, a scalar
-        cond_channels: the number of channels in conditional input in spade layer, a scalar
 
     What spectral normalization does: it rescales a layer's weights after every update so the layer can't amplify its input by more than a fixed amount. 
     GANs often become unstable when the discriminator or generator grows too sharp, and this keeps training smoother.
@@ -163,18 +161,18 @@ class ResidualBlock(Layer):
       The paper is "Semantic Image Synthesis with Spatially-Adaptive Normalization" (Park et al., 2019), where GauGAN was introduced.
     - NVIDIA's official code (the NVlabs/SPADE repository) applies it to the residual blocks' main convolutions, but not to the small convolutions inside each SPADE layer.
     '''
-    def __init__(self, in_channels, out_channels, cond_channels, **kwargs):
+    def __init__(self, in_channels, out_channels, **kwargs):
         super().__init__(**kwargs)
         hid_channels = min(in_channels, out_channels)
         self.proj = in_channels != out_channels
         if self.proj:
-            self.norm0 = SPADE(in_channels, cond_channels)
+            self.norm0 = SPADE(in_channels)
             self.conv0 = SpectralNorm(
                 Conv2D(out_channels, kernel_size=1, use_bias=False)
             )
         self.activation = LeakyReLU(0.2)
-        self.norm1 = SPADE(in_channels, cond_channels)
-        self.norm2 = SPADE(hid_channels, cond_channels)
+        self.norm1 = SPADE(in_channels)
+        self.norm2 = SPADE(hid_channels)
         self.conv1 = SpectralNorm(
             Conv2D(hid_channels, kernel_size=3, padding="same")
         )
@@ -200,13 +198,10 @@ class Encoder(Layer):
     GauGAN's encoder serves a different purpose than Pix2PixHD's. Instead of learning feature maps to be fed as input to the generator, GauGAN's encoder encodes the original image into a mean and standard deviation from which to sample noise, which is given to the generator. This same technique of encoding to a mean and standard devation is used in variational autoencoders (VAEs)
 
     Values:
-        spatial_size: tuple specifying (height, width) of full size image, a tuple
         z_dim: number of dimensions of latent noise vector (z), a scalar
         n_downsample: number of downsampling blocks in the encoder, a scalar
-        base_channels: number of channels in the last hidden layer, a scalar
     '''
-    max_channels = 512
-    def __init__(self, spatial_size, z_dim=256, n_downsample=6, base_channels=64, **kwargs):
+    def __init__(self, z_dim=256, n_downsample=6, **kwargs):
         super().__init__(**kwargs)
         blocks = []
         for i in range(n_downsample):
@@ -239,14 +234,12 @@ class Generator(Layer):
     Starts from	z, 256 numbers. Label map goes in at every residual block, through the SPADE layers.
 
     Values:
-        n_classes: the number of object classes in the dataset, a scalar
         spatial_size: tuple containing (height, width) of full-size image, a tuple
-        z_dim: the number of dimensions the z noise vector has, a scalar
         base_channels: the number of channels in last hidden layer, a scalar
         n_upsample: the number of upsampling operations to apply, a scalar
     '''
     max_channels = 1024
-    def __init__(self, n_classes, spatial_size, z_dim=256, base_channels=64, n_upsample=6, **kwargs):
+    def __init__(self, spatial_size, base_channels=64, n_upsample=6, **kwargs):
         super().__init__(**kwargs)
         h, w = spatial_size[0] // 2 ** n_upsample, spatial_size[1] // 2 ** n_upsample
         if h * 2 ** n_upsample != spatial_size[0] or w * 2 ** n_upsample != spatial_size[1]:
@@ -260,7 +253,7 @@ class Generator(Layer):
         for i in reversed(range(n_upsample)):
             in_channels = min(self.max_channels, base_channels * 2 ** (i+1))
             out_channels = min(self.max_channels, base_channels * 2 ** i)
-            self.res_blocks.append(ResidualBlock(in_channels, out_channels, n_classes))
+            self.res_blocks.append(ResidualBlock(in_channels, out_channels))
 
         self.proj_o = Conv2D(3, kernel_size=3, padding="same", activation="tanh")
 
@@ -282,11 +275,10 @@ class PatchGANDiscriminator(Layer):
     GauGAN's discriminator also takes as input the image concatenated with the semantic label map (no instance boundary map as in Pix2PixHD).
 
     Values:
-        in_channels: the number of channels in input, a scalar
         base_channels: the number of channels in first convolutional layer, a scalar
         n_layers: the number of convolutional layers, a scalar
     '''
-    def __init__(self, in_channels, base_channels=64, n_layers=3, **kwargs):
+    def __init__(self, base_channels=64, n_layers=3, **kwargs):
         super().__init__(**kwargs)
 
         # Keep the blocks in a list so we can output intermediate values for the feature matching loss.
@@ -368,19 +360,18 @@ class Discriminator(Layer):
     The VGG and feature matching losses still guide it, but they aren't enough on their own to make images look sharp and real.
 
     Values:
-        in_channels: number of input channels to each discriminator, a scalar
         base_channels: number of channels in last hidden layer, a scalar
         n_layers: number of downsampling layers in each discriminator, a scalar
         n_discriminators: number of discriminators at different scales, a scalar
     '''
-    def __init__(self, in_channels, base_channels=64, n_layers=3, n_discriminators=3, **kwargs):
+    def __init__(self, base_channels=64, n_layers=3, n_discriminators=3, **kwargs):
         super().__init__(**kwargs)
 
         # Initialize all discriminators
         self.discriminators = []
         for _ in range(n_discriminators):
             self.discriminators.append(
-                PatchGANDiscriminator(in_channels, base_channels=base_channels, n_layers=n_layers)
+                PatchGANDiscriminator(base_channels=base_channels, n_layers=n_layers)
             )
 
         # Downsampling layer to pass inputs between discriminators at different scales
@@ -410,7 +401,8 @@ class GauGAN(Model):
     This trick samples from N(0,I) and applies shift and scale (miu, gamma) as opposed to sampling directly from N(miu, gamma^2 * I).
 
     Values:
-        n_classes: number of object classes in dataset, a scalar
+        n_classes: number of object classes in dataset, a scalar. No layer needs it, because Keras takes input sizes from the data; it is kept
+            because checkpoints store it with the model's configuration
         spatial_size: tuple containing (height, width) of full-size image, a tuple
         base_channels: number of channels in last generator & first discriminator layers, a scalar
         z_dim: number of dimensions in noise vector (z), a scalar
@@ -439,13 +431,13 @@ class GauGAN(Model):
         super().__init__(**kwargs)
         self.z_dim = z_dim
         self.encoder = Encoder(
-            spatial_size, z_dim=z_dim, n_downsample=n_upsample, base_channels=base_channels,
+            z_dim=z_dim, n_downsample=n_upsample,
         )
         self.generator = Generator(
-            n_classes, spatial_size, z_dim=z_dim, base_channels=base_channels, n_upsample=n_upsample,
+            spatial_size, base_channels=base_channels, n_upsample=n_upsample,
         )
         self.discriminator = Discriminator(
-            n_classes + 3, base_channels=base_channels, n_layers=n_disc_layers, n_discriminators=n_disc,
+            base_channels=base_channels, n_layers=n_disc_layers, n_discriminators=n_disc,
         )
         # Random state for sampling z: a model variable, so JAX's stateless training step carries it between steps
         self.seed_generator = keras.random.SeedGenerator(int(rng.integers(2 ** 31)))
