@@ -105,6 +105,16 @@ def _OutputBlock(channels):
     ''' tanh: values between -1 and 1 '''
     return [ReflectionPad2D(3), Conv2D(channels, kernel_size=7, padding="valid", kernel_initializer=ConvInitializer(), activation="tanh")]
 
+## Multiscale Generator: Generating at multiple scales (resolutions)
+# The Pix2PixHD generator is comprised of two separate subcomponent generators: G1 is called the global generator and operates at low resolution (1024 x 512) to transfer styles. 
+# G2 is the local enhancer and operates at high resolution (2048 x 1024) to deal with higher resolution.
+# The architecture for each network is adapted from [Perceptual Losses for Real-Time Style Transfer and Super-Resolution](https://arxiv.org/abs/1603.08155) (Johnson et al. 2016) and is comprised of
+#    G = [G(F), G(R), G(B)]
+# where G(F) is a frontend of convolutional blocks (downsampling), G^(R) is a set of residual blocks, and G(B) is a backend of transposed convolutional blocks (upsampling). 
+# This is just a type of encoder-decoder generator that is similar with Pix2Pix.
+# G1 is trained first on low-resolution images. Then, G2 is added to the pre-trained G1 and both are trained jointly on high-resolution images. 
+# Specifically, G2(F) encodes a high-resolution image, G1 encodes a downsampled, low-resolution image, and the outputs from both are summed and passed sequentially to G2(R) and G2(B). 
+# This pre-training and fine-tuning scheme works well because the model is able to learn accurate coarser representations before using them to touch up its refined representations, since learning high-fidelity representations is generally a pretty hard task.
 class GlobalGenerator(Model):
     '''
     GlobalGenerator Class
