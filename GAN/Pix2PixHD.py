@@ -339,7 +339,7 @@ class Pix2PixHD():
     _features:int = 3                   # number of channels of the encoder's feature map
     _state_groups = ("generator", "discriminator", "model_state", "g_optimizer", "d_optimizer")
     def __init__(self, train_path, val_path, output_dir:str = OUTPUT_DIR, checkpoint_dir:str = "checkpoints", classes:int = 35, width:int = PHASE1_WIDTH, base_channels:int = BASE_CHANNELS,
-                 batch_size:int = BATCH_SIZE, betas=(0.5, 0.999), decay_after:int = 100, learning_rate:float = 0.0002, n_val_samples:int = 6, **vgg_args):
+                 batch_size:int = BATCH_SIZE, betas=(0.5, 0.999), decay_after:int = 100, learning_rate:float = 0.0002, n_val_samples:int = 8, **vgg_args):
         self._train_path = train_path   # a folder, or a list of folders, of Cityscapes images + gtFine label and instance maps
         self._val_path = val_path       # scenes to draw at every checkpoint. The model never trains on them
         self._output_dir = output_dir
@@ -707,7 +707,7 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=200, help="total number of epochs to train per phase (default 200); rerun with a larger number to continue")
     parser.add_argument("--width", type=int, default=PHASE1_WIDTH, help=f"image width of phase 1, a multiple of 32 (default {PHASE1_WIDTH}). Phase 2's images are twice as large")
     parser.add_argument("-r", "--retrain", action="store_true", help="train from scratch, ignoring the checkpoints")
-    parser.add_argument("--sample", type=int, nargs="?", const=6, metavar="N", help="only draw N validation scenes (default 6) with the checkpoint's weights, then exit")
+    parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N", help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
     args = parser.parse_args()
     InitializeGPU()
     # Training split only: the test split's gtFine label maps are placeholders
