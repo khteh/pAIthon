@@ -115,6 +115,8 @@ class SPADE(Layer):
 
     Each SPADE layer's hidden convolution currently has as many channels as its input, up to 1024, so the model has 95M parameters. 
     The official SPADE code uses 128, which would cut the weight memory a lot and change the architecture.    
+    
+    SPADE was invented because, when the label map only goes in at the start, the normalization layers after it tend to wash some of it out. Feeding it in again at every block avoids that.
 
     Values:
         channels: the number of channels in the input, a scalar
@@ -229,9 +231,12 @@ class Encoder(Layer):
 class Generator(Layer):
     '''
     Generator Class
+    GauGAN generator is built from SPADE layers.
+
     The GauGAN generator is actually very different from previous image-to-image translation generators.
-    Because information from the semantic label map is injected at each batch normalization layer, the generator is able to just take random noise $z$ as input.
+    Because information from the semantic label map is injected at each batch normalization layer, the generator is able to just take random noise z as input.
     This noise is reshaped and upsampled to the target image size.
+    Starts from	z, 256 numbers. Label map goes in at every residual block, through the SPADE layers.
 
     Values:
         n_classes: the number of object classes in the dataset, a scalar
@@ -986,7 +991,9 @@ class GauGANApp():
     def SampleValidation(self, n:int = None, to_file:str = None, seed:int = 0):
         '''
         Draws the first n validation scenes (sorted by file name), one row each, in five columns:
-          real photo (truth) | its label map | generated from the label map and z = mu | generated from the label map alone, noise 1 | noise 2
+          real photo (truth) | coloured label map | generated from the label map and z = mu | generated from the label map alone, noise 1 | noise 2
+                                       ↑
+                              made by ColouriseLabels          
         The model never trains on these scenes. The scenes and the noise (from `seed`) are the same at every call,
         so images saved at different checkpoints compare directly. Saved as a PNG; returns the grid as uint8 (H, W, 3).
         '''

@@ -14,6 +14,17 @@ leftImg8bit/val/.../xxx_leftImg8bit.png        (the photo)
 gtFine/val/.../xxx_gtFine_labelIds.png         (its label map)
 
 One example from the data generator, and in the GauGAN validation image it's one row.
+
+File	                    What each pixel contains	                                    Used by
+..._gtFine_labelIds.png	    The class, e.g. 26 = car	                                    GauGAN, Pix2PixHD
+..._gtFine_instanceIds.png	Which object it is, e.g. 26000 = first car, 26001 = second car	Pix2PixHD only
+
+The number is class x 1000 + a counter. Classes without separate objects, such as road (7) or sky (23), simply keep their class number.
+An example: two parked cars that overlap in the photo.
+
+labelIds:      26    26    26    26    26    26      one blue area, no border visible
+instanceIds:   26000 26000 26000 26001 26001 26001   two cars
+                               ↑ border
 """
 # Cityscapes colour for each label id 0..33 (cityscapesScripts' labels.py), to draw label maps; unknown ids are black
 CITYSCAPES_COLOURS = numpy.array([
@@ -25,7 +36,12 @@ CITYSCAPES_COLOURS = numpy.array([
 ], dtype=numpy.uint8)
 
 def ColouriseLabels(label_map):
-    ''' One-hot label maps (B, H, W, n_classes) -> RGB uint8 images (B, H, W, 3) in the Cityscapes colours. '''
+    """
+    A label map isn't a picture. For each pixel it only stores a class number: 7 for road, 26 for car, 23 for sky. 
+    The function ColouriseLabels replaces each number with a colour so you can see it: purple for road, dark blue for car, light blue for sky.
+    
+    One-hot label maps (B, H, W, n_classes) -> RGB uint8 images (B, H, W, 3) in the Cityscapes colours.
+    """
     label_map = numpy.asarray(label_map)
     ids = numpy.argmax(label_map, axis=-1)
     colours = numpy.zeros((label_map.shape[-1], 3), numpy.uint8)

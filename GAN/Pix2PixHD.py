@@ -110,6 +110,8 @@ class GlobalGenerator(Model):
     GlobalGenerator Class
     Implements the global subgenerator (G1) for transferring styles at lower resolutions.
     Even though the global generator is nested inside the local enhancer, you'll still need a separate module for training G1 on its own first.
+    Starts from the label map, boundary map and features. Label map goes in once, at the start.
+    
     Values:
         out_channels: the number of output channels, a scalar
         base_channels: the number of channels in first convolutional layer, a scalar
