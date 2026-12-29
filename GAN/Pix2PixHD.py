@@ -329,7 +329,8 @@ class Loss():
 
 class Pix2PixHD():
     '''
-    https://www.cityscapes-dataset.com/
+    Paper: High-Resolution Image Synthesis and Semantic Manipulation with Conditional GANs (Wang et al., 2018), https://arxiv.org/abs/1711.11585
+    Dataset: https://www.cityscapes-dataset.com/
     Trains in two phases, each with its own checkpoint:
         Phase   Image size (default)   Trains                                      Checkpoint
         1       256 x 128              encoder E, global generator G1, 2 D         checkpoints/Pix2PixHD_phase1_256x128.npz
@@ -663,6 +664,27 @@ class Pix2PixHD():
         ## Inference with Pix2PixHD
         Recall that in inference time, the encoder feature maps from training are saved and clustered with K-means by object class.
         Collects the encoder's mean features of every instance in the training set, and finds up to k typical feature vectors (centroids) per class.
+        Sends all 2,975 training photos through the trained encoder, collects the style of every larger object (3 numbers each), and groups them into up to k typical styles per class.
+        The styles aren't saved in the checkpoint, so each script works them out again when it needs them.
+        This isn't training: no weights change. It only looks at what the encoder has already learned. 
+        Every retrain of the model will change the encoder and the styles with it, so it makes sense to work them out again each time.
+
+        The style of one object is described by 3 (self._features) numbers, each between -1 and 1. For example, a car might have the style (0.62, -0.31, 0.08).
+        Where they come from:
+        1. The encoder looks at the photo and gives every pixel 3 numbers.
+        2. For each object, these are averaged over all of its pixels. So a car covering 2,000 pixels ends up with just 3 numbers.        
+
+        Photo             →  encoder  →  (128, 256, 3)   3 numbers per pixel
+        Pixels of car 1   →  average  →  ( 0.62, -0.31,  0.08)
+        Pixels of car 2   →  average  →  (-0.45,  0.12,  0.70)
+        Pixels of the road →  average  →  ( 0.10,  0.05, -0.22) (The values are fictitious.)
+
+        How the generator uses them: every pixel of car 1 gets the same 3 numbers as extra input, next to the label map and the boundary map. 
+        Different numbers give a car that looks different, for example white instead of black.
+
+        Increasing self._features will increase the details of each style. However, unless k is increased, with more details, 
+        real object differ from each other in more ways and the rows would then be less representative of the varieties of real objects less well.
+        You could make up for that with more rows.
         '''
         dataset = self._Dataset(self._train_path, 1, shuffle=False)
         step = 1 if self._phase == 1 else 2 # The encoder always works at phase 1's size
@@ -707,6 +729,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Pix2PixHD on Cityscapes: phase 1, then phase 2. Run it again to resume from the last checkpoint.")
     parser.add_argument("--phase", type=int, choices=(1, 2), help="train only this phase (default: phase 1, then phase 2)")
     parser.add_argument("--epochs", type=int, default=200, help="total number of epochs to train per phase (default 200); rerun with a larger number to continue")
+    parser.add_argument("--checkpoint-every", type=int, default=5, help="save a checkpoint every N epochs (default 5)")
     parser.add_argument("--width", type=int, default=PHASE1_WIDTH, help=f"image width of phase 1, a multiple of 32 (default {PHASE1_WIDTH}). Phase 2's images are twice as large")
     parser.add_argument("-r", "--retrain", action="store_true", help="train from scratch, ignoring the checkpoints")
     parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N", help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
@@ -728,7 +751,7 @@ if __name__ == "__main__":
     for phase in phases:
         if args.retrain or pix2pix.EpochsDone(phase) < args.epochs:
             pix2pix.BuildModel(phase)
-            pix2pix.Train(args.epochs, resume=not args.retrain)
+            pix2pix.Train(args.epochs, checkpoint_every=args.checkpoint_every, resume=not args.retrain)
             pix2pix.Inference()
         else:
             print(f"Phase {phase} is already trained for {pix2pix.EpochsDone(phase)} epochs")
