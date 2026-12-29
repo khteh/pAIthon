@@ -15,6 +15,26 @@ gtFine/val/.../xxx_gtFine_labelIds.png         (its label map)
 
 One example from the data generator, and in the GauGAN validation image it's one row.
 """
+# Cityscapes colour for each label id 0..33 (cityscapesScripts' labels.py), to draw label maps; unknown ids are black
+CITYSCAPES_COLOURS = numpy.array([
+    (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0), (111, 74, 0), (81, 0, 81), (128, 64, 128),      # 0-7: ..., dynamic, ground, road
+    (244, 35, 232), (250, 170, 160), (230, 150, 140), (70, 70, 70), (102, 102, 156), (190, 153, 153),      # 8-13: sidewalk ... fence
+    (180, 165, 180), (150, 100, 100), (150, 120, 90), (153, 153, 153), (153, 153, 153), (250, 170, 30),    # 14-19: guard rail ... traffic light
+    (220, 220, 0), (107, 142, 35), (152, 251, 152), (70, 130, 180), (220, 20, 60), (255, 0, 0),            # 20-25: traffic sign ... rider
+    (0, 0, 142), (0, 0, 70), (0, 60, 100), (0, 0, 90), (0, 0, 110), (0, 80, 100), (0, 0, 230), (119, 11, 32),  # 26-33: car ... bicycle
+], dtype=numpy.uint8)
+
+def ColouriseLabels(label_map):
+    ''' One-hot label maps (B, H, W, n_classes) -> RGB uint8 images (B, H, W, 3) in the Cityscapes colours. '''
+    label_map = numpy.asarray(label_map)
+    ids = numpy.argmax(label_map, axis=-1)
+    colours = numpy.zeros((label_map.shape[-1], 3), numpy.uint8)
+    n = min(len(colours), len(CITYSCAPES_COLOURS))
+    colours[:n] = CITYSCAPES_COLOURS[:n]
+    rgb = colours[ids]
+    rgb[label_map.max(axis=-1) == 0] = 0  # pixels with no label
+    return rgb
+
 def scale_width(img, target_width, method):
     '''
     Function that scales an image to target_width while retaining aspect ratio.
