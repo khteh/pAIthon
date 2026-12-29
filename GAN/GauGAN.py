@@ -1,4 +1,4 @@
-import os, time, json
+import os, time, json, shutil
 # GauGAN runs on Keras 3 with the JAX backend. Its data pipeline (CityscapesDataGenerator) yields NumPy batches.
 # The backend must be chosen before anything imports keras.
 os.environ["KERAS_BACKEND"] = "jax"
@@ -28,6 +28,7 @@ from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
 DEFAULT_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint.npz")
+BEST_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint_best.npz")   # lowest vgg on the validation scenes so far
 # The generator loss is the sum of these weighted terms (see Loss.__call__)
 G_LOSS_TERMS = ("adversarial", "feature_matching", "vgg", "kl")
 VAL_DIRS = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
@@ -229,9 +230,11 @@ class Generator(Layer):
     GauGAN generator is built from SPADE layers.
 
     The GauGAN generator is actually very different from previous image-to-image translation generators.
-    Because information from the semantic label map is injected at each batch normalization layer, the generator is able to just take random noise z as input.
-    This noise is reshaped and upsampled to the target image size.
-    Starts from	z, 256 numbers. Label map goes in at every residual block, through the SPADE layers.
+    It starts from a small grid (4 x 8 at the default settings), and doubles its size after every residual block until it has the target image size.
+    The grid is made from two things: the label map shrunk to that size, and z, which is added equally to every position of the grid.
+    So z sets the look of the whole scene, and only the label map says what goes where. If z had separate weights for each position, the generator
+    could memorise details at fixed positions, such as the same road markings in every scene.
+    The label map also goes in at every residual block, through the SPADE layers.
 
     Values:
         spatial_size: tuple containing (height, width) of full-size image, a tuple
@@ -244,10 +247,11 @@ class Generator(Layer):
         h, w = spatial_size[0] // 2 ** n_upsample, spatial_size[1] // 2 ** n_upsample
         if h * 2 ** n_upsample != spatial_size[0] or w * 2 ** n_upsample != spatial_size[1]:
             raise ValueError(f'spatial_size {spatial_size} must be divisible by 2 ** n_upsample = {2 ** n_upsample}')
-        # The first block takes the projected noise, so its input width is the noise projection's width
+        self.grid_size = (h, w)
         first_channels = min(self.max_channels, base_channels * 2 ** n_upsample)
-        self.proj_z = Dense(first_channels * h * w)
-        self.reshape = Reshape((h, w, first_channels))
+        self.proj_seg = Conv2D(first_channels, kernel_size=3, padding="same")
+        self.proj_z = Dense(first_channels)
+        self.reshape = Reshape((1, 1, first_channels))
         self.upsample = UpSampling2D(size=2)
         self.res_blocks = []
         for i in reversed(range(n_upsample)):
@@ -258,8 +262,8 @@ class Generator(Layer):
         self.proj_o = Conv2D(3, kernel_size=3, padding="same", activation="tanh")
 
     def call(self, z, seg, training=None):
-        h = self.proj_z(z)
-        h = self.reshape(h)
+        h = self.proj_seg(ops.image.resize(seg, size=self.grid_size, interpolation="nearest"))
+        h = h + self.reshape(self.proj_z(z))   # the same values at every position
         for res_block in self.res_blocks:
             h = res_block(h, seg, training=training)
             h = self.upsample(h)
@@ -401,8 +405,6 @@ class GauGAN(Model):
     This trick samples from N(0,I) and applies shift and scale (miu, gamma) as opposed to sampling directly from N(miu, gamma^2 * I).
 
     Values:
-        n_classes: number of object classes in dataset, a scalar. No layer needs it, because Keras takes input sizes from the data; it is kept
-            because checkpoints store it with the model's configuration
         spatial_size: tuple containing (height, width) of full-size image, a tuple
         base_channels: number of channels in last generator & first discriminator layers, a scalar
         z_dim: number of dimensions in noise vector (z), a scalar
@@ -419,7 +421,6 @@ class GauGAN(Model):
     '''
     def __init__(
         self,
-        n_classes,
         spatial_size,
         base_channels=64,
         z_dim=256,
@@ -663,7 +664,7 @@ class GauGANApp():
     _g_optimizer:Adam = None
     _d_optimizer:Adam = None
     _train_step = None
-    def __init__(self, path, output_dir, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights=TORCHVISION_VGG19, checkpoint_path=None, val_path=VAL_DIRS, n_val_samples:int = 8,
+    def __init__(self, path, output_dir, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights=TORCHVISION_VGG19, checkpoint_path=None, best_checkpoint_path=None, val_path=VAL_DIRS, n_val_samples:int = 8,
                  d_learning_rate=None, lambda_kl:float = 0.01, kl_warmup:int = 25, n_vgg_scenes:int = 500):
         self._path = path                # a folder, or a list of folders, of Cityscapes images + gtFine label maps
         self._classes = classes
@@ -678,6 +679,7 @@ class GauGANApp():
         # Everything needed to resume training: weights, optimizer and other model state, epoch and loss history.
         # models/ is git-ignored by default (see .gitignore): at (128, 256) the checkpoint is ~560 MiB, mostly Adam optimizer state.
         self._checkpoint_path = checkpoint_path or DEFAULT_CHECKPOINT
+        self._best_checkpoint_path = best_checkpoint_path or BEST_CHECKPOINT
         self._history_plot = os.path.join(output_dir, "GauGAN_history.png")
         # Validation scenes drawn at every checkpoint (None to skip): the same scenes and noise each time, so they compare
         self._val_path = val_path
@@ -686,7 +688,6 @@ class GauGANApp():
         self._vgg_history = {"epochs": [], "train": [], "val": []}   # MeasureVGG's results, one per checkpoint
         self._vgg_step = None
         self._gaugan_config = {
-            'n_classes': classes,
             'spatial_size': spatial_size, # Default (256, 512): halve size for memory
             'base_channels': base_channels,        # Default 64: halve channels for memory
             'z_dim': z_dim,
@@ -901,16 +902,23 @@ class GauGANApp():
             kl_per_photo = epoch_terms["kl"] * len(self._dataset) / (kl_scale * self._loss.lambda3 * len(self._dataset.examples))
             tqdm.write(f"  KL per photo: {kl_per_photo:.2f} (KL weight at {kl_scale:.0%} of its final value)")
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
+                best = False
                 try:
                     if self._val_path and self._n_vgg_scenes:
                         train_vgg, val_vgg = self.MeasureVGG()
                         for name, value in zip(("epochs", "train", "val"), (epoch + 1, train_vgg, val_vgg)):
                             self._vgg_history[name].append(value)
+                        best = val_vgg <= min(self._vgg_history["val"])
                 except KeyboardInterrupt:
                     interrupted = True   # skip the measurement, but still save the finished epoch
                 except Exception as e:
                     tqdm.write(f"  vgg measurement failed, saving the checkpoint without it: {e}")
                 self.SaveCheckpoint(epoch + 1, cur_step, g_losses, d_losses, g_terms)
+                if best:
+                    # Copy, then rename: a crash while copying never corrupts the previous best checkpoint
+                    shutil.copyfile(self._checkpoint_path, self._best_checkpoint_path + ".tmp")
+                    os.replace(self._best_checkpoint_path + ".tmp", self._best_checkpoint_path)
+                    tqdm.write(f"Lowest validation vgg so far: also saved to {self._best_checkpoint_path}")
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
                     raise KeyboardInterrupt
@@ -1001,7 +1009,7 @@ class GauGANApp():
                    self._gaugan.generate(noise[0], labels, training=False),
                    self._gaugan.generate(noise[1], labels, training=False)]
         to_uint8 = lambda images: numpy.clip((numpy.asarray(images) + 1) * 127.5 + 0.5, 0, 255).astype(numpy.uint8)
-        columns = [ColouriseLabels(labels) if c is None else to_uint8(c) for c in columns]
+        columns = [ColouriseLabels(labels[..., :self._classes]) if c is None else to_uint8(c) for c in columns]
         gap = 4
         h, w = x.shape[1:3]
         grid = numpy.full((n * h + (n - 1) * gap, len(columns) * w + (len(columns) - 1) * gap, 3), 255, numpy.uint8)
@@ -1046,6 +1054,8 @@ if __name__ == "__main__":
                         help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
     parser.add_argument("--vgg", action="store_true",
                         help="only measure vgg on training and validation scenes with the checkpoint's weights, then exit")
+    parser.add_argument("--best", action="store_true",
+                        help="with --sample or --vgg: use the checkpoint with the lowest validation vgg instead of the latest")
     parser.add_argument("--epochs", type=int, default=200,
                         help="total number of epochs to train (default 200); rerun with a larger number to continue")
     parser.add_argument("--checkpoint-every", type=int, default=5,
@@ -1077,18 +1087,19 @@ if __name__ == "__main__":
     Path("output/GauGAN").mkdir(parents=True, exist_ok=True)
     Path("output/GauGAN").is_dir()
     # def __init__(self, path, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights='imagenet', output_dir="output", checkpoint_path=None):
-    gaugan = GauGANApp(train_dirs, "output/GauGAN", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate, d_learning_rate=d_learning_rate)
+    checkpoint = BEST_CHECKPOINT if args.best and (args.sample or args.vgg) else DEFAULT_CHECKPOINT
+    gaugan = GauGANApp(train_dirs, "output/GauGAN", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate, d_learning_rate=d_learning_rate, checkpoint_path=checkpoint)
     gaugan.BuildModel()
     if args.vgg:
-        if not os.path.exists(DEFAULT_CHECKPOINT):
-            raise SystemExit(f"--vgg needs a trained checkpoint, but {DEFAULT_CHECKPOINT} does not exist")
+        if not os.path.exists(checkpoint):
+            raise SystemExit(f"--vgg needs a trained checkpoint, but {checkpoint} does not exist")
         gaugan.LoadCheckpoint()
         gaugan.MeasureVGG()
         raise SystemExit
     if args.sample:
-        if not os.path.exists(DEFAULT_CHECKPOINT):
-            raise SystemExit(f"--sample needs a trained checkpoint, but {DEFAULT_CHECKPOINT} does not exist")
+        if not os.path.exists(checkpoint):
+            raise SystemExit(f"--sample needs a trained checkpoint, but {checkpoint} does not exist")
         epochs_done = gaugan.LoadCheckpoint()[0]
-        gaugan.SampleValidation(args.sample, to_file=os.path.join("output/GauGAN", f"GauGAN_val_epoch{epochs_done:03d}.png"))
+        gaugan.SampleValidation(args.sample, to_file=os.path.join("output/GauGAN", f"GauGAN_val_{'best_' if args.best else ''}epoch{epochs_done:03d}.png"))
         raise SystemExit
     gaugan.Train(epochs, checkpoint_every=args.checkpoint_every)

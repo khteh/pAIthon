@@ -145,6 +145,8 @@ class CityscapesDataGenerator(PyDataset):
     def load_example(self, idx):
         '''
         Loads one example as numpy arrays, each (H, W, C).
+        Returns:
+            four separate arrays: (img, label, inst, bound)
         '''
         example = self.examples[idx]
 
@@ -199,9 +201,17 @@ class CityscapesDataGenerator(PyDataset):
         return tuple(numpy.stack(parts, axis=0) for parts in zip(*batch))
 
 class GauGANCityscapeDataGenerator(CityscapesDataGenerator):
-    '''GauGAN defaults: fixed 256x512, returns (img, label).'''
+    '''
+    GauGAN defaults: fixed 256x512, returns (img, condition).
+    condition: (B, H, W, n_classes + 1) float32: the one-hot label map, then the instance boundary map (0/1) as the last channel.
+    The boundaries show where one object ends and the next begins, which the label map can't: a row of parked cars is one area of class car.
+    '''
     def __init__(self, paths, img_size=(256, 512), n_classes=35, **kwargs):
-        super().__init__(paths, n_classes=n_classes, img_size=img_size, with_instances=False, **kwargs)
+        super().__init__(paths, n_classes=n_classes, img_size=img_size, with_instances=True, **kwargs)
+
+    def load_example(self, idx):
+        img, label, _, bound = super().load_example(idx) # drop the instance map
+        return (img, numpy.concatenate((label, bound), axis=-1)) # 35 + 1 = 36 channels
 
 class Pix2PixCityscapeDataGenerator(CityscapesDataGenerator):
     '''Pix2PixHD defaults: width 1024 keeping aspect ratio, returns (img, label, inst, bound).'''

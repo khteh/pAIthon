@@ -131,16 +131,16 @@ def RealFeatures(inception, path, indices, spatial_size, classes:int):
     dataset = GauGANCityscapeDataGenerator(path, img_size=spatial_size, n_classes=classes, batch_size=1, shuffle=False)
     return numpy.concatenate([inception(dataset[int(i)][0]) for i in tqdm(indices(len(dataset)), desc="Real photos")])
 
-def GauGANFeatures(inception, scenes:int, checkpoint:str = DEFAULT_CHECKPOINT):
+def GauGANFeatures(inception, scenes:int, classes:int, checkpoint:str = DEFAULT_CHECKPOINT):
     ''' Returns the features, one array per seed, and the number of epochs the model was trained. '''
     with numpy.load(checkpoint) as data:
         config = json.loads(str(data["meta"]))["config"]
     # The training settings (batch size, learning rate, ...) don't matter here: nothing is trained
-    app = GauGANApp(TRAIN_DIRS, "output/GauGAN", config["n_classes"], tuple(config["spatial_size"]), config["base_channels"], config["z_dim"], config["n_upsample"],
+    app = GauGANApp(TRAIN_DIRS, "output/GauGAN", classes, tuple(config["spatial_size"]), config["base_channels"], config["z_dim"], config["n_upsample"],
                     config["n_disc_layers"], config["n_disc"], 8, [0.0, 0.999], 100, 0.0001, checkpoint_path=checkpoint)
     app.BuildModel()
     epochs = app.LoadCheckpoint()[0]
-    dataset = GauGANCityscapeDataGenerator(VAL_DIRS, img_size=tuple(config["spatial_size"]), n_classes=config["n_classes"], batch_size=1, shuffle=False)
+    dataset = GauGANCityscapeDataGenerator(VAL_DIRS, img_size=tuple(config["spatial_size"]), n_classes=classes, batch_size=1, shuffle=False)
     noise = [numpy.random.default_rng(seed).standard_normal((scenes, 1, config["z_dim"])).astype("float32") for seed in SEEDS]
     features = [[] for _ in SEEDS]
     for i in tqdm(range(scenes), desc="GauGAN"):
@@ -181,7 +181,7 @@ def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pi
         with numpy.load(gaugan_checkpoint) as data:
             size = tuple(json.loads(str(data["meta"]))["config"]["spatial_size"])
         if size == spatial_size:
-            features, epochs = GauGANFeatures(inception, scenes, gaugan_checkpoint)
+            features, epochs = GauGANFeatures(inception, scenes, pix2pix._classes, gaugan_checkpoint)
             rows.append(("GauGAN", epochs, [FrechetInceptionDistance(f, real) for f in features]))
             gc.collect() # Frees GauGAN's GPU memory
         else:
