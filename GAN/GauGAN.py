@@ -52,16 +52,20 @@ def ColouriseLabels(label_map):
     rgb[label_map.max(axis=-1) == 0] = 0  # pixels with no label
     return rgb
 
-def PlotGauGANHistory(g_losses, d_losses, g_terms=None, to_file: str = None):
+def PlotGauGANHistory(g_losses, d_losses, g_terms=None, to_file: str = None, vgg_history=None):
     '''
-    Plots the per-epoch losses in two panels sharing the epoch axis:
+    Plots the per-epoch losses in panels sharing the epoch axis:
     top: the generator loss and its weighted terms (adversarial, feature matching, VGG, KL), which add up to it;
-    bottom: the discriminator loss on its own scale, so changes in it stay visible.
+    middle: the discriminator loss on its own scale, so changes in it stay visible;
+    bottom, if vgg_history has any measurements: vgg on training and on validation scenes (see GauGANApp.MeasureVGG).
     Epochs without recorded terms (from before they were logged) are left out of the term lines.
     The figure is saved to a file, never shown, so training scripts don't stop and wait for a window to be closed.
     '''
     epochs = range(1, len(g_losses) + 1)
-    fig, (ax_g, ax_d) = plt.subplots(2, 1, sharex=True, constrained_layout=True, figsize=(20, 14), height_ratios=[2, 1])
+    has_vgg = bool(vgg_history and vgg_history["epochs"])
+    fig, axes = plt.subplots(3 if has_vgg else 2, 1, sharex=True, constrained_layout=True, figsize=(20, 20 if has_vgg else 14),
+                             height_ratios=[2, 1, 1] if has_vgg else [2, 1])
+    ax_g, ax_d = axes[:2]
     fig.suptitle("GauGAN", fontsize=22, fontweight="bold")
     ax_g.plot(epochs, g_losses, 'b', linewidth=2.5, label='Generator loss (total)')
     for name, values in (g_terms or {}).items():
@@ -73,9 +77,14 @@ def PlotGauGANHistory(g_losses, d_losses, g_terms=None, to_file: str = None):
     ax_d.plot(epochs, d_losses, 'r', linewidth=2.5, label='Discriminator loss')
     ax_d.set_ylabel("Discriminator", fontsize=20)
     ax_d.legend(fontsize='x-large')
-    ax_d.set_xlabel("Epoch", fontsize=20)
-    ax_d.xaxis.set_major_locator(MaxNLocator(integer=True)) # Whole epochs only
-    for ax in (ax_g, ax_d):
+    if has_vgg:
+        axes[2].plot(vgg_history["epochs"], vgg_history["train"], 'b-o', linewidth=2.5, label='vgg on training scenes')
+        axes[2].plot(vgg_history["epochs"], vgg_history["val"], 'r-o', linewidth=2.5, label='vgg on validation scenes')
+        axes[2].set_ylabel("VGG", fontsize=20)
+        axes[2].legend(fontsize='x-large')
+    axes[-1].set_xlabel("Epoch", fontsize=20)
+    axes[-1].xaxis.set_major_locator(MaxNLocator(integer=True)) # Whole epochs only
+    for ax in axes:
         ax.tick_params(axis='both', labelsize=20)
     to_file = to_file or HistoryPlotFile("GauGAN")
     os.makedirs(os.path.dirname(to_file) or ".", exist_ok=True)
@@ -91,7 +100,7 @@ def PlotCheckpointHistory(checkpoint_path: str = DEFAULT_CHECKPOINT, to_file: st
     with numpy.load(checkpoint_path) as data:
         meta = json.loads(str(data["meta"]))
     print(f"{checkpoint_path}: {meta['epochs_done']} epochs done, step {meta['cur_step']}")
-    PlotGauGANHistory(meta["g_losses"], meta["d_losses"], meta.get("g_terms"), to_file=to_file)
+    PlotGauGANHistory(meta["g_losses"], meta["d_losses"], meta.get("g_terms"), to_file=to_file, vgg_history=meta.get("vgg_history"))
     return meta
 
 class SpectralNorm(SpectralNormalization):
@@ -115,7 +124,6 @@ class SpectralNorm(SpectralNormalization):
 
 # All tensors are channels-last (NHWC):
 #   images (B, H, W, 3) in [-1, 1], one-hot semantic label maps (B, H, W, n_classes)
-
 class SPADE(Layer):
     '''
     SPADE Class
@@ -356,13 +364,23 @@ class Discriminator(Layer):
     '''
     Discriminator Class
     The multiscale discriminator in full which puts together the different subdiscriminator scales.
-
     How it works. Each discriminator is a separate network with its own weights, and each sees something different. 
     The generator has to satisfy all of them.
+
+    Layer	Where it comes from	                    Output of discriminator 1
+    1	    n_disc_layers (halves the size)	        65 × 129, 32 channels
+    2	    n_disc_layers (halves the size)	        33 × 65, 64 channels
+    3	    always added (PatchGANDiscriminator)	34 × 66, 128 channels
+    4	    always added (PatchGANDiscriminator)	35 × 67, 1 channel: the scores
+
+    image → [layer 1] → [layer 2] → [layer 3] → [layer 4] = scores
 
                                 What each discriminator sees	What it's good at catching
     GauGAN, first	            the photo at full size	        wrong fine detail
     GauGAN, second and third	the photo shrunk 2× and 4×	    wrong overall layout    
+
+    The generator learns to look realistic from the discriminator's feedback. If the discriminator is guessing, that feedback is close to random, so the generator gets little push to fix unrealistic details.
+    The VGG and feature matching losses still guide it, but they aren't enough on their own to make images look sharp and real.
 
     Values:
         in_channels: number of input channels to each discriminator, a scalar
@@ -489,12 +507,12 @@ class GauGAN(Model):
         return self.discriminator.trainable_variables
 
 class Loss():
-    '''
+    """
     Loss Class
     Implements composite loss for GauGAN.
     GauGAN reuses the composite loss functions that Pix2PixHD does, except it replaces the LSGAN loss with [Hinge loss](https://paperswithcode.com/method/gan-hinge-loss).
     It also imposes a soft (0.05 weight) Kullbach-Leibler divergence (KLD) loss term on the Gaussian statistics generated by the encoder.
-    #### A debrief on KLD
+    # A debrief on KLD
     KLD measures how different two probability distributions are. In the case of N(miu, gamma^2 * I) learned by the encoder, KLD loss encourages the learned distribution to be close to a standard Gaussian.
     For more information on implementation, check out Pytorch's [KLDivLoss](https://pytorch.org/docs/stable/generated/torch.nn.KLDivLoss.html) documentation.
 
@@ -504,15 +522,23 @@ class Loss():
         lambda3: weight for KLD loss, a float
         norm_weight_to_one: whether to normalize weights to (0, 1], a bool
         vgg_weights: weights for the VGG19 perceptual-loss network: TORCHVISION_VGG19 (default, as in the official code), 'imagenet' or None (random, for testing only); see utils/VGG19.py
-    '''
+    """
     def __init__(self, lambda1=10., lambda2=10., lambda3=0.05, norm_weight_to_one=True, vgg_weights=TORCHVISION_VGG19):
+        """
+        All four weights are divided by the largest one, so the biggest becomes 1:
+        Loss	            Weight as set	Weight used
+        adversarial	        1	            0.1
+        feature_matching	10	            1
+        vgg	                10	            1
+        kl	                0.01	        0.001
+        """
         self.vgg = VGG19Features(weights=vgg_weights)
 
-        lambda0 = 1.0
+        lambda0 = 1.0 # adversarial weight
         # Keep ratio of composite loss, but scale down max to 1.0
-        scale = max(lambda0, lambda1, lambda2, lambda3) if norm_weight_to_one else 1.0
+        scale = max(lambda0, lambda1, lambda2, lambda3) if norm_weight_to_one else 1.0 # max(1, 10, 10, 0.01) = 10
 
-        self.lambda0 = lambda0 / scale
+        self.lambda0 = lambda0 / scale # 1 / 10 = 0.1
         self.lambda1 = lambda1 / scale
         self.lambda2 = lambda2 / scale
         self.lambda3 = lambda3 / scale
@@ -526,6 +552,9 @@ class Loss():
     def g_adv_loss(self, discriminator_preds):
         """
         NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        Adversarial loss: low when the discriminator scores the fakes as real.
+        vgg and feature_matching both compare the fake with one particular photo. The adversarial loss doesn't. It only asks "does this look like a real street photo?", 
+        so it pushes for realistic, sharp detail, even where that differs from the original photo.
         """
         adv_loss = 0.0
         for preds in discriminator_preds:
@@ -534,6 +563,12 @@ class Loss():
         return adv_loss
 
     def d_adv_loss(self, discriminator_preds, is_real):
+        """
+        Discriminator loss: low when the discriminator scores real photos as real and fakes as fake.
+        The discriminator loss is useful for checking that neither network is overpowering the other.
+        vgg and feature_matching both compare the fake with one particular photo. The adversarial loss doesn't. It only asks "does this look like a real street photo?", 
+        so it pushes for realistic, sharp detail, even where that differs from the original photo.
+        """
         # Hinge loss: mean(relu(1 - D(real))) or mean(relu(1 + D(fake)))
         adv_loss = 0.0
         for preds in discriminator_preds:
@@ -544,6 +579,28 @@ class Loss():
     def fm_loss(self, real_preds, fake_preds):
         """
         NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        Feature matching trains the generator to make fakes that look the same as the real photo to the discriminator's inner layers, not just fakes that get a good final score.
+        The discriminator doesn't go from image to score in one step. It has several layers, and each outputs a grid of numbers called features. 
+        Early layers respond to simple things like edges, and later ones to larger patterns.
+
+        real photo → [layer 1] → [layer 2] → [layer 3] → [layer 4] → score
+                        ↕           ↕           ↕           ↕         compare each pair
+        fake       → [layer 1] → [layer 2] → [layer 3] → [layer 4] → score
+        
+        The loss is the average difference between the two sets of numbers, added up over all the layers.
+        The total is divided by 3, which gives the feature_matching number in the loss line of the training history plot. 
+        0 would mean the discriminators see no difference at all between the fake and the photo.
+
+        Why it's useful: the adversarial loss only tells the generator "this looks fake". Feature matching gives it more to work with: what is different, such as the edges or textures, at every layer. That makes training steadier.
+        How it differs from vgg: it's the same idea, comparing features of the fake and the real photo. The difference is which network supplies the features:
+
+                            Features come from	                                Does that network change?
+        vgg	                VGG19, trained on everyday photos	                no
+        feature_matching	your discriminators, trained on your street scenes	yes, every step
+
+        So feature matching picks up the differences that matter for your street scenes, but its number can't be compared fairly across epochs. 
+        That's why it's rising in your plot while vgg falls.
+        Only the generator and encoder are trained by this loss. The discriminators aren't.
         """
         fm_loss = 0.0
         for real_features, fake_features in zip(real_preds, fake_preds):
@@ -555,6 +612,22 @@ class Loss():
         '''
         Function that computes the forward pass and total loss for GauGAN.
         kl_scale: multiplies the KL weight lambda3; training raises it from near 0 to 1 (see GauGANApp._kl_scale)
+
+        The generator's four losses:
+        Loss	            What it asks
+        adversarial	        Does it look like a real photo?
+        feature_matching	Does it match this photo, according to the discriminators?
+        vgg	                Does it match this photo, according to VGG19?
+        kl	                Are mu and logvar close enough to N(0, 1) for random noise to work as z?
+
+        Why the 3 discriminators share one weight: each looks at the image at a different size, so each catches different mistakes:
+        Discriminator	Sees the image at	Good at catching
+        1	            full size	        wrong fine detail
+        2	            half size	        wrong medium-sized shapes
+        3	            quarter size	    wrong overall layout
+
+        All three matter, and their scores are on the same scale, so there's no obvious reason to favour one. The official SPADE code does the same: no discriminator gets a weight of its own. 
+        You could give them different weights, for example more to the first to push for finer detail, but that's an experiment, not a standard setting.
         '''
         mu, logvar = gaugan.encode(x_real, training=training)
         z = gaugan.sample_z(mu, logvar)
@@ -567,12 +640,13 @@ class Loss():
 
         # Weighted generator loss terms: they add up to g_loss, and are logged separately to see which part improves
         g_terms = {
-            "adversarial": self.lambda0 * self.g_adv_loss(fake_preds_for_g),
+            "adversarial": self.lambda0 * self.g_adv_loss(fake_preds_for_g), # Official code: / gaugan.n_disc
             "feature_matching": self.lambda1 * self.fm_loss(real_preds_for_d, fake_preds_for_g) / gaugan.n_disc,
             "vgg": self.lambda2 * vgg_loss(self.vgg, x_real, x_fake),
             "kl": kl_scale * self.lambda3 * self.kld_loss(mu, logvar),
         }
         g_loss = sum(g_terms[name] for name in G_LOSS_TERMS)
+        # The discriminator's own loss is also added up without dividing. That matters much less, because it's trained separately: there are no other losses for it to outweigh, and the Adam optimizer mostly cancels out a constant factor.
         d_loss = 0.5 * (
             self.d_adv_loss(real_preds_for_d, True) + \
             self.d_adv_loss(fake_preds_for_d, False)
@@ -601,7 +675,7 @@ class GauGANApp():
     _d_optimizer:Adam = None
     _train_step = None
     def __init__(self, path, output_dir, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights=TORCHVISION_VGG19, checkpoint_path=None, val_path=VAL_DIRS, n_val_samples:int = 8,
-                 d_learning_rate=None, lambda_kl:float = 0.01, kl_warmup:int = 25):
+                 d_learning_rate=None, lambda_kl:float = 0.01, kl_warmup:int = 25, n_vgg_scenes:int = 500):
         self._path = path                # a folder, or a list of folders, of Cityscapes images + gtFine label maps
         self._classes = classes
         self._betas = betas
@@ -619,6 +693,9 @@ class GauGANApp():
         # Validation scenes drawn at every checkpoint (None to skip): the same scenes and noise each time, so they compare
         self._val_path = val_path
         self._n_val_samples = n_val_samples
+        self._n_vgg_scenes = n_vgg_scenes    # number of training and of validation scenes that MeasureVGG uses (0 to skip)
+        self._vgg_history = {"epochs": [], "train": [], "val": []}   # MeasureVGG's results, one per checkpoint
+        self._vgg_step = None
         self._gaugan_config = {
             'n_classes': classes,
             'spatial_size': spatial_size, # Default (256, 512): halve size for memory
@@ -707,6 +784,7 @@ class GauGANApp():
             "epochs_done": epochs_done, "cur_step": cur_step,
             "g_losses": list(g_losses), "d_losses": list(d_losses),
             "g_terms": {name: list(values) for name, values in (g_terms or {}).items()},
+            "vgg_history": self._vgg_history,
             "config": self._gaugan_config, "batch_size": self._batch_size,
             "paths": {name: [v.path for v in group] for name, group in zip(self._state_groups, self._state_vars)},
         }
@@ -718,7 +796,7 @@ class GauGANApp():
         print(f"Saved checkpoint after {epochs_done} epochs to {self._checkpoint_path}")
         if g_losses:
             # Keep the loss plot as current as the checkpoint, so it exists also when training is stopped early
-            PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot)
+            PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
         if self._val_path:
             self.SampleValidation(to_file=os.path.join(self._output_dir, f"GauGAN_val_epoch{epochs_done:03d}.png"))
 
@@ -744,6 +822,7 @@ class GauGANApp():
                         raise ValueError(f"{self._checkpoint_path}: {v.path} has shape {value.shape}, the model expects {tuple(v.shape)}")
                     v.assign(value)
         print(f"Resumed from {self._checkpoint_path}: {meta['epochs_done']} epochs done")
+        self._vgg_history = meta.get("vgg_history") or {"epochs": [], "train": [], "val": []}   # empty before it was measured
         g_terms = meta.get("g_terms") or {}
         g_terms = {name: g_terms.get(name, [None] * len(meta["g_losses"])) for name in G_LOSS_TERMS}
         return meta["epochs_done"], meta["cur_step"], meta["g_losses"], meta["d_losses"], g_terms
@@ -833,8 +912,20 @@ class GauGANApp():
             kl_per_photo = epoch_terms["kl"] * len(self._dataset) / (kl_scale * self._loss.lambda3 * len(self._dataset.examples))
             tqdm.write(f"  KL per photo: {kl_per_photo:.2f} (KL weight at {kl_scale:.0%} of its final value)")
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
+                try:
+                    if self._val_path and self._n_vgg_scenes:
+                        train_vgg, val_vgg = self.MeasureVGG()
+                        for name, value in zip(("epochs", "train", "val"), (epoch + 1, train_vgg, val_vgg)):
+                            self._vgg_history[name].append(value)
+                except KeyboardInterrupt:
+                    interrupted = True   # skip the measurement, but still save the finished epoch
+                except Exception as e:
+                    tqdm.write(f"  vgg measurement failed, saving the checkpoint without it: {e}")
                 self.SaveCheckpoint(epoch + 1, cur_step, g_losses, d_losses, g_terms)
-        PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot)
+                if interrupted:
+                    tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
+                    raise KeyboardInterrupt
+        PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
         return g_losses, d_losses, g_terms
 
     def Generate(self, label_map, x=None):
@@ -864,6 +955,41 @@ class GauGANApp():
         else:
             z = self._gaugan.sample_prior(label_map.shape[0])
         return self._gaugan.generate(z, label_map, training=False)
+
+    def MeasureVGG(self, n:int = None):
+        '''
+        Measures vgg on n training scenes and n validation scenes (default n_vgg_scenes). Nothing is trained: no weight changes.
+        Both are measured in exactly the same way: inference mode, z = mu, no flips. So the two numbers compare directly:
+          both falling                                  -> the model is really improving
+          training falling, validation flat or rising   -> the model is memorising the training photos
+        They differ a little from the vgg in the Epoch line, which is measured in training mode, with sampled z and flips.
+        Returns (training vgg, validation vgg).
+        '''
+        n = n or self._n_vgg_scenes
+        gaugan, vgg, weight = self._gaugan, self._loss.vgg, self._loss.lambda2
+        variables = gaugan.variables + vgg.variables
+        if self._vgg_step is None:
+            def step(values, x_real, labels):
+                with keras.StatelessScope(state_mapping=list(zip(variables, values))):
+                    mu, _ = gaugan.encode(x_real, training=False)
+                    return weight * vgg_loss(vgg, x_real, gaugan.generate(mu, labels, training=False))
+            self._vgg_step = jax.jit(step)
+        values = [v.value for v in variables]
+        results = []
+        for path in (self._path, self._val_path):
+            data = GauGANCityscapeDataGenerator(path, img_size=self._gaugan_config["spatial_size"], n_classes=self._classes,
+                                                batch_size=self._batch_size, shuffle=False)
+            # n scenes spread evenly over the folder's cities, the same ones every time
+            chosen = numpy.linspace(0, len(data.examples) - 1, min(n, len(data.examples))).round().astype(int)
+            data.examples = [data.examples[i] for i in chosen]
+            data.indices = numpy.arange(len(data.examples))
+            total = 0.0
+            for i in range(len(data)):
+                x_real, labels = data[i]
+                total += float(self._vgg_step(values, x_real, labels)) * len(x_real)   # the last batch can be smaller
+            results.append(total / len(data.examples))
+        tqdm.write(f"  vgg on up to {n} scenes each: training {results[0]:.4f}, validation {results[1]:.4f}")
+        return tuple(results)
 
     def SampleValidation(self, n:int = None, to_file:str = None, seed:int = 0):
         '''
@@ -927,8 +1053,12 @@ if __name__ == "__main__":
     parser.add_argument("--plot", action="store_true", help="only plot the loss history stored in the checkpoint, then exit")
     parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N",
                         help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
+    parser.add_argument("--vgg", action="store_true",
+                        help="only measure vgg on training and validation scenes with the checkpoint's weights, then exit")
     parser.add_argument("--epochs", type=int, default=200,
                         help="total number of epochs to train (default 200); rerun with a larger number to continue")
+    parser.add_argument("--checkpoint-every", type=int, default=5,
+                        help="save a checkpoint every N epochs (default 5)")
     args = parser.parse_args()
     if args.plot:
         PlotCheckpointHistory(DEFAULT_CHECKPOINT, to_file=os.path.join("output/GauGAN", "GauGAN_history.png"))
@@ -958,10 +1088,16 @@ if __name__ == "__main__":
     # def __init__(self, path, classes:int, spatial_size, base_channels:int, z_dim: int, n_upsample:int, n_disc_layers:int, n_disc:int, batch_size:int, betas, decay_after, learning_rate, vgg_weights='imagenet', output_dir="output", checkpoint_path=None):
     gaugan = GauGANApp(train_dirs, "output/GauGAN", classes, spatial_size, base_channels, z_dim, n_upsample, n_disc_layers, n_disc, batch_size, betas, decay_after, learning_rate, d_learning_rate=d_learning_rate)
     gaugan.BuildModel()
+    if args.vgg:
+        if not os.path.exists(DEFAULT_CHECKPOINT):
+            raise SystemExit(f"--vgg needs a trained checkpoint, but {DEFAULT_CHECKPOINT} does not exist")
+        gaugan.LoadCheckpoint()
+        gaugan.MeasureVGG()
+        raise SystemExit
     if args.sample:
         if not os.path.exists(DEFAULT_CHECKPOINT):
             raise SystemExit(f"--sample needs a trained checkpoint, but {DEFAULT_CHECKPOINT} does not exist")
         epochs_done = gaugan.LoadCheckpoint()[0]
         gaugan.SampleValidation(args.sample, to_file=os.path.join("output/GauGAN", f"GauGAN_val_epoch{epochs_done:03d}.png"))
         raise SystemExit
-    gaugan.Train(epochs)
+    gaugan.Train(epochs, checkpoint_every=args.checkpoint_every)

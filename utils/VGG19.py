@@ -88,6 +88,24 @@ def vgg_loss(vgg, x_real, x_fake):
     NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
 
     vgg: a VGG19Features with its default layers
+
+    What vgg measures: in each training step, the generator makes a fake from a real photo's label map and z. Both the fake and the real photo then go through VGG19, a network already trained to recognise objects in photos:
+
+    real photo → [VGG19] → features of the photo ─┐
+                                                  ├→ average difference = vgg
+    fake       → [VGG19] → features of the fake  ─┘
+    
+    "Features" are the numbers inside VGG19 that respond to things like edges, textures and shapes. If the fake has similar edges, textures and shapes to the photo, vgg is low.
+    VGG19's weights never change during your training. It's like measuring with the same ruler every time. If vgg drops, the ruler didn't change, so the fakes did.
+
+    Why that's fairer than the other losses: feature matching does the same comparison, but with the discriminator in place of VGG19. The discriminator is being trained too, so that ruler keeps changing. 
+    As it gets better at noticing differences, feature matching can go up even while the fakes improve.
+    So when vgg falls and feature matching rises, as in your plot, vgg is the one to trust. Since this is a pretrained VGG19 network, it doesn't participate in the training of a bigger network that it is part of.
+    Therefore, if the loss number moves, the fakes changed. Not the VGG.
+    What it doesn't tell you:
+    1. It compares each fake with one specific photo. A realistic fake with a different car colour still scores worse.
+    2. It's measured on the training photos, not the validation scenes.
+    3. It can miss obvious flaws. It kept falling even though the same road markings appear in every scene.
     """
     loss = 0.0
     for real, fake, weight in zip(vgg(x_real), vgg(x_fake), VGG_LOSS_WEIGHTS):

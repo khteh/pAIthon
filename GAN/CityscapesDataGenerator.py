@@ -6,7 +6,15 @@ from keras.utils import PyDataset
 IMG_SUFFIX = '_leftImg8bit.png'
 LABEL_SUFFIX = '_gtFine_labelIds.png'
 INST_SUFFIX = '_gtFine_instanceIds.png'
+"""
+SCENE: 
+One photo together with its label map. For example, these two files are one scene:
 
+leftImg8bit/val/.../xxx_leftImg8bit.png        (the photo)
+gtFine/val/.../xxx_gtFine_labelIds.png         (its label map)
+
+One example from the data generator, and in the GauGAN validation image it's one row.
+"""
 def scale_width(img, target_width, method):
     '''
     Function that scales an image to target_width while retaining aspect ratio.
