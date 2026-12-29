@@ -588,6 +588,9 @@ class Pix2PixHD():
                         bad_losses = [name for name, value in losses.items() if not numpy.isfinite(value)]
                         tqdm.write(f"Step {cur_step + skipped}: invalid numbers (NaN) in " + (f"the losses {', '.join(bad_losses)}" if bad_losses else "the gradients only") + ", step skipped")
                         if skipped_in_a_row == MAX_SKIPPED_STEPS:
+                            # Damaged weights: they went bad in the GPU memory or during an update. None damaged: the calculation itself goes wrong
+                            damaged = [v.path for group, values in zip(self._state_vars, state) for v, value in zip(group, values) if not numpy.isfinite(numpy.asarray(value)).all()]
+                            print(f"Weights and optimizer values with invalid numbers: {len(damaged)} {damaged[:5]}")
                             raise RuntimeError(f"{MAX_SKIPPED_STEPS} invalid steps in a row: the weights or the GPU are broken. Nothing was saved. Check 'sudo dmesg | grep -i xid', then run again to continue from the last checkpoint.")
                         continue
                     skipped_in_a_row = 0
