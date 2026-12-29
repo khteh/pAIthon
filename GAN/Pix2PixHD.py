@@ -1,37 +1,70 @@
-import glob, imageio, matplotlib.pyplot as plt, os, time
-import numpy, math, tensorflow as tf
-import matplotlib.pyplot as plt
-from tqdm import tqdm
+import os, time, json, gc
+# Pix2PixHD's training step is written for JAX (jax.value_and_grad, jax.jit). The backend must be chosen before anything imports keras.
+os.environ["KERAS_BACKEND"] = "jax"
+# Share of GPU memory JAX reserves up front (utils.GPU.InitializeGPU's default is 0.75), as in GauGAN. An exported value wins.
+os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.85")
+# Plots are only saved, never shown. Without this, matplotlib uses tkinter for its figures, which prints errors when a background thread (see _Batches) cleans them up.
+os.environ.setdefault("MPLBACKEND", "Agg")
+import numpy, keras, jax
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
-from PIL import Image
+from PIL import Image as PILImage
 from sklearn.cluster import KMeans
-from tensorflow.keras.initializers import Orthogonal
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.applications.vgg19 import VGG19, preprocess_input
-from tensorflow.keras.layers import Input, Conv2D, Lambda, Normalization, ReLU, Embedding, Dense, BatchNormalization, GroupNormalization, Conv2DTranspose, AveragePooling2D, MaxPool2D, Layer, SpectralNormalization, UpSampling2D, ZeroPadding2D, LeakyReLU
-from tensorflow.keras.initializers import RandomNormal
-from tensorflow.keras.losses import MeanAbsoluteError
-from tensorflow.keras.activations import tanh
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.optimizers.schedules import LearningRateSchedule
-from tensorflow.keras import layers, losses, optimizers, regularizers
-from tensorflow.keras.regularizers import l2
-from .CityscapesDataGenerator import Pix2PixCityscapeDataGenerator
-from utils.GPU import InitializeGPU, UseCPU
-from utils.Image import show_tensor_images
+from tensorboard.summary import Writer
+from tqdm import tqdm
+from keras import ops
+from keras.initializers import RandomNormal
+from keras.layers import Input, Conv2D, Conv2DTranspose, ReLU, LeakyReLU, GroupNormalization, AveragePooling2D, ZeroPadding2D, Layer
+from keras.models import Model, Sequential
+from keras.optimizers import Adam
+from keras.utils import plot_model
+from .CityscapesDataGenerator import Pix2PixCityscapeDataGenerator, ColouriseLabels
+from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotGANLossHistory
+from utils.VGG19 import VGG19Features, vgg_loss
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
+OUTPUT_DIR = os.path.join("output", "Pix2PixHD")
+# ---------- Settings to raise on a GPU with more memory ----------
+# Image width of phase 1 in pixels, a multiple of 32. Everything else follows from it: the height is half of it, and phase 2's images are twice as large.
+#   PHASE1_WIDTH   Phase 1       Phase 2       GPU memory phase 1 / 2 (batch size 1, estimated on the CPU)
+#   256            256 x 128     512 x 256     1.2 / 2.0 GiB
+#   512            512 x 256     1024 x 512    2.2 / 5.0 GiB
+#   1024           1024 x 512    2048 x 1024   6.0 / 17.2 GiB   (the notebook's sizes)
+PHASE1_WIDTH = 256
+BATCH_SIZE = 1      # as in the notebook
+BASE_CHANNELS = 64  # as in the notebook
+# -----------------------------------------------------------------
+MAX_SKIPPED_STEPS = 20 # Stop the training after so many steps in a row with invalid numbers (NaN)
+# Instance ids in Cityscapes: the class id for classes without separate objects (e.g. 7: road), else class id * 1000 + number (e.g. 26003: the 4th car)
+IDS_PER_CLASS = 1000
+
+def ConvInitializer():
+    return RandomNormal(mean=0.0, stddev=0.02)
+
+def InstanceNormalization(channels):
+    '''
+    Normalizes every channel of every image on its own. Keras has no such layer: GroupNormalization with as many groups as channels does the same.
+    center=False, scale=False: no trainable shift and scale, as in the notebook (affine=False).
+    '''
+    return GroupNormalization(groups=channels, axis=-1, epsilon=1e-5, center=False, scale=False)
+
 class ReflectionPad2D(Layer):
-  def __init__(self, paddings=(1,1,1,1)):
-    super(ReflectionPad2D, self).__init__()
-    self.paddings = paddings
+    ''' Pads all four sides with a mirror image of the pixels at the border, instead of zeros. '''
+    def __init__(self, padding:int = 1):
+        super().__init__()
+        self._padding = padding
 
-  def call(self, input):
-    l, r, t, b = self.paddings
+    def call(self, x):
+        p = self._padding
+        return ops.pad(x, [[0, 0], [p, p], [p, p], [0, 0]], mode="reflect")
 
-    return tf.pad(input, paddings=[[0,0], [t,b], [l,r], [0,0]], mode='REFLECT')
+    def compute_output_shape(self, input_shape):
+        b, h, w, c = input_shape
+        return (b, h + 2 * self._padding, w + 2 * self._padding, c)
 
 class ResidualBlock(Layer):
     '''
@@ -39,462 +72,220 @@ class ResidualBlock(Layer):
     Values
         channels: the number of channels throughout the residual block, a scalar
     '''
-    _channels:int = None
     def __init__(self, channels):
         super().__init__()
-        self._channels = channels
-        self.layers = Sequential([
-            Input(shape=(channels,)),
-            ReflectionPad2D(),
-            Conv2D(channels, kernel_size=3, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-            GroupNormalization(
-                groups=self._channels, # Set groups to the number of channels for Instance Normalization effect
-                axis=-1, # channels-last format
-                epsilon=1e-5,
-                center=True,
-                scale=True,
-            ),
+        self._block = Sequential([
+            ReflectionPad2D(1),
+            Conv2D(channels, kernel_size=3, padding="valid", kernel_initializer=ConvInitializer()),
+            InstanceNormalization(channels),
             ReLU(),
-            ReflectionPad2D(),
-            Conv2D(channels, kernel_size=3, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-            GroupNormalization(
-                groups=self._channels, # Set groups to the number of channels for Instance Normalization effect
-                axis=-1, # channels-last format
-                epsilon=1e-5,
-                center=True,
-                scale=True,
-            )
+            ReflectionPad2D(1),
+            Conv2D(channels, kernel_size=3, padding="valid", kernel_initializer=ConvInitializer()),
+            InstanceNormalization(channels),
         ])
+
     def call(self, x):
-        return x + self.layers(x)
-    
-class GlobalGenerator(Layer):
+        return x + self._block(x)
+
+    def compute_output_shape(self, input_shape):
+        return input_shape
+
+def _InputBlock(channels):
+    return [ReflectionPad2D(3), Conv2D(channels, kernel_size=7, padding="valid", kernel_initializer=ConvInitializer()), InstanceNormalization(channels), ReLU()]
+
+def _DownBlock(channels):
+    ''' Halves height and width '''
+    return [Conv2D(channels, kernel_size=3, strides=2, padding="same", kernel_initializer=ConvInitializer()), InstanceNormalization(channels), ReLU()]
+
+def _UpBlock(channels):
+    ''' Doubles height and width '''
+    return [Conv2DTranspose(channels, kernel_size=3, strides=2, padding="same", kernel_initializer=ConvInitializer()), InstanceNormalization(channels), ReLU()]
+
+def _OutputBlock(channels):
+    ''' tanh: values between -1 and 1 '''
+    return [ReflectionPad2D(3), Conv2D(channels, kernel_size=7, padding="valid", kernel_initializer=ConvInitializer(), activation="tanh")]
+
+class GlobalGenerator(Model):
     '''
     GlobalGenerator Class
     Implements the global subgenerator (G1) for transferring styles at lower resolutions.
-    Even though the global generator is nested inside the local enhancer, you'll still need a separate module for training $G_1$ on its own first.
+    Even though the global generator is nested inside the local enhancer, you'll still need a separate module for training G1 on its own first.
     Values:
-        in_channels: the number of input channels, a scalar
         out_channels: the number of output channels, a scalar
         base_channels: the number of channels in first convolutional layer, a scalar
         fb_blocks: the number of frontend / backend blocks, a scalar
         res_blocks: the number of residual blocks, a scalar
     '''
-    def __init__(self, in_channels, out_channels,
-                 base_channels=64, fb_blocks=3, res_blocks=9):
-        super().__init__()
-
-        # Initial convolutional layer
-        g1 = [
-            ReflectionPad2D((3,3,3,3)),
-            Conv2D(base_channels, kernel_size=7, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-            GroupNormalization(
-                groups=base_channels, # Set groups to the number of channels for Instance Normalization effect
-                axis=-1, # channels-last format
-                epsilon=1e-5,
-                center=True,
-                scale=True,
-            ),
-            ReLU()
-        ]
-
-        channels = base_channels
-        # Frontend blocks
-        for _ in range(fb_blocks):
-            g1 += [
-                Conv2D(2 * channels, kernel_size=3, strides=2, padding="same", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=2 * channels, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU()
-            ]
-            channels *= 2
-
-        # Residual blocks
-        for _ in range(res_blocks):
-            g1 += [ResidualBlock(channels)]
-
-        # Backend blocks
-        for _ in range(fb_blocks):
-            g1 += [
-                Conv2DTranspose(channels // 2, kernel_size=3, strides=2, padding="same", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=channels // 2, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU()
-            ]
-            channels //= 2
-
+    def __init__(self, out_channels, base_channels=64, fb_blocks=3, res_blocks=9, **kwargs):
+        super().__init__(**kwargs)
+        channels = [base_channels * 2 ** i for i in range(fb_blocks + 1)] # 64, 128, 256, 512
+        g1 = _InputBlock(base_channels)
+        for c in channels[1:]:              # Frontend blocks
+            g1 += _DownBlock(c)
+        for _ in range(res_blocks):         # Residual blocks
+            g1 += [ResidualBlock(channels[-1])]
+        for c in reversed(channels[:-1]):   # Backend blocks
+            g1 += _UpBlock(c)
+        self.g1 = Sequential(g1, name="g1")
         # Output convolutional layer as its own Sequential since it will be omitted in second training phase
-        self.out_layers = Sequential(
-            Input(shape=(base_channels,)),
-            ReflectionPad2D((3,3,3,3)),
-            Conv2D(out_channels, kernel_size=7, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02), activation="tanh"),
-        )
-        self.g1 = Sequential(*g1)
+        self.out_layers = Sequential(_OutputBlock(out_channels), name="g1_output")
 
     def call(self, x):
-        x = self.g1(x)
-        x = self.out_layers(x)
-        return x
-    
-class LocalEnhancer(Layer):
+        return self.out_layers(self.g1(x))
+
+class LocalEnhancer(Model):
     '''
     LocalEnhancer Class:
-    Implements the local enhancer subgenerator (G2) for handling larger scale self._images.
-    The local enhancer uses (a pretrained) G_1 as part of its architecture. The residual connections from the last layers of G_2(F) and G_1(B) are added together and passed through G_2(R) and G_2(B) to synthesize a high-resolution image.
-    Because of this, it should reuse the G_1 implementation so that the weights are consistent for the second training phase.
+    Implements the local enhancer subgenerator (G2) for handling larger scale images.
+    The local enhancer uses (a pretrained) G1 as part of its architecture. The residual connections from the last layers of G2(F) and G1(B) are added together and passed through G2(R) and G2(B) to synthesize a high-resolution image.
+    G1 is the trained one of phase 1, without its output layers, and is trained further here.
     Values:
-        in_channels: the number of input channels, a scalar
+        g1: GlobalGenerator.g1, a Sequential
         out_channels: the number of output channels, a scalar
-        base_channels: the number of channels in first convolutional layer, a scalar
-        global_fb_blocks: the number of global generator frontend / backend blocks, a scalar
-        global_res_blocks: the number of global generator residual blocks, a scalar
+        base_channels: the number of channels in first convolutional layer, a scalar. Half of G1's, so that the outputs of G2(F) and G1(B) have the same number
         local_res_blocks: the number of local enhancer residual blocks, a scalar
     '''
-    def __init__(self, in_channels, out_channels, base_channels=32, global_fb_blocks=3, global_res_blocks=9, local_res_blocks=3):
-        super().__init__()
-        global_base_channels = 2 * base_channels
-
+    def __init__(self, g1, out_channels, base_channels=32, local_res_blocks=3, **kwargs):
+        super().__init__(**kwargs)
         # Downsampling layer for high-res -> low-res input to g1
         self.downsample = AveragePooling2D(3, strides=2, padding="same")
-
-        # Initialize global generator without its output layers
-        self.g1 = GlobalGenerator(
-            in_channels, out_channels, base_channels=global_base_channels, fb_blocks=global_fb_blocks, res_blocks=global_res_blocks,
-        ).g1
-
-        self.g2 = []
-
-        # Initialize local frontend block
-        self.g2.append(
-            Sequential(
-                Input(shape=(in_channels,)),
-                # Initial convolutional layer
-                ReflectionPad2D((3,3,3,3)),
-                Conv2D(base_channels, kernel_size=7, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=base_channels, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU(),
-                # Frontend block
-                Conv2D(2 * base_channels, kernel_size=3, strides=2, padding="same", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=2 * base_channels, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU(),
-            )
-        )
-
-        # Initialize local residual and backend blocks
-        self.g2.append(
-            Sequential(
-                # Residual blocks
-                *[ResidualBlock(2 * base_channels) for _ in range(local_res_blocks)],
-
-                # Backend blocks
-                Conv2DTranspose(base_channels, kernel_size=3, strides=2, padding="same", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=base_channels, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU(),
-
-                # Output convolutional layer
-                ReflectionPad2D((3,3,3,3)),
-                Conv2D(out_channels, kernel_size=7, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02), activation="tanh")
-            )
-        )
+        self.g1 = g1
+        # Local frontend block
+        self.g2_front = Sequential(_InputBlock(base_channels) + _DownBlock(2 * base_channels), name="g2_front")
+        # Local residual and backend blocks
+        self.g2_back = Sequential([ResidualBlock(2 * base_channels) for _ in range(local_res_blocks)] + _UpBlock(base_channels) + _OutputBlock(out_channels), name="g2_back")
 
     def call(self, x):
-        # Get output from g1_B
-        x_g1 = self.downsample(x)
-        x_g1 = self.g1(x_g1)
+        x_g1 = self.g1(self.downsample(x))      # Output from g1_B
+        x_g2 = self.g2_front(x)                 # Output from g2_F
+        return self.g2_back(x_g1 + x_g2)        # Final output from g2_B
 
-        # Get output from g2_F
-        x_g2 = self.g2[0](x)
-
-        # Get final output from g2_B
-        return self.g2[1](x_g1 + x_g2)
-    
 class Discriminator(Layer):
     '''
     Discriminator Class
     Implements the discriminator class for a subdiscriminator, which can be used for all the different scales, just with different argument values.
     Pix2PixHD uses 3 separate subcomponents (subdiscriminators D1, D2 and D3) to generate predictions. They all have the same architectures but D2 and D3 operate on inputs downsampled by 2x and 4x, respectively.
-    Each subdiscriminator is a PatchGAN. This implementation will be slightly different than the one you saw in Pix2Pix since the intermediate feature maps will be needed for computing loss.
+    Each subdiscriminator is a PatchGAN: it outputs one score per patch of the image, not one per image. It also returns the outputs of its intermediate layers, for the feature matching loss.
 
     Values:
-        in_channels: the number of channels in input, a scalar
         base_channels: the number of channels in first convolutional layer, a scalar
         n_layers: the number of convolutional layers, a scalar
     '''
-    def __init__(self, in_channels, base_channels=64, n_layers=3):
-        super().__init__()
-
-        # Use nn.ModuleList so we can output intermediate values for loss.
-        self.layers = []
-
+    def __init__(self, base_channels=64, n_layers=3, **kwargs):
+        super().__init__(**kwargs)
+        conv = lambda channels, strides: [ZeroPadding2D(2), Conv2D(channels, kernel_size=4, strides=strides, padding="valid", kernel_initializer=ConvInitializer())]
         # Initial convolutional layer
-        self.layers.append(
-            Sequential(
-                Input(shape=(in_channels,)),
-                ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                Conv2D(base_channels, kernel_size=4, strides=2, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                LeakyReLU(0.2),
-            )
-        )
-
+        self._blocks = [Sequential(conv(base_channels, 2) + [LeakyReLU(0.2)])]
         # Downsampling convolutional layers
         channels = base_channels
         for _ in range(1, n_layers):
-            prev_channels = channels
             channels = min(2 * channels, 512)
-            self.layers.append(
-                Sequential(
-                    Input(shape=(prev_channels,)),
-                    ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                    Conv2D(channels, kernel_size=4, strides=2, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                    GroupNormalization(
-                        groups=channels, # Set groups to the number of channels for Instance Normalization effect
-                        axis=-1, # channels-last format
-                        epsilon=1e-5,
-                        center=True,
-                        scale=True,
-                    ),
-                    LeakyReLU(0.2),
-                )
-            )
-
+            self._blocks.append(Sequential(conv(channels, 2) + [InstanceNormalization(channels), LeakyReLU(0.2)]))
         # Output convolutional layer
-        prev_channels = channels
         channels = min(2 * channels, 512)
-        self.layers.append(
-            Sequential(
-                Input(shape=(prev_channels,)),
-                ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                Conv2D(channels, kernel_size=4, strides=1, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=channels, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                LeakyReLU(0.2),
-                ZeroPadding2D(padding=2), # Adds 2 units of padding on all sides
-                Conv2D(1, kernel_size=4, strides=1, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02))
-            )
-        )
+        self._blocks.append(Sequential(conv(channels, 1) + [InstanceNormalization(channels), LeakyReLU(0.2)] + conv(1, 1)))
 
     def call(self, x):
         outputs = [] # for feature matching loss
-        for layer in self.layers:
-            x = layer(x)
+        for block in self._blocks:
+            x = block(x)
             outputs.append(x)
         return outputs
-    
-class MultiscaleDiscriminator(Layer):
+
+class MultiscaleDiscriminator(Model):
     '''
     MultiscaleDiscriminator Class
     The multiscale discriminator in full! This puts together the different subdiscriminator scales.
     Values:
-        in_channels: number of input channels to each discriminator, a scalar
         base_channels: number of channels in first convolutional layer, a scalar
         n_layers: number of downsampling layers in each discriminator, a scalar
         n_discriminators: number of discriminators at different scales, a scalar
     '''
-    def __init__(self, in_channels, base_channels=64, n_layers=3, n_discriminators=3):
-        super().__init__()
-
-        # Initialize all discriminators
-        self.discriminators = []
-        for _ in range(n_discriminators):
-            self.discriminators.append(
-                Discriminator(in_channels, base_channels=base_channels, n_layers=n_layers)
-            )
-
+    def __init__(self, base_channels=64, n_layers=3, n_discriminators=3, **kwargs):
+        super().__init__(**kwargs)
+        self.discriminators = [Discriminator(base_channels=base_channels, n_layers=n_layers) for _ in range(n_discriminators)]
         # Downsampling layer to pass inputs between discriminators at different scales
         self.downsample = AveragePooling2D(3, strides=2, padding="same")
 
-    def forward(self, x):
+    def call(self, x):
         outputs = []
         for i, discriminator in enumerate(self.discriminators):
             # Downsample input for subsequent discriminators
             if i != 0:
                 x = self.downsample(x)
             outputs.append(discriminator(x))
-
         # Return list of multiscale discriminator outputs
         return outputs
 
-    @property
-    def n_discriminators(self):
-        return len(self.discriminators)
-    
-class Encoder(Layer):
+class Encoder(Model):
     '''
     Encoder Class
     ## Instance-level Feature Encoder: Adding controllable diversity
     As you already know, the task of generation has more than one possible realistic output. For example, an object of class `road` could be concrete, cobblestone, dirt, etc. To learn this diversity, the authors introduce an encoder E, which takes the original image as input and outputs a feature map (like the feature extractor from Course 2, Week 1). 
     They apply *instance-wise averaging*, averaging the feature vectors across all occurrences of each instance  (so that every pixel corresponding to the same instance has the same feature vector). They then concatenate this instance-level feature embedding with the semantic label and instance boundary maps as input to the generator.
     What's cool is that the encoder E is trained jointly with G1. One huge backprop! When training G2, E is fed a downsampled image and the corresponding output is upsampled to pass into G2.
-    To allow for control over different features (e.g. concrete, cobblestone, and dirt) for inference, the authors first use K-means clustering to cluster all the feature vectors for each object class in the training set. You can think of this as a dictionary, mapping each class label to a set of feature vectors (so K self._centroids, each representing different clusters of features). 
+    To allow for control over different features (e.g. concrete, cobblestone, and dirt) for inference, the authors first use K-means clustering to cluster all the feature vectors for each object class in the training set. You can think of this as a dictionary, mapping each class label to a set of feature vectors (so K centroids, each representing different clusters of features). 
     Now during inference, you can perform a random lookup from this dictionary for each class (e.g. road) in the semantic label map to generate one type of feature (e.g. dirt). To provide greater control, you can select among different feature types for each class to generate diverse feature types and, as a result, multi-modal outputs from the same input.
     Higher values of K increase diversity and potentially decrease fidelity. You've seen this tradeoff between diversity and fidelity before with the truncation trick, and this is just another way to trade-off between them.
 
     Values:
-        in_channels: number of input channels to each discriminator, a scalar
         out_channels: number of channels in output feature map, a scalar
+        n_classes: the number of object classes, a scalar
         base_channels: number of channels in first convolutional layer, a scalar
         n_layers: number of downsampling layers, a scalar
     '''
-    def __init__(self, in_channels, out_channels, base_channels=16, n_layers=4):
-        super().__init__()
+    def __init__(self, out_channels, n_classes, base_channels=16, n_layers=4, **kwargs):
+        super().__init__(**kwargs)
+        self._n_ids = n_classes * IDS_PER_CLASS # All instance ids are smaller than this
+        channels = [base_channels * 2 ** i for i in range(n_layers + 1)] # 16, 32, 64, 128, 256
+        layers = _InputBlock(base_channels)
+        for c in channels[1:]:              # Downsampling layers
+            layers += _DownBlock(c)
+        for c in reversed(channels[:-1]):   # Upsampling layers
+            layers += _UpBlock(c)
+        self._network = Sequential(layers + _OutputBlock(out_channels), name="encoder")
 
-        self.out_channels = out_channels
-        channels = base_channels
-
-        layers = [
-            ReflectionPad2D((3,3,3,3)),
-            Conv2D(base_channels, kernel_size=7, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-            GroupNormalization(
-                groups=base_channels, # Set groups to the number of channels for Instance Normalization effect
-                axis=-1, # channels-last format
-                epsilon=1e-5,
-                center=True,
-                scale=True,
-            ),
-            ReLU(),
-        ]
-
-        # Downsampling layers
-        for i in range(n_layers):
-            layers += [
-                Conv2D(2 * channels, kernel_size=3, strides=2, padding="same", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=2 * channels, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU(),
-            ]
-            channels *= 2
-
-        # Upsampling layers
-        for i in range(n_layers):
-            layers += [
-                Conv2DTranspose(channels // 2, kernel_size=3, strides=2, padding="same", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02)),
-                GroupNormalization(
-                    groups=channels // 2, # Set groups to the number of channels for Instance Normalization effect
-                    axis=-1, # channels-last format
-                    epsilon=1e-5,
-                    center=True,
-                    scale=True,
-                ),
-                ReLU()
-            ]
-            channels //= 2
-
-        layers += [
-            ReflectionPad2D((3,3,3,3)),
-            Conv2D(out_channels, kernel_size=7, padding="valid", kernel_initializer=RandomNormal(mean=0.0, stddev=0.02), activation="tanh"),
-        ]
-        self.layers = Sequential(*layers)
-
-    def instancewise_average_pooling(self, x, inst):
+    def InstanceMeans(self, x, inst):
         '''
-        Applies instance-wise average pooling.
-
-        Given a feature map of size (b, c, h, w), the mean is computed for each b, c
-        across all h, w of the same instance
+        Averages the feature map over the pixels of each instance.
+        Returns the mean features (B * n_ids, out_channels) and the number of pixels (B * n_ids, 1) of every possible instance id, and each pixel's row in them (B, H, W).
+        Ids that don't occur in the image have 0 pixels. Most don't, but the table is small (35,000 x 3), and its fixed size is what jax.jit needs.
         '''
-        x_mean = tf.zeros_like(x)
-        classes = tf.unique(inst, return_inverse=False, return_counts=False) # gather all unique classes present
-
-        for i in classes:
-            for b in range(x.size(0)):
-                indices = tf.where(inst[b:b+1] == i) # get indices of all positions equal to class i
-                for j in range(self.out_channels):
-                    x_ins = x[indices[:, 0] + b, indices[:, 1] + j, indices[:, 2], indices[:, 3]]
-                    mean_feat = tf.reduce_mean(x_ins).expand_as(x_ins)
-                    x_mean[indices[:, 0] + b, indices[:, 1] + j, indices[:, 2], indices[:, 3]] = mean_feat
-        return x_mean
+        features = self._network(x)
+        b, h, w, c = features.shape
+        rows = ops.cast(inst[..., 0], "int32") + ops.reshape(ops.arange(b, dtype="int32"), (b, 1, 1)) * self._n_ids # The images of a batch use separate rows
+        flat = ops.reshape(rows, (-1,))
+        counts = ops.segment_sum(ops.ones((flat.shape[0], 1)), flat, num_segments=b * self._n_ids)
+        sums = ops.segment_sum(ops.reshape(features, (-1, c)), flat, num_segments=b * self._n_ids)
+        return sums / ops.maximum(counts, 1.), counts, rows
 
     def call(self, x, inst):
-        x = self.layers(x)
-        x = self.instancewise_average_pooling(x, inst)
-        return x
-    
-class _VGG19(tf.keras.Model):
-    '''
-    VGG19 Class
-    Wrapper for pretrained VGG19 to output intermediate feature maps
-    '''
-    def __init__(self):
-        super().__init__()
-        vgg_features = VGG19(weights='imagenet', include_top=False)
-        vgg_features.summary()
-        self.f1 = Sequential(*[vgg_features[x] for x in range(2)])
-        self.f2 = Sequential(*[vgg_features[x] for x in range(2, 7)])
-        self.f3 = Sequential(*[vgg_features[x] for x in range(7, 12)])
-        self.f4 = Sequential(*[vgg_features[x] for x in range(12, 21)])
-        self.f5 = Sequential(*[vgg_features[x] for x in range(21, 30)])
-        for param in self.parameters():
-            param.requires_grad = False
+        '''
+        x: (B, H, W, 3), inst: (B, H, W, 1). Returns (B, H, W, out_channels): each pixel has the mean features of its instance
+        '''
+        means, _, rows = self.InstanceMeans(x, inst)
+        return ops.take(means, rows, axis=0)
 
-    def call(self, x):
-        h1 = self.f1(x)
-        h2 = self.f2(h1)
-        h3 = self.f3(h2)
-        h4 = self.f4(h3)
-        h5 = self.f5(h4)
-        return [h1, h2, h3, h4, h5]
-
-class Loss(Layer):
+class Loss():
     '''
     Loss Class
     In addition to the architectural and feature-map enhancements, the authors also incorporate a feature matching loss based on the discriminator. Essentially, they output intermediate feature maps at different resolutions from the discriminator and try to minimize the difference between the real and fake image features.
     The authors found this to stabilize training. In this case, this forces the generator to produce natural statistics at multiple scales. This feature-matching loss is similar to StyleGAN's perceptual loss.
     The authors also report minor improvements in performance when adding perceptual loss.
 
-    Implements composite loss for GauGAN
+    Implements composite loss for Pix2PixHD
     Values:
         lambda1: weight for feature matching loss, a float
         lambda2: weight for vgg perceptual loss, a float
-        device: 'cuda' or 'cpu' for hardware to use
         norm_weight_to_one: whether to normalize weights to (0, 1], a bool
+        vgg_weights: see VGG19Features in utils/VGG19.py
     '''
-    def __init__(self, lambda1=10., lambda2=10., norm_weight_to_one=True):
-        super().__init__()
-        self.vgg = _VGG19()
-        self.vgg_weights = [1.0/32, 1.0/16, 1.0/8, 1.0/4, 1.0]
-
+    TERMS = ("adversarial", "feature_matching", "vgg") # The generator loss is the sum of these weighted terms
+    def __init__(self, lambda1=10., lambda2=10., norm_weight_to_one=True, **vgg_args):
+        self.vgg = VGG19Features(**vgg_args)
         lambda0 = 1.0
         # Keep ratio of composite loss, but scale down max to 1.0
         scale = max(lambda0, lambda1, lambda2) if norm_weight_to_one else 1.0
-
         self.lambda0 = lambda0 / scale
         self.lambda1 = lambda1 / scale
         self.lambda2 = lambda2 / scale
@@ -502,298 +293,440 @@ class Loss(Layer):
     def adv_loss(self, discriminator_preds, is_real):
         '''
         Computes adversarial loss from nested list of fakes outputs from discriminator.
+        Mean squared difference between the scores and their target: 1 for real, 0 for fake (LSGAN).
         '''
-        target = tf.ones_like if is_real else tf.zeros_like
-
-        adv_loss = 0.0
-        for preds in discriminator_preds:
-            pred = preds[-1]
-            adv_loss += F.mse_loss(pred, target(pred))
-        return adv_loss
+        target = 1.0 if is_real else 0.0
+        return sum(ops.mean(ops.square(preds[-1] - target)) for preds in discriminator_preds)
 
     def fm_loss(self, real_preds, fake_preds):
         '''
         Computes feature matching loss from nested lists of fake and real outputs from discriminator.
         '''
-        fm_loss = 0.0
-        for real_features, fake_features in zip(real_preds, fake_preds):
-            for real_feature, fake_feature in zip(real_features, fake_features):
-                fm_loss += MeanAbsoluteError(real_feature, fake_feature) # Original code has .detach() on the real_feature Pytorch tensor
-        return fm_loss
+        return sum(ops.mean(ops.abs(ops.stop_gradient(real) - fake))
+                   for real_features, fake_features in zip(real_preds, fake_preds) for real, fake in zip(real_features, fake_features))
 
-    def vgg_loss(self, x_real, x_fake):
+    def GeneratorLoss(self, x_real, x_fake, condition, discriminator):
         '''
-        Computes perceptual loss with VGG network from real and fake self._images.
+        condition: label map and boundary map, which the discriminator sees together with the image
+        Returns the loss and its weighted terms.
         '''
-        vgg_real = self.vgg(x_real)
-        vgg_fake = self.vgg(x_fake)
+        fake_preds = discriminator(ops.concatenate((condition, x_fake), axis=-1))
+        real_preds = discriminator(ops.concatenate((condition, x_real), axis=-1))
+        terms = {
+            "adversarial": self.lambda0 * self.adv_loss(fake_preds, True),
+            "feature_matching": self.lambda1 * self.fm_loss(real_preds, fake_preds) / len(fake_preds),
+            # The notebook swaps x_real and x_fake here. The generator then gets no gradient from this term, because vgg_loss holds its first image fixed.
+            "vgg": self.lambda2 * vgg_loss(self.vgg, x_real, x_fake),
+        }
+        return sum(terms.values()), terms
 
-        vgg_loss = 0.0
-        for real, fake, weight in zip(vgg_real, vgg_fake, self.vgg_weights):
-            vgg_loss += weight * MeanAbsoluteError(real, fake) # Original code has .detach() on the real Pytorch tensor
-        return vgg_loss
-
-    def call(self, x_real, label_map, instance_map, boundary_map, encoder, generator, discriminator):
-        '''
-        Function that computes the forward pass and total loss for generator and discriminator.
-        '''
-        feature_map = encoder(x_real, instance_map)
-        x_fake = generator(tf.concat((label_map, boundary_map, feature_map), axis=-1))
-
-        # Get necessary outputs for loss/backprop for both generator and discriminator
-        fake_preds_for_g = discriminator(tf.concat((label_map, boundary_map, x_fake), axis=-1))
-        fake_preds_for_d = discriminator(tf.concat((label_map, boundary_map, x_fake), axis=-1)) # Original code has .detach() on the x_fake Pytorch tensor
-        real_preds_for_d = discriminator(tf.concat((label_map, boundary_map, x_real), axis=-1)) # Original code has .detach() on the x_real Pytorch tensor
-
-        g_loss = (
-            self.lambda0 * self.adv_loss(fake_preds_for_g, True) + \
-            self.lambda1 * self.fm_loss(real_preds_for_d, fake_preds_for_g) / discriminator.n_discriminators + \
-            self.lambda2 * self.vgg_loss(x_fake, x_real)
-        )
-        d_loss = 0.5 * (
-            self.adv_loss(real_preds_for_d, True) + \
-            self.adv_loss(fake_preds_for_d, False)
-        )
-        return g_loss, d_loss, x_fake.detach() # Original code has .detach() on the x_fake Pytorch tensor
+    def DiscriminatorLoss(self, x_real, x_fake, condition, discriminator):
+        real_preds = discriminator(ops.concatenate((condition, x_real), axis=-1))
+        fake_preds = discriminator(ops.concatenate((condition, x_fake), axis=-1))
+        return 0.5 * (self.adv_loss(real_preds, True) + self.adv_loss(fake_preds, False))
 
 class Pix2PixHD():
-    # https://www.tensorflow.org/datasets/catalog/cityscapes
-    # https://www.cityscapes-dataset.com/
-    _path:str = None
-    _classes:int = 35                  # total number of object classes
+    '''
+    https://www.cityscapes-dataset.com/
+    Trains in two phases, each with its own checkpoint:
+        Phase   Image size (default)   Trains                                      Checkpoint
+        1       256 x 128              encoder E, global generator G1, 2 D         checkpoints/Pix2PixHD_phase1_256x128.npz
+        2       512 x 256              G1 and local enhancer G2, 3 D. E is fixed   checkpoints/Pix2PixHD_phase2_512x256.npz
+    Phase 1 trains the generator and the encoder. Phase 2 trains G1 further and leaves the encoder alone.
+    The sizes are set by PHASE1_WIDTH or --width. The file names contain the size, so a training at another size starts from scratch without overwriting this one.
+    '''
     _rgb_channels:int = 3
-    _features:int = 3
-    _epochs:int = 200                    # total number of train epochs
-    _decay_after:int = 100               # number of epochs with constant lr
-    _learning_rate:float = 0.0002
-    _betas = (0.5, 0.999)
-    _loss_fn: Loss = None
-    _batch_size:int = None
-    _labels = []
-    _bounds = []
-    _dataset1 = None
-    _dataset2 = None
-    _encoder: Encoder = None
-    _generator1: GlobalGenerator = None
-    _discriminator1: MultiscaleDiscriminator = None
-    _g1_optimizer: Adam = None
-    _d1_optimizer: Adam = None
-    _generator2: GlobalGenerator = None
-    _discriminator2: MultiscaleDiscriminator = None
-    _g2_optimizer: Adam = None
-    _d2_optimizer: Adam = None
-    _centroids = None
-    def __init__(self, path:str, classes:int, batch_size:int, betas, decay_after, learning_rate):
-        self._path = path
+    _features:int = 3                   # number of channels of the encoder's feature map
+    _state_groups = ("generator", "discriminator", "model_state", "g_optimizer", "d_optimizer")
+    def __init__(self, train_path, val_path, output_dir:str = OUTPUT_DIR, checkpoint_dir:str = "checkpoints", classes:int = 35, width:int = PHASE1_WIDTH, base_channels:int = BASE_CHANNELS,
+                 batch_size:int = BATCH_SIZE, betas=(0.5, 0.999), decay_after:int = 100, learning_rate:float = 0.0002, n_val_samples:int = 6, **vgg_args):
+        self._train_path = train_path   # a folder, or a list of folders, of Cityscapes images + gtFine label and instance maps
+        self._val_path = val_path       # scenes to draw at every checkpoint. The model never trains on them
+        self._output_dir = output_dir
+        self._checkpoint_dir = checkpoint_dir
         self._classes = classes
-        self._betas = betas
+        if width % 32:
+            raise ValueError(f"The width must be a multiple of 32, got {width}: the encoder halves the height (width / 2) four times")
+        self._widths = (width, 2 * width) # image width of phase 1 and 2. The local enhancer needs exactly twice phase 1's size
+        self._base_channels = base_channels
         self._batch_size = batch_size
-        self._decay_after = decay_after
+        self._betas = betas
+        self._decay_after = decay_after # number of epochs with constant learning rate
         self._learning_rate = learning_rate
-        self._PrepareData()
-        self._loss_fn = Loss()
+        self._n_val_samples = n_val_samples
+        self._loss = Loss(**vgg_args)
+        self._phase = None
+        self._centroids = None
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
 
-    def BuildModel(self):
-        ## Phase 1: Low Resolution (1024 x 512)
-        # dataloader1 = Pix2PixCityscapeDataGenerator(f"data/cityscape/", target_width=1024, self._classes=self._classes)
-        self._encoder = Encoder(self._rgb_channels, self._features)
-        self._generator1 = GlobalGenerator(self._classes + self._features + 1, self._rgb_channels)
-        self._discriminator1 = MultiscaleDiscriminator(self._classes + 1 + self._rgb_channels, n_discriminators=2)
-        self._g1_optimizer = Adam(list(self._generator1.parameters()) + list(self._encoder.parameters()), learning_rate=self._lr_lambda, beta_1 = self._betas[0], beta_2 = self._betas[1])
-        self._d1_optimizer = Adam(list(self._discriminator1.parameters()), learning_rate=self._lr_lambda, beta_1 = self._betas[0], beta_2 = self._betas[1])
-        ## Phase 2: High Resolution (2048 x 1024)
-        # dataloader2 = Pix2PixCityscapeDataGenerator(f"data/cityscape/", target_width=2048, self._classes=self._classes)
-        self._generator2 = LocalEnhancer(self._classes + self._features + 1, self._rgb_channels)
-        self._discriminator2 = MultiscaleDiscriminator(self._classes + 1 + self._rgb_channels)
+    def _Name(self, phase:int) -> str:
+        ''' e.g. phase1_256x128: the start of every file name '''
+        return f"phase{phase}_{self._widths[phase - 1]}x{self._widths[phase - 1] // 2}"
 
-        self._g2_optimizer = Adam(list(self._generator2.parameters()) + list(self._encoder.parameters()), learning_rate=self._lr_lambda, beta_1 = self._betas[0], beta_2 = self._betas[1])
-        self._d2_optimizer = Adam(list(self._discriminator2.parameters()), learning_rate=self._lr_lambda, beta_1 = self._betas[0], beta_2 = self._betas[1])
+    def CheckpointPath(self, phase:int) -> str:
+        return os.path.join(self._checkpoint_dir, f"Pix2PixHD_{self._Name(phase)}.npz")
 
-    def Train(self, epochs:int):
-        self._epochs = epochs
-        # Phase 1: Low Resolution
-        #######################################################################
-        self._Train(
-            self._dataset1,
-            [self._encoder, self._generator1, self._discriminator1],
-            [self._g1_optimizer, self._d1_optimizer], epochs
-        )
+    def BuildModel(self, phase:int):
+        '''
+        Creates the networks and optimizers of a phase. Phase 2 starts with the encoder and G1 from phase 1's checkpoint.
+        '''
+        # Free the previous phase's networks and optimizers first: both together wouldn't fit in the GPU memory
+        self._train_step = self._state_vars = self._encoder = self._generator = self._discriminator = self._g_optimizer = self._d_optimizer = None
+        gc.collect()
+        self._phase = phase
+        w = self._widths[phase - 1]
+        h = w // 2
+        condition_channels = self._classes + 1 # one-hot label map and boundary map
+        self._encoder = Encoder(self._features, self._classes, name="Encoder")
+        global_generator = GlobalGenerator(self._rgb_channels, base_channels=self._base_channels, name="GlobalGenerator")
+        self._discriminator = MultiscaleDiscriminator(base_channels=self._base_channels, n_discriminators=phase + 1, name="Discriminator")
+        # The encoder always works at phase 1's size
+        photo, inst = Input((self._widths[0] // 2, self._widths[0], self._rgb_channels), name="photo"), Input((self._widths[0] // 2, self._widths[0], 1), name="instance_map", dtype="int32")
+        self._encoder(ops.zeros((1, *photo.shape[1:])), ops.zeros((1, *inst.shape[1:]), dtype="int32"))
+        generator_input = Input((h, w, condition_channels + self._features), name="labels_boundaries_features")
+        if phase == 1:
+            self._generator = global_generator
+        else:
+            global_generator.g1.build((None, h // 2, w // 2, condition_channels + self._features))
+            self._LoadPhase1(global_generator)
+            self._generator = LocalEnhancer(global_generator.g1, self._rgb_channels, base_channels=self._base_channels // 2, name="LocalEnhancer")
+        discriminator_input = Input((h, w, condition_channels + self._rgb_channels), name="labels_boundaries_image")
+        # Running call() on an Input records the layers inside, so that summary() and plot_model() show them
+        for name, inputs, outputs in (("Encoder", photo, self._encoder._network(photo)),
+                                      (self._generator.name, generator_input, self._generator.call(generator_input)),
+                                      ("Discriminator", discriminator_input, self._discriminator.call(discriminator_input))):
+            model = Model(inputs, outputs, name=f"{name}_phase{phase}")
+            model.summary()
+            plot_model(model, to_file=os.path.join(self._output_dir, f"{self._Name(phase)}_{name}.png"), show_shapes=True, show_dtype=True, show_layer_names=True, rankdir="TB", expand_nested=False, show_layer_activations=True)
+        self._generator(ops.zeros((1, *generator_input.shape[1:])))         # Creates the weights
+        self._discriminator(ops.zeros((1, *discriminator_input.shape[1:])))
+        self._loss.vgg(ops.zeros((1, h, w, self._rgb_channels)))
+        self._g_optimizer = Adam(learning_rate=self._learning_rate, beta_1=self._betas[0], beta_2=self._betas[1])
+        self._d_optimizer = Adam(learning_rate=self._learning_rate, beta_1=self._betas[0], beta_2=self._betas[1])
+        # Phase 1 trains the encoder together with the generator. In phase 2 it stays as it is.
+        g_vars = self._generator.trainable_variables + (self._encoder.trainable_variables if phase == 1 else [])
+        d_vars = self._discriminator.trainable_variables
+        state_vars = self._encoder.trainable_variables if phase == 2 else []
+        self._g_optimizer.build(g_vars)
+        self._d_optimizer.build(d_vars)
+        self._state_vars = (g_vars, d_vars, state_vars, self._g_optimizer.variables, self._d_optimizer.variables)
+        self._train_step = self._MakeTrainStep()
 
-        # Phase 2: High Resolution
-        #######################################################################
-        # Update global generator in local enhancer with trained
-        self._generator2.g1 = self._generator1.g1
-        self._Train(
-            self._dataset2,
-            [self._freeze(self._encoder), self._generator2, self._discriminator2],
-            [self._g2_optimizer, self._d2_optimizer], epochs
-        )
-    def Inference(self, count:int):
-        ## Inference with Pix2PixHD
-        # Recall that in inference time, the encoder feature maps from training are saved and clustered with K-means by object class.
-        # Encode features by class label
-        features = {}
-        for (x, _, inst, _) in tqdm(self._dataset2):
-            area = inst.size(2) * inst.size(3)
+    def _LoadPhase1(self, global_generator):
+        path = self.CheckpointPath(1)
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Phase 2 starts from phase 1's networks, but {path} doesn't exist. Train phase 1 first.")
+        # Phase 1's generator group: G1, its output layers (not used in phase 2), then the encoder
+        n_encoder = len(self._encoder.trainable_variables)
+        with numpy.load(path) as data:
+            meta = json.loads(str(data["meta"]))
+            self._CheckConfig(path, meta)
+            n = len(meta["paths"]["generator"])
+            for i, v in [*enumerate(global_generator.g1.trainable_variables), *enumerate(self._encoder.trainable_variables, start=n - n_encoder)]:
+                v.assign(data[f"generator/{i:04d}"])
+        print(f"Phase 2 starts with the encoder and G1 from {path}: {meta['epochs_done']} epochs of phase 1")
 
-            # Get pooled feature map
-            # Perform an operation without gradient tracking (similar to torch.no_grad)
-            with tf.GradientTape() as tape:
-                feature_map = self._encoder(tf.stop_gradient(x), tf.stop_gradient(inst))
+    def _EncodeFeatures(self, x, inst):
+        ''' The encoder's feature map. Phase 2: the encoder gets the image at half size, and its output is enlarged to full size. Nearest neighbour, as in the notebook. '''
+        if self._phase == 1:
+            return self._encoder(x, inst)
+        features = self._encoder(x[:, ::2, ::2], inst[:, ::2, ::2])
+        return ops.repeat(ops.repeat(features, 2, axis=1), 2, axis=2)
 
-            for i in tf.unique(inst):
-                label = i if i < 1000 else i // 1000
-                label = int(label.flatten(0).item())
+    def _MakeTrainStep(self):
+        '''
+        Builds a jitted, stateless JAX training step.
+        State is a tuple of arrays: (generator weights with the encoder's in phase 1, discriminator weights, the fixed encoder's weights in phase 2, generator optimizer state, discriminator optimizer state).
+        '''
+        g_vars, d_vars, state_vars = self._state_vars[:3]
+        self._vgg_vars = self._loss.vgg.variables  # frozen: passed in, never updated
 
-                # All indices should have same feature per class from pooling
-                idx = tf.where(inst == i, as_tuple=False)
-                n_inst = idx.size(0)
-                idx = idx[0, :]
+        def step(state, vgg_vals, x_real, labels, inst, bounds):
+            g_vals, d_vals, state_vals, g_opt_vals, d_opt_vals = state
+            condition = ops.concatenate((labels, bounds), axis=-1)
 
-                # Retrieve corresponding encoded feature
-                feature = feature_map[idx[0], :, idx[2], idx[3]].unsqueeze(0)
+            def g_loss_fn(g_vals):
+                with keras.StatelessScope(state_mapping=[*zip(g_vars, g_vals), *zip(d_vars, d_vals), *zip(state_vars, state_vals), *zip(self._vgg_vars, vgg_vals)]):
+                    x_fake = self._generator(ops.concatenate((condition, self._EncodeFeatures(x_real, inst)), axis=-1))
+                    g_loss, g_terms = self._loss.GeneratorLoss(x_real, x_fake, condition, self._discriminator)
+                return g_loss, (x_fake, g_terms)
 
-                # Compute rate of feature appearance (in official code, they compute per block)
-                block_size = 32
-                rate_per_block = 32 * n_inst / area
-                rate = tf.ones((1, 1), dtype=feature.dtype) * rate_per_block
+            def d_loss_fn(d_vals, x_fake):
+                with keras.StatelessScope(state_mapping=[*zip(d_vars, d_vals)]):
+                    return self._loss.DiscriminatorLoss(x_real, x_fake, condition, self._discriminator)
 
-                feature = tf.concat((feature, rate), axis=-1)
-                if label in features.keys():
-                    features[label] = tf.concat((features[label], feature), axis=0)
-                else:
-                    features[label] = feature
-        # Cluster features by class label
-        k = 10
-        self._centroids = {}
-        for label in range(self._classes):
-            if label in features.keys():
-                feature = features[label]
+            (g_loss, (x_fake, g_terms)), g_grads = jax.value_and_grad(g_loss_fn, has_aux=True)(g_vals)
+            d_loss, d_grads = jax.value_and_grad(d_loss_fn)(d_vals, x_fake) # x_fake is a plain input here: no gradient flows back into the generator
+            # A single invalid number (NaN or infinity) in the losses or gradients would spread to all weights and ruin the training for good.
+            # In that case, keep the old weights and optimizer states: the step is skipped.
+            ok = ops.isfinite(g_loss) & ops.isfinite(d_loss)
+            for grad in (*g_grads, *d_grads):
+                ok = ok & ops.all(ops.isfinite(grad))
+            keep_if_bad = lambda new, old: [ops.where(ok, n, o) for n, o in zip(new, old)]
+            new_g_vals, new_g_opt_vals = self._g_optimizer.stateless_apply(g_opt_vals, g_grads, g_vals)
+            new_d_vals, new_d_opt_vals = self._d_optimizer.stateless_apply(d_opt_vals, d_grads, d_vals)
+            state = (keep_if_bad(new_g_vals, g_vals), keep_if_bad(new_d_vals, d_vals), state_vals, keep_if_bad(new_g_opt_vals, g_opt_vals), keep_if_bad(new_d_opt_vals, d_opt_vals))
+            return state, {"generator": g_loss, "discriminator": d_loss, **g_terms}, x_fake, ok
 
-                # Thresholding by 0.5 isn't mentioned in the paper, but is present in the
-                # official code repository, probably so that only frequent features are clustered
-                feature = feature[feature[:, -1] > 0.5, :-1].cpu().numpy()
+        return jax.jit(step, donate_argnums=0)
 
-                if feature.shape[0]:
-                    n_clusters = min(feature.shape[0], k)
-                    kmeans = KMeans(n_clusters=n_clusters).fit(feature)
-                    self._centroids[label] = kmeans.cluster_centers_
-        i = 0
-        for x, labels, insts, bounds in self._dataset2:
-            if i < count:
-                x_fake = self._infer(labels, insts, bounds)
-                show_tensor_images(x_fake.to(x.dtype))
-                show_tensor_images(x)
-                i += 1
+    def _GetState(self):
+        return tuple([v.value for v in group] for group in self._state_vars)
 
-    def _infer(self, label_map, instance_map, boundary_map):
-        # Sample feature vector self._centroids
-        b, _, h, w = label_map.shape
-        feature_map = tf.zeros((b, self._features, h, w), dtype=label_map.dtype)
+    def _SetState(self, state):
+        ''' Writes the training state back into the Keras variables (models and optimizers). '''
+        if any(getattr(value, "is_deleted", lambda: False)() for values in state for value in values):
+            # A training step failed after its inputs were donated: keep the variables as they were at the epoch start
+            print("Training step failed: the model keeps its weights from the start of this epoch")
+            return
+        for group, values in zip(self._state_vars, state):
+            for v, value in zip(group, values):
+                v.assign(value)
 
-        for i in tf.unique(instance_map):
-            label = i if i < 1000 else i // 1000
-            label = int(label.flatten(0).item())
+    def _Config(self):
+        return {"classes": self._classes, "widths": list(self._widths), "base_channels": self._base_channels, "features": self._features}
 
-            if label in self._centroids.keys():
-                centroid_idx = rng.integers(low=0, high=self._centroids[label].shape[0] - 1)
-                idx = tf.where(instance_map == int(i), as_tuple=False)
+    def _CheckConfig(self, path, meta):
+        if meta["config"] != self._Config():
+            raise ValueError(f"{path} was saved with a different configuration:\n  checkpoint: {meta['config']}\n  current:    {self._Config()}\n"
+                             "Delete or move the checkpoint, or run with -r to train from scratch.")
 
-                feature = tf.convert_to_tensor(self._centroids[label][centroid_idx, :])
-                feature_map[idx[:, 0], :, idx[:, 2], idx[:, 3]] = feature
+    def SaveCheckpoint(self, epochs_done:int, cur_step:int, history):
+        '''
+        Saves the full training state: weights, both optimizers' state, the number of finished epochs and the loss history.
+        The file is written next to the old one and then renamed, so a crash while saving never corrupts the last checkpoint.
+        '''
+        path = self.CheckpointPath(self._phase)
+        if not all(numpy.isfinite(numpy.asarray(v.value)).all() for group in self._state_vars for v in group):
+            raise RuntimeError(f"The weights contain invalid numbers (NaN). They are not saved, so {path} stays as it is. Run again to continue from there.")
+        arrays = {f"{name}/{i:04d}": numpy.asarray(v.value) for name, group in zip(self._state_groups, self._state_vars) for i, v in enumerate(group)}
+        arrays["meta"] = numpy.array(json.dumps({"epochs_done": epochs_done, "cur_step": cur_step, "history": history, "config": self._Config(),
+                                                 "paths": {name: [v.path for v in group] for name, group in zip(self._state_groups, self._state_vars)}}))
+        os.makedirs(self._checkpoint_dir, exist_ok=True)
+        with open(path + ".tmp", "wb") as file:
+            numpy.savez(file, **arrays)
+            file.flush()
+            os.fsync(file.fileno()) # On the disk before the rename, so that a computer crash can't leave an empty file behind
+        os.replace(path + ".tmp", path)
+        print(f"Saved checkpoint after {epochs_done} epochs to {path}")
 
-        with tf.GradientTape() as tape:
-            x_fake = self._generator2(tf.concat((tf.stop_gradient(label_map), tf.stop_gradient(boundary_map), tf.stop_gradient(feature_map)), axis=-1))
-        return x_fake
+    def LoadCheckpoint(self):
+        ''' Restores the training state saved by SaveCheckpoint. Call after BuildModel(). Returns (epochs_done, cur_step, history). '''
+        path = self.CheckpointPath(self._phase)
+        with numpy.load(path) as data:
+            meta = json.loads(str(data["meta"]))
+            self._CheckConfig(path, meta)
+            for name, group in zip(self._state_groups, self._state_vars):
+                if len(meta["paths"][name]) != len(group):
+                    raise ValueError(f"{path}: {name} has {len(meta['paths'][name])} variables, the model has {len(group)}. Run with -r to train from scratch.")
+                for i, v in enumerate(group):
+                    v.assign(data[f"{name}/{i:04d}"])
+        print(f"Loaded {path}: {meta['epochs_done']} epochs done")
+        return meta["epochs_done"], meta["cur_step"], meta["history"]
 
-    def _Train(self, dataset, models, optimizers, epochs:int):
-        encoder, generator, discriminator = models
-        g_optimizer, d_optimizer = optimizers
+    def EpochsDone(self, phase:int) -> int:
+        ''' Reads only the checkpoint's small metadata entry '''
+        if not os.path.exists(self.CheckpointPath(phase)):
+            return 0
+        with numpy.load(self.CheckpointPath(phase)) as data:
+            return json.loads(str(data["meta"]))["epochs_done"]
 
-        cur_step = 0
-        display_step = 100
+    def _Dataset(self, path, batch_size, shuffle):
+        return Pix2PixCityscapeDataGenerator(path, target_width=self._widths[self._phase - 1], n_classes=self._classes, batch_size=batch_size, shuffle=shuffle)
 
-        mean_g_loss = 0.0
-        mean_d_loss = 0.0
+    def _Batches(self, dataset, workers:int = 4):
+        '''
+        Yields the batches in order, loading the next ones in the background. The GPU would otherwise wait while the three 2048 x 1024 PNG files of the next scene are read and shrunk.
+        '''
+        with ThreadPoolExecutor(workers) as pool:
+            pending = deque()
+            try:
+                for i in range(len(dataset)):
+                    pending.append(pool.submit(dataset.__getitem__, i))
+                    if len(pending) > 2 * workers:
+                        yield pending.popleft().result()
+                while pending:
+                    yield pending.popleft().result()
+            finally:
+                for future in pending: # Training stopped early
+                    future.cancel()
 
-        for epoch in tqdm(range(epochs)):
+    def _LearningRate(self, epoch:int, epochs:int) -> float:
+        ''' Constant for decay_after epochs, then falls linearly to 0 at the last epoch. '''
+        if epoch < self._decay_after or epochs <= self._decay_after:
+            return self._learning_rate
+        return self._learning_rate * (1 - (epoch - self._decay_after) / (epochs - self._decay_after))
+
+    def Train(self, epochs:int, display_step:int = 500, checkpoint_every:int = 5, resume:bool = True):
+        '''
+        Trains the phase chosen with BuildModel() for `epochs` epochs in total. Saves a checkpoint every `checkpoint_every` epochs, after the last epoch, and on Ctrl+C.
+        resume: continue from the phase's checkpoint if it exists, else start from scratch.
+        '''
+        names = ("generator", "discriminator", *Loss.TERMS)
+        start_epoch, cur_step, history = 0, 0, {name: [] for name in names} # history: means per epoch
+        if resume and os.path.exists(self.CheckpointPath(self._phase)):
+            start_epoch, cur_step, history = self.LoadCheckpoint()
+        dataset = self._Dataset(self._train_path, self._batch_size, shuffle=True)
+        writer = Writer(f"logs/Pix2PixHD_{self._Name(self._phase)}/{datetime.now().strftime('%Y-%m-%d-%H%M%S')}") # tensorboard --logdir logs
+        vgg_vals = [v.value for v in self._vgg_vars]
+        for epoch in range(start_epoch, epochs):
             start = time.time()
-            for (x_real, self._labels, insts, self._bounds) in tqdm(dataset, position=0):
-                with tf.GradientTape() as gen_tape, tf.GradientTape() as disc_tape:
-                    g_loss, d_loss, x_fake = self._loss_fn(
-                        x_real, self._labels, insts, self._bounds, encoder, generator, discriminator
-                    )
-                # Compute gradients
-                g_gradients = gen_tape.gradient(g_loss, generator.trainable_variables)
-                d_gradients = disc_tape.gradient(d_loss, discriminator.trainable_variables)
-
-                # Apply gradients to update weights to model
-                g_optimizer.apply_gradients(zip(g_gradients, generator.trainable_variables))
-                d_optimizer.apply_gradients(zip(d_gradients, discriminator.trainable_variables))
-
-                mean_g_loss += g_loss.item() / display_step
-                mean_d_loss += d_loss.item() / display_step
-                if cur_step % display_step == 0 and cur_step > 0:
-                    print('Step {}: Generator loss: {:.5f}, Discriminator loss: {:.5f}'.format(cur_step, mean_g_loss, mean_d_loss))
-                    show_tensor_images(x_fake.to(x_real.dtype))
-                    show_tensor_images(x_real)
-                    mean_g_loss = 0.0
-                    mean_d_loss = 0.0
-                cur_step += 1
+            learning_rate = self._LearningRate(epoch, epochs)
+            self._g_optimizer.learning_rate = self._d_optimizer.learning_rate = learning_rate
+            state = self._GetState() # the learning rate is part of the optimizer state
+            sums, epoch_start_step, interrupted = dict.fromkeys(names, 0.0), cur_step, False
+            skipped, skipped_in_a_row = 0, 0
+            try:
+                progress = tqdm(self._Batches(dataset), total=len(dataset), desc=f"Phase {self._phase}, epoch {epoch + 1}/{epochs}")
+                for x_real, labels, inst, bounds in progress:
+                    state, losses, x_fake, ok = self._train_step(state, vgg_vals, x_real, labels, inst, bounds)
+                    if not ok:
+                        skipped, skipped_in_a_row = skipped + 1, skipped_in_a_row + 1
+                        bad_losses = [name for name, value in losses.items() if not numpy.isfinite(value)]
+                        tqdm.write(f"Step {cur_step + skipped}: invalid numbers (NaN) in " + (f"the losses {', '.join(bad_losses)}" if bad_losses else "the gradients only") + ", step skipped")
+                        if skipped_in_a_row == MAX_SKIPPED_STEPS:
+                            raise RuntimeError(f"{MAX_SKIPPED_STEPS} invalid steps in a row: the weights or the GPU are broken. Nothing was saved. Check 'sudo dmesg | grep -i xid', then run again to continue from the last checkpoint.")
+                        continue
+                    skipped_in_a_row = 0
+                    losses = {name: float(value) for name, value in losses.items()}
+                    for name in names:
+                        sums[name] += losses[name]
+                    cur_step += 1
+                    if cur_step % display_step == 0:
+                        progress.set_postfix({name: f"{losses[name]:.3f}" for name in ("generator", "discriminator")})
+                        for name in names:
+                            writer.add_scalar(f"step/{name}", losses[name], cur_step)
+                        # The latest training image: generated on top, real below. Overwritten each time
+                        self._SaveGrid([[self._ToUint8(x_fake[:1])[0]], [self._ToUint8(x_real[:1])[0]]], f"{self._Name(self._phase)}_latest.png", quiet=True)
+            except KeyboardInterrupt:
+                interrupted = True
+            finally:
+                self._SetState(state)  # keep the trained weights, also if training is interrupted
+            if interrupted:
+                # Keep the weights trained so far; the unfinished epoch is run again in full on resume
+                self.SaveCheckpoint(epoch, epoch_start_step, history)
+                print(f"Interrupted during epoch {epoch + 1}. Run again to resume.")
+                raise KeyboardInterrupt
             dataset.on_epoch_end() # reshuffle for the next epoch
-            print(f"Epoch {epoch + 1}: {time.time()-start}s")
+            for name in names:
+                history[name].append(sums[name] / (len(dataset) - skipped))
+                writer.add_scalar(f"epoch/{name}", history[name][-1], epoch + 1)
+            writer.add_scalar("epoch/learning_rate", learning_rate, epoch + 1)
+            writer.flush()
+            print(f"Phase {self._phase}, epoch {epoch + 1}: {time.time() - start:.0f}s, " + ", ".join(f"{name} {history[name][-1]:.3f}" for name in names))
+            if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
+                self.SaveCheckpoint(epoch + 1, cur_step, history)
+                self.PlotHistory(history)
+                self.SampleValidation(f"{self._Name(self._phase)}_epoch{epoch + 1:03d}.png")
+        writer.close()
+        return history
 
-    # Freeze encoder and wrap to support high-resolution inputs/outputs
-    def _freeze(self, encoder):
-        encoder.eval()
-        for p in encoder.parameters():
-            p.requires_grad = False
-        def _resize(x, scale_factor:float):
-            new_height = tf.cast(tf.shape(x)[1] * scale_factor, tf.int32)
-            new_width = tf.cast(tf.shape(x)[2] * scale_factor, tf.int32)
-            return [new_height, new_width]        
-        @tf.function
-        def forward(x, inst):
-            x = tf.image.resize(x, size=_resize(x, 0.5), method=tf.image.ResizeMethod.BILINEAR, align_corners=True)
-            inst = tf.image.resize(x, size=_resize(x, 0.5), method=tf.image.ResizeMethod.BILINEAR, align_corners=True)
-            feat = encoder(x, inst.int())
-            return tf.image.resize(feat, size=_resize(x, 2.0), method=tf.image.ResizeMethod.BILINEAR, align_corners=True)
-        return forward
+    def PlotHistory(self, history):
+        ''' The three terms add up to the generator loss '''
+        PlotGANLossHistory(f"Pix2PixHD, phase {self._phase}", history["generator"], history["discriminator"], to_file=os.path.join(self._output_dir, f"{self._Name(self._phase)}_history.png"),
+                           more_losses={"Adversarial": history["adversarial"], "Feature matching": history["feature_matching"], "VGG": history["vgg"]})
 
-    def _PrepareData(self):
-        # https://www.tensorflow.org/datasets/catalog/cityscapes
-        # https://www.cityscapes-dataset.com/
-        # Phase 1: Low Resolution (1024 x 512), Phase 2: High Resolution (2048 x 1024)
-        self._dataset1 = Pix2PixCityscapeDataGenerator(
-            self._path, target_width=1024, n_classes=self._classes, batch_size=self._batch_size, shuffle=True)
-        self._dataset2 = Pix2PixCityscapeDataGenerator(
-            self._path, target_width=2048, n_classes=self._classes, batch_size=self._batch_size, shuffle=True)
+    def _ToUint8(self, images):
+        return numpy.clip((numpy.asarray(images) + 1) * 127.5 + 0.5, 0, 255).astype(numpy.uint8)
 
-    def _lr_lambda(self, epoch):
-        ''' Function for scheduling learning '''
-        return 1. if epoch < self._decay_after else 1 - float(epoch - self._decay_after) / (self._epochs - self._decay_after)
+    def _SaveGrid(self, rows, file_name:str, gap:int = 4, quiet:bool = False):
+        ''' rows: a list of rows, each a list of uint8 images (H, W, 3) of the same size '''
+        h, w = rows[0][0].shape[:2]
+        grid = numpy.full((len(rows) * (h + gap) - gap, len(rows[0]) * (w + gap) - gap, 3), 255, numpy.uint8)
+        for r, row in enumerate(rows):
+            for c, image in enumerate(row):
+                grid[r * (h + gap):r * (h + gap) + h, c * (w + gap):c * (w + gap) + w] = image
+        path = os.path.join(self._output_dir, file_name)
+        PILImage.fromarray(grid).save(path)
+        if not quiet:
+            print(f"Saved {path}")
 
+    def SampleValidation(self, file_name:str, n:int = None):
+        '''
+        Draws the first n validation scenes, one row each. The scenes are the same at every call, so images saved at different checkpoints compare directly.
+        Columns: the photo | its label map | generated with the photo's own features | after Inference() also: generated from the label map alone, twice, with randomly chosen cluster features
+        '''
+        n = n or self._n_val_samples
+        dataset = self._Dataset(self._val_path, 1, shuffle=False)
+        rows = []
+        for i in range(min(n, len(dataset))):
+            x, labels, inst, bounds = dataset[i]
+            features = [self._EncodeFeatures(x, inst)] + ([self._SampleFeatures(inst) for _ in range(2)] if self._centroids else [])
+            fakes = [self._generator(ops.concatenate((labels, bounds, f), axis=-1)) for f in features]
+            rows.append([self._ToUint8(x)[0], ColouriseLabels(labels)[0]] + [self._ToUint8(fake)[0] for fake in fakes])
+        self._SaveGrid(rows, file_name)
 
-## Phase 1: Low Resolution (1024 x 512)
-#dataloader1 = DataLoader(
-#    CityscapesDataset(train_dir, target_width=1024, self._classes=self._classes),
-#    collate_fn=CityscapesDataset.collate_fn, batch_size=1, shuffle=True, drop_last=False, pin_memory=True,
-#)
-# def __init__(self, paths, target_width=1024, self._classes=35):
+    def ClusterFeatures(self, k:int = 10):
+        '''
+        ## Inference with Pix2PixHD
+        Recall that in inference time, the encoder feature maps from training are saved and clustered with K-means by object class.
+        Collects the encoder's mean features of every instance in the training set, and finds up to k typical feature vectors (centroids) per class.
+        '''
+        dataset = self._Dataset(self._train_path, 1, shuffle=False)
+        step = 1 if self._phase == 1 else 2 # The encoder always works at phase 1's size
+        encoder_vars = self._encoder.trainable_variables
+        def means(vals, x, inst):
+            with keras.StatelessScope(state_mapping=[*zip(encoder_vars, vals)]):
+                return self._encoder.InstanceMeans(x, inst)[:2]
+        means = jax.jit(means)
+        vals = [v.value for v in encoder_vars]
+        features = {}
+        for x, _, inst, _ in tqdm(self._Batches(dataset), total=len(dataset), desc="Encoding the training images"):
+            feature, counts = means(vals, x[:, ::step, ::step], inst[:, ::step, ::step])
+            feature, counts = numpy.asarray(feature), numpy.asarray(counts)[:, 0]
+            # Thresholding by 0.5 isn't mentioned in the paper, but is present in the official code repository, probably so that only frequent features are clustered.
+            # The rate is 32 * the instance's share of the image, so instances smaller than 1/64 of the image are left out.
+            rate_per_block = 32 * counts / counts.sum()
+            for i in numpy.flatnonzero(rate_per_block > 0.5):
+                features.setdefault(self._ClassOf(i), []).append(feature[i])
+        self._centroids = {label: KMeans(n_clusters=min(len(numpy.unique(f, axis=0)), k), random_state=0).fit(numpy.stack(f)).cluster_centers_ for label, f in features.items()}
+        print("Clusters per class: " + ", ".join(f"{label}: {len(c)}" for label, c in sorted(self._centroids.items())))
 
-## Phase 2: High Resolution (2048 x 1024)
-#dataloader2 = DataLoader(
-#    CityscapesDataset(train_dir, target_width=2048, self._classes=self._classes),
-#    collate_fn=CityscapesDataset.collate_fn, batch_size=1, shuffle=True, drop_last=False, pin_memory=True,
-#)
+    def _ClassOf(self, instance_id) -> int:
+        return int(instance_id) if instance_id < IDS_PER_CLASS else int(instance_id) // IDS_PER_CLASS
+
+    def _SampleFeatures(self, inst):
+        ''' A feature map made from the clusters instead of a photo: every instance gets a random centroid of its class. Classes without centroids get 0. '''
+        inst = numpy.asarray(inst)[..., 0]
+        features = numpy.zeros((*inst.shape, self._features), numpy.float32)
+        for i in numpy.unique(inst):
+            centroids = self._centroids.get(self._ClassOf(i))
+            if centroids is not None:
+                features[inst == i] = centroids[rng.integers(len(centroids))]
+        return features
+
+    def Inference(self, n:int = None):
+        ''' Generates images of validation scenes from their label maps alone. '''
+        self.ClusterFeatures()
+        self.SampleValidation(f"{self._Name(self._phase)}_inference.png", n)
+
 if __name__ == "__main__":
-    classes:int = 35                  # total number of object classes
-    epochs:int = 200                    # total number of train epochs
-    decay_after:int = 100               # number of epochs with constant lr
-    learning_rate:float = 0.0002
-    betas = [0.5, 0.999]
-    # def __init__(self, path:str, classes:int, batch_size:int, betas):
-    decay_after:int = 100               # number of epochs with constant lr
-    pix2pix = Pix2PixHD("data/cityscapes", classes, 1, betas, decay_after, learning_rate)
-    pix2pix.Train(epochs)
-    pix2pix.Inference(1)
+    import argparse
+    parser = argparse.ArgumentParser(description="Train Pix2PixHD on Cityscapes: phase 1, then phase 2. Run it again to resume from the last checkpoint.")
+    parser.add_argument("--phase", type=int, choices=(1, 2), help="train only this phase (default: phase 1, then phase 2)")
+    parser.add_argument("--epochs", type=int, default=200, help="total number of epochs to train per phase (default 200); rerun with a larger number to continue")
+    parser.add_argument("--width", type=int, default=PHASE1_WIDTH, help=f"image width of phase 1, a multiple of 32 (default {PHASE1_WIDTH}). Phase 2's images are twice as large")
+    parser.add_argument("-r", "--retrain", action="store_true", help="train from scratch, ignoring the checkpoints")
+    parser.add_argument("--sample", type=int, nargs="?", const=6, metavar="N", help="only draw N validation scenes (default 6) with the checkpoint's weights, then exit")
+    args = parser.parse_args()
+    InitializeGPU()
+    # Training split only: the test split's gtFine label maps are placeholders
+    train_dirs = ["data/CityScapes/leftImg8bit/train", "data/CityScapes/gtFine/train"]
+    val_dirs = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
+    pix2pix = Pix2PixHD(train_dirs, val_dirs, width=args.width)
+    phases = [args.phase] if args.phase else [1, 2]
+    if args.sample:
+        phases = [phase for phase in phases if pix2pix.EpochsDone(phase)]
+        if not phases:
+            raise SystemExit("--sample needs a trained checkpoint, but there is none")
+        pix2pix.BuildModel(phases[-1])
+        pix2pix.LoadCheckpoint()
+        pix2pix.Inference(args.sample)
+        raise SystemExit
+    for phase in phases:
+        if args.retrain or pix2pix.EpochsDone(phase) < args.epochs:
+            pix2pix.BuildModel(phase)
+            pix2pix.Train(args.epochs, resume=not args.retrain)
+            pix2pix.Inference()
+        else:
+            print(f"Phase {phase} is already trained for {pix2pix.EpochsDone(phase)} epochs")
