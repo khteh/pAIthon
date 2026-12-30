@@ -912,7 +912,7 @@ class GauGANApp():
         #        train on 8 photos
         #    shuffle the photos
         #    print the epoch's averages, and every few epochs measure vgg and save a checkpoint
-        for epoch in tqdm(range(start_epoch, epochs), initial=start_epoch, total=epochs):
+        for epoch in tqdm(range(start_epoch, epochs), initial=start_epoch, total=epochs): # epochs progress bar
             start = time.time()
             # Learning rate schedule: constant for decay_after epochs, then linear decay to 0
             lr_scale = self._lr_lambda(epoch)
@@ -925,7 +925,7 @@ class GauGANApp():
             epoch_start_step = cur_step
             interrupted = False
             try:
-                for batch in tqdm(self._dataset, position=0):
+                for batch in tqdm(self._dataset, position=0): # batches progress bar
                     # this loop goes through all 2,975 training photos once, self._batch_size (8) at a time, and updates the model after every self._batch_size. One full pass of this loop is one epoch.
                     # self._dataset delivers one batch at a time: self._batch_size (8) photos and their label maps. 2,975 ÷ 8 gives 372 batches, and the last one holds only 7 photos. 
                     # So the loop runs 372 times per epoch, and tqdm draws the progress bar that counts to 372.
