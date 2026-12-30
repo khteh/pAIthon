@@ -17,7 +17,7 @@ One example from the data generator, and in the GauGAN validation image it's one
 
 File	                    What each pixel contains	                                    Used by
 ..._gtFine_labelIds.png	    The class, e.g. 26 = car	                                    GauGAN, Pix2PixHD
-..._gtFine_instanceIds.png	Which object it is, e.g. 26000 = first car, 26001 = second car	Pix2PixHD only
+..._gtFine_instanceIds.png	Which object it is, e.g. 26000 = first car, 26001 = second car	GauGAN (boundary map only), Pix2PixHD
 
 The number is class x 1000 + a counter. Classes without separate objects, such as road (7) or sky (23), simply keep their class number.
 An example: two parked cars that overlap in the photo.
@@ -25,6 +25,45 @@ An example: two parked cars that overlap in the photo.
 labelIds:      26    26    26    26    26    26      one blue area, no border visible
 instanceIds:   26000 26000 26000 26001 26001 26001   two cars
                                ↑ border
+
+"gtFine/" folder: the files ending in _gtFine_labelIds.png are label maps.
+Example:
+data/CityScapes/gtFine/train/<city>/<city>_<sequence>_<frame>_gtFine_labelIds.png
+data/CityScapes/gtFine/val/<city>/<city>_<sequence>_<frame>_gtFine_labelIds.png
+
+Each one belongs to the photo with the same start of the file name, for example:
+
+photo:      data/CityScapes/leftImg8bit/train/aachen/aachen_000000_000019_leftImg8bit.png
+label map:  data/CityScapes/gtFine/train/aachen/aachen_000000_000019_gtFine_labelIds.png
+
+"gtFine" is short for "ground truth, fine": people outlined every object in the photos by hand, in detail. It comes from the download gtFine_trainvaltest.zip
+
+There are four files per photo in gtFine:
+
+File ending	        What it holds	                                        Used by your code
+_labelIds.png	    One class number per pixel, e.g. 7 = road, 26 = car	    Yes: this is the label map
+_instanceIds.png	Which object each pixel belongs to, e.g. 26000, 26001	Yes: the boundary map is made from it
+_color.png	        The label map in colours, for people to look at	        No
+_polygons.json	    The hand-drawn outlines the other three are made from	No
+
+- _labelIds.png  looks almost black, because the numbers only go up to 33. The coloured version in your validation images is made by ColouriseLabels, not read from _color.png.
+- "test/" folder is not used. Cityscapes keeps those labels private, so its label maps are only placeholders.
+
+"leftImg8bit/" holds the photos themselves: the street scenes filmed from a car. The first column of the validation images comes from there.
+
+data/CityScapes/leftImg8bit/train/<city>/<city>_<sequence>_<frame>_leftImg8bit.png
+
+The name describes the files:
+
+left: the car had a stereo camera with two lenses, and these are the pictures from the left one. The label maps were drawn on these.
+Img: image.
+8bit: each colour value has 8 bits, so it goes from 0 to 255, as in an ordinary photo. The camera recorded 16 bits, and Cityscapes offers those versions as a separate download.
+
+It has the same subfolders as gtFine:
+Folder	Photos	Used for
+train	2,975	Training GauGAN
+val	    500	    Validation images and validation vgg, never for training
+test	1,525	Not used, because their real label maps aren't public
 """
 # Cityscapes colour for each label id 0..33 (cityscapesScripts' labels.py), to draw label maps; unknown ids are black
 CITYSCAPES_COLOURS = numpy.array([

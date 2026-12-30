@@ -192,12 +192,59 @@ class ResidualBlock(Layer):
             x = self.norm0(x, seg, training=training)
             x = self.conv0(x, training=training)
         return x + dx
-
+# How GauGAN uses the photos in training:
+# 1. The encoder turns the photo into mu and logvar, from which z is drawn.
+# 2. The photo is the target: vgg and feature matching compare the generated image with it.
+# 3. The discriminator sees it as the "real" example.
+# The generator never sees the photo directly, only z and the label map with the boundary map. That's why, after training, it can make an image from noise and a label map, without any photo.
+# The photos are 2048 × 1024, and your data generator shrinks both them and the label maps to 256 × 128 as it loads them.
 class Encoder(Layer):
     '''
     Encoder Class
-    GauGAN's encoder serves a different purpose than Pix2PixHD's. Instead of learning feature maps to be fed as input to the generator, GauGAN's encoder encodes the original image into a mean and standard deviation from which to sample noise, which is given to the generator. This same technique of encoding to a mean and standard devation is used in variational autoencoders (VAEs)
+    GauGAN's encoder serves a different purpose than Pix2PixHD's. Instead of learning feature maps to be fed as input to the generator, GauGAN's encoder encodes the original image into a mean and standard deviation from which to sample noise, which is given to the generator. 
+    This same technique of encoding to a mean and standard devation is used in variational autoencoders (VAEs)
+    The encoder looks at a photo and sums up its overall look in 256 numbers: mostly the lighting, colours and weather. The generator uses them to give its image a similar look. The label map says what goes where, and the encoder says how it should look.
 
+    In training, for every photo:
+    1. The encoder reads the photo and outputs mu and logvar, 256 numbers each.
+    2. z is drawn at random around mu; logvar sets how far from mu it may land.
+    3. The generator makes an image from z and the label map with the boundary map.
+    4. The losses compare that image with the same photo.
+
+    Why it's needed: a label map says "car here", but not whether the car is red or white, or whether it's sunny. Without the encoder, the generator would be blamed for not guessing that, and would learn to paint an average of everything. 
+    With it, that information arrives through z.
+
+    The encoder has no loss of its own for this. It's trained together with the generator, and two forces shape it:
+    - vgg, feature matching and adversarial push it to put useful information about the photo into z.
+    - kl pushes mu and logvar towards plain random noise (average 0, spread 1). That's what lets you replace the encoder with random numbers after training.
+    
+    In validation, nothing is learned here. The encoder is used in some places and not in others:
+	                            Where z comes from	    Encoder used?
+    Validation image, column 3	mu of the scene's photo	Yes
+    Validation vgg in the plot	mu of the scene's photo	Yes
+    Validation image, columns 4 and 5	Random numbers	No
+    CompareFID	                Random numbers	        No
+
+    In training, the encoder doesn't output z directly. For each of the 256 numbers in z, it outputs two values, and z is drawn from them:
+        z = mu + standard deviation × random number        (the random number has average 0, standard deviation 1)
+    - mu is the average: the centre around which z lands.
+    - The standard deviation says how far from mu it typically lands. About 68% of the draws are within one standard deviation of mu.
+
+    logvar is that standard deviation in another form, the logarithm of its square:
+        standard deviation = exp(logvar / 2)
+
+    So logvar = 0 means a standard deviation of exp(0) = 1. Some examples with mu = 2:
+    logvar	Standard deviation	z lands mostly between	What it says about the encoder
+    -4.6	0.1	                1.9 and 2.1	            Very sure: "this photo needs a value of about 2"
+    0	    1	                1 and 3	                Much less sure
+
+    Why 1 is the target: the random numbers for columns 4 and 5 are drawn with average 0 and standard deviation 1. 
+    If the encoder outputs mu = 0 and logvar = 0, its z is drawn in exactly the same way:
+        z = 0 + 1 × random number = random number
+
+    Then z says nothing about the photo, and kld_loss is 0. To pass on information about the photo, the encoder has to move away from that, with a mu other than 0 or a smaller standard deviation.
+    kld_loss is the price it pays for doing so. The result is a compromise: enough information to be useful, but z values that stay close to the random ones.
+    
     Values:
         z_dim: number of dimensions of latent noise vector (z), a scalar
         n_downsample: number of downsampling blocks in the encoder, a scalar
@@ -271,7 +318,7 @@ class Generator(Layer):
         return h
 
 class PatchGANDiscriminator(Layer):
-    '''
+    """
     PatchGANDiscriminator Class
     Implements the discriminator class for a subdiscriminator, which can be used for all the different scales, just with different argument values.
     The architecture of the discriminator follows the one used in Pix2PixHD, which uses a multi-scale design with the InstanceNorm.
@@ -281,7 +328,7 @@ class PatchGANDiscriminator(Layer):
     Values:
         base_channels: the number of channels in first convolutional layer, a scalar
         n_layers: the number of convolutional layers, a scalar
-    '''
+    """
     def __init__(self, base_channels=64, n_layers=3, **kwargs):
         super().__init__(**kwargs)
 
@@ -536,6 +583,8 @@ class Loss():
     def kld_loss(self, mu, logvar):
         """
         NVIDIA's official SPADE loss file (copyright 2019 NVIDIA)
+        The plain result, added up over the 8 photos of a batch.
+        Measures how far the encoder's output is from ordinary random numbers. It's 0 when every mu is 0 and every logvar is 0 (a spread of 1), and grows the further they move away.
         """
         return -0.5 * ops.sum(1 + logvar - mu ** 2 - ops.exp(logvar))
 
@@ -632,7 +681,7 @@ class Loss():
         You could give them different weights, for example more to the first to push for finer detail, but that's an experiment, not a standard setting.
         '''
         mu, logvar = gaugan.encode(x_real, training=training)
-        z = gaugan.sample_z(mu, logvar)
+        z = gaugan.sample_z(mu, logvar) # mu + standard deviation × random number
         x_fake = gaugan.generate(z, label_map, training=training)
 
         # Get necessary outputs for loss/backprop for both generator and discriminator
@@ -973,6 +1022,24 @@ class GauGANApp():
           training falling, validation flat or rising   -> the model is memorising the training photos
         They differ a little from the vgg in the Epoch line, which is measured in training mode, with sampled z and flips.
         Returns (training vgg, validation vgg).
+
+        VGG19 only ever judges images made with the encoder.
+        Why not images from random numbers: VGG19 doesn't judge whether an image looks real. It only measures how much an image differs from one particular photo, so there has to be a photo that the image is supposed to match.
+        - Made with the encoder: z describes that photo, so the image should look like it. A difference is a real mistake.
+        - Made from random numbers: z describes no photo. If the scene's photo shows a white van and the random z gives a red one, vgg counts that as an error, although a red van is just as correct.
+
+        In training, it would do harm. The generator would be told that every random z must produce that same photo. The easiest way to do that is to ignore z, and then columns 4 and 5 would look identical. 
+        That would destroy the variety you want.
+
+        In validation, it would do no harm, but it would tell you little. The number would be higher, and you couldn't tell whether the images were bad or just had different colours from the photo.
+
+        So how does the generator learn to handle random numbers? Through kl. It keeps the encoder's z values close to ordinary random numbers. 
+        In training, the generator therefore sees z values similar to the random ones it gets later, although it never trains on purely random ones.
+
+        And what judges columns 4 and 5? Your eyes, and CompareFID. FID compares all 500 generated images as a group with all 500 photos as a group, so no image has to match a particular photo.
+
+        Why no random draw in validation: you want to compare epoch 125 with epoch 150. With a random draw, the same photo would give a slightly different image, and a slightly different vgg, each time you measured. 
+        You couldn't tell whether a change came from the training or from chance. With mu, only the training can change the result. And mu is the centre of the draws, so it's the encoder's best single description of the photo.
         '''
         n = n or self._n_vgg_scenes
         gaugan, vgg, weight = self._gaugan, self._loss.vgg, self._loss.lambda2
@@ -981,7 +1048,7 @@ class GauGANApp():
             def step(values, x_real, labels):
                 with keras.StatelessScope(state_mapping=list(zip(variables, values))):
                     mu, _ = gaugan.encode(x_real, training=False)
-                    return weight * vgg_loss(vgg, x_real, gaugan.generate(mu, labels, training=False))
+                    return weight * vgg_loss(vgg, x_real, gaugan.generate(mu, labels, training=False)) # mu goes in where z was
             self._vgg_step = jax.jit(step)
         values = [v.value for v in variables]
         results = []
