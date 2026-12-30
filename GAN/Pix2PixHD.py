@@ -568,7 +568,18 @@ class Pix2PixHD():
                     future.cancel()
 
     def _LearningRate(self, epoch:int, epochs:int) -> float:
-        ''' Constant for decay_after epochs, then falls linearly to 0 at the last epoch. '''
+        """
+        Constant for decay_after epochs, then falls linearly to 0 at the last epoch.
+        Example with --epochs 200:
+
+        epoch in the code	Part done	    Learning rate
+        0 to 99	            –	            0.0002 (constant)
+        100	                0 / 100 = 0	    0.0002 * 1 = 0.0002
+        150	                50 / 100 = 0.5	0.0002 * 0.5 = 0.0001
+        199 (the last)	    99 / 100 = 0.99	0.0002 * 0.01 = 0.000002
+
+        It would only reach 0 at epoch 200, and only get negative after that. The loop stops at 199, so neither happens.
+        """
         if epoch < self._decay_after or epochs <= self._decay_after:
             return self._learning_rate
         return self._learning_rate * (1 - (epoch - self._decay_after) / (epochs - self._decay_after))
