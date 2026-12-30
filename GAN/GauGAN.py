@@ -509,6 +509,18 @@ class Loss():
         feature_matching	10	            1
         vgg	                10	            1
         kl	                0.01	        0.001
+        VGG19 is a network trained to recognise objects in photos, and GauGAN uses it as a fixed judge of how similar two images look.
+        What GauGAN uses:
+        Your vgg_loss reads the features at 5 layers. For your 128 × 256 images:
+
+        Layer	        Features (height × width × filters)	One number "sees"	Typically responds to	            Weight
+        block1_conv1	128 × 256 × 64	                    3 × 3 pixels	    edges, colours	                    1/32
+        block2_conv1	64 × 128 × 128	                    10 × 10	            corners, simple textures	        1/16
+        block3_conv1	32 × 64 × 256	                    24 × 24	            textures, patterns	                1/8
+        block4_conv1	16 × 32 × 512	                    68 × 68	            parts, such as a wheel or window	1/4
+        block5_conv1	8 × 16 × 512	                    156 × 156	        larger parts and whole objects	    1
+
+        The photo and the generated image both go through VGG19. At each layer, the loss takes the average difference between their features, multiplies it by the weight, and adds up the five results. That sum is your vgg.
         """
         self.vgg = VGG19Features(weights=vgg_weights)
 

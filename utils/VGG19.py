@@ -12,7 +12,21 @@ TORCHVISION_VGG19 = os.path.join("models", "vgg19_torchvision_notop.weights.h5")
 # The layers that vgg_loss compares (relu1_1, relu2_1, relu3_1, relu4_1, relu5_1), and the weight of each. The deeper the layer, the more it counts.
 VGG_LOSS_LAYERS = ('block1_conv1', 'block2_conv1', 'block3_conv1', 'block4_conv1', 'block5_conv1')
 VGG_LOSS_WEIGHTS = (1.0/32, 1.0/16, 1.0/8, 1.0/4, 1.0)
+# VGG19 is a network trained to recognise objects in photos. It was trained on about 1.3 million photos (ImageNet) to say which of 1,000 kinds of object each one shows.
+# What it's made of:
+# "19" counts its layers with weights: 16 convolution layers, then 3 fully connected layers that name the object. GauGAN never needs the name, so your code leaves those last 3 out (include_top=False).
 
+# A convolution layer slides small 3 × 3 filters over the image. Each filter produces a high number wherever it finds its pattern. Those numbers are the features.
+# ReLU, after each convolution, sets negative numbers to 0, so a feature means "pattern found, this strongly" or "not found".
+# Max pooling, after each of the 5 blocks, halves the width and height by keeping the highest number of every 2 × 2. Later filters therefore cover a larger part of the image.
+
+# Nobody programmed the patterns. The network learned them because they help to recognise objects. Each layer builds on the one before: edges combine into textures, and textures into parts of objects.
+
+# Why not just compare pixels?
+# Suppose a generated wall has the right brick texture, but shifted by 2 pixels. Compared pixel by pixel, it looks very wrong, so the generator would learn to play safe and paint a blurry average. 
+# In the deeper VGG19 layers, a small shift changes much less, because they respond to "brick texture around here" rather than to exact pixels. The generator is therefore rewarded for painting a sharp, believable texture.
+
+# VGG19's own weights never change during your training. It only tells the generator in which direction to change the image.
 class VGG19Features(Model):
     '''
     Wrapper for pretrained VGG19 to output the activations of the given layers, in the same order.
