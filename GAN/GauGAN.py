@@ -324,7 +324,7 @@ class PatchGANDiscriminator(Layer):
     Implements the discriminator class for a subdiscriminator, which can be used for all the different scales, just with different argument values.
     The architecture of the discriminator follows the one used in Pix2PixHD, which uses a multi-scale design with the InstanceNorm.
     The only difference here is that they apply spectral normalization to all convolutional layers.
-    GauGAN's discriminator also takes as input the image concatenated with the semantic label map (no instance boundary map as in Pix2PixHD).
+    GauGAN's discriminator also takes as input the image concatenated with the semantic label map and the instance boundary map, as in Pix2PixHD.
 
     Values:
         base_channels: the number of channels in first convolutional layer, a scalar
