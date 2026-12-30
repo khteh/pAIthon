@@ -1,4 +1,5 @@
 import os, time, json, shutil
+# https://blogs.nvidia.com/blog/gaugan-photorealistic-landscapes-nvidia-research/
 # GauGAN runs on Keras 3 with the JAX backend. Its data pipeline (CityscapesDataGenerator) yields NumPy batches.
 # The backend must be chosen before anything imports keras.
 os.environ["KERAS_BACKEND"] = "jax"
