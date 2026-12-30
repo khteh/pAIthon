@@ -115,6 +115,7 @@ def _OutputBlock(channels):
 # G1 is trained first on low-resolution images. Then, G2 is added to the pre-trained G1 and both are trained jointly on high-resolution images. 
 # Specifically, G2(F) encodes a high-resolution image, G1 encodes a downsampled, low-resolution image, and the outputs from both are summed and passed sequentially to G2(R) and G2(B). 
 # This pre-training and fine-tuning scheme works well because the model is able to learn accurate coarser representations before using them to touch up its refined representations, since learning high-fidelity representations is generally a pretty hard task.
+# G = [G2(F), G1(F), G1(R), G1(B), G2(R), G2(B)]
 class GlobalGenerator(Model):
     '''
     GlobalGenerator Class
@@ -171,7 +172,9 @@ class LocalEnhancer(Model):
         x_g1 = self.g1(self.downsample(x))      # Output from g1_B
         x_g2 = self.g2_front(x)                 # Output from g2_F
         return self.g2_back(x_g1 + x_g2)        # Final output from g2_B
-
+    
+# Multiscale Discriminator: Discriminating at different scales too! Pix2PixHD uses 3 separate subcomponents (subdiscriminators D1, D2, and D3) to generate predictions. 
+# They all have the same architectures but D2 and D3 operate on inputs downsampled by 2x and 4x, respectively. Each subdiscriminator is a PatchGAN.
 class Discriminator(Layer):
     '''
     Discriminator Class
@@ -228,7 +231,6 @@ class MultiscaleDiscriminator(Model):
             outputs.append(discriminator(x))
         # Return list of multiscale discriminator outputs
         return outputs
-
 class Encoder(Model):
     '''
     Encoder Class
@@ -338,7 +340,7 @@ class Loss():
         return 0.5 * (self.adv_loss(real_preds, True) + self.adv_loss(fake_preds, False))
 
 class Pix2PixHD():
-    '''
+    """
     Paper: High-Resolution Image Synthesis and Semantic Manipulation with Conditional GANs (Wang et al., 2018), https://arxiv.org/abs/1711.11585
     Dataset: https://www.cityscapes-dataset.com/
     Trains in two phases, each with its own checkpoint:
@@ -347,7 +349,8 @@ class Pix2PixHD():
         2       512 x 256              G1 and local enhancer G2, 3 D. E is fixed   checkpoints/Pix2PixHD_phase2_512x256.npz
     Phase 1 trains the generator and the encoder. Phase 2 trains G1 further and leaves the encoder alone.
     The sizes are set by PHASE1_WIDTH or --width. The file names contain the size, so a training at another size starts from scratch without overwriting this one.
-    '''
+    Synthesizes high-resolution images from semantic label maps. Pix2PixHD improves upon Pix2Pix via multiscale architecture, improved adversarial loss, and instance maps.
+    """
     _rgb_channels:int = 3
     _features:int = 3                   # number of channels of the encoder's feature map
     _state_groups = ("generator", "discriminator", "model_state", "g_optimizer", "d_optimizer")
