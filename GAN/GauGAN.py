@@ -774,6 +774,7 @@ class GauGANApp():
     def _make_train_step(self):
         '''
         Builds a jitted, stateless JAX training step.
+        The encoder and generator make self._batch_size (8) images, the losses are calculated, and the weights are changed slightly: encoder and generator together, the discriminator separately.
         State is a tuple of arrays: (generator+encoder weights, discriminator weights, other model state
         (batch-norm statistics, spectral-norm vectors, random seed), generator optimizer state, discriminator optimizer state).
         '''
@@ -903,7 +904,13 @@ class GauGANApp():
         mean_d_loss = 0.0
         mean_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
         vgg_vals = [v.value for v in self._vgg_vars]
-
+        # What the following 2 nested for-loop do:
+        # for epoch in 200 epochs:                    outer loop
+        #    set the learning rate and the KL weight
+        #    for batch in 372 batches:               inner loop
+        #        train on 8 photos
+        #    shuffle the photos
+        #    print the epoch's averages, and every few epochs measure vgg and save a checkpoint
         for epoch in tqdm(range(start_epoch, epochs), initial=start_epoch, total=epochs):
             start = time.time()
             # Learning rate schedule: constant for decay_after epochs, then linear decay to 0
@@ -918,8 +925,12 @@ class GauGANApp():
             interrupted = False
             try:
                 for batch in tqdm(self._dataset, position=0):
-                    x_real, labels = batch
+                    # this loop goes through all 2,975 training photos once, self._batch_size (8) at a time, and updates the model after every self._batch_size. One full pass of this loop is one epoch.
+                    # self._dataset delivers one batch at a time: self._batch_size (8) photos and their label maps. 2,975 ÷ 8 gives 372 batches, and the last one holds only 7 photos. 
+                    # So the loop runs 372 times per epoch, and tqdm draws the progress bar that counts to 372.
+                    x_real, labels = batch # x_real holds the self._batch_size (8) photos, labels their label maps with the boundary map.
                     state, g_loss, d_loss, x_fake, step_terms = self._train_step(state, vgg_vals, x_real, labels, kl_scale)
+                    # Adding up the losses: epoch_g_loss, epoch_d_loss and epoch_terms become the epoch's averages. Those are the points in the loss plot.
                     g_loss, d_loss = float(g_loss), float(d_loss)
                     epoch_g_loss += g_loss / len(self._dataset)
                     epoch_d_loss += d_loss / len(self._dataset)
@@ -932,6 +943,7 @@ class GauGANApp():
                     mean_d_loss += d_loss / display_step
 
                     if cur_step % display_step == 0 and cur_step > 0:
+                        # Every display_step steps, it prints the average losses since the last report and saves the current images as GauGAN_step…_fake.png and GauGAN_step…_real.png.
                         # tqdm.write(), not print(): it clears the progress bar, prints the line, and redraws the bar below it. print() would append the line to the end of the bar
                         tqdm.write('Step {}: Generator loss: {:.5f} ({}), Discriminator loss: {:.5f}'.format(
                             cur_step, mean_g_loss, ", ".join(f"{name} {value:.3f}" for name, value in mean_terms.items()), mean_d_loss))
