@@ -451,11 +451,15 @@ class TGAN:
         generator, discriminator, pair_discriminator = self._generator, self._discriminator, self._pair_discriminator
 
         def split(x):
-            """(batch, ...) -> (parts, batch / parts, ...)"""
+            """
+            This is only needed for PARTS > 1
+            (batch, ...) -> (parts, batch / parts, ...)
+            """
             return ops.reshape(x, (self._parts, -1) + x.shape[1:])
 
         def mean_gradients(loss_function, weights, other, *inputs):
             """
+            This is only needed for PARTS > 1
             The loss and its gradients with respect to the weights, averaged over the parts of the batch. jax.lax.scan does the parts one after the other,
             so the GPU memory only has to hold the intermediate results of one part. The weights are updated once, with the average, as with the whole batch at once.
             The only difference is batch normalization, which uses the mean and variance of each part.
@@ -468,6 +472,14 @@ class TGAN:
             (total, other), losses = jax.lax.scan(one_part, (zeros, other), tuple(split(x) for x in inputs))
             return ops.mean(losses), other, jax.tree.map(lambda g: g / self._parts, total)
 
+        def gradients(loss_function, weights, other, *inputs):
+            """
+            This replaces mean_gradients when PARTS == 1 with GPU of larger VRAM.
+            The loss and its gradients with respect to the weights
+            """
+            (loss, other), grads = jax.value_and_grad(loss_function, has_aux=True)(weights, other, *inputs)
+            return loss, other, grads
+        
         def discriminator_loss(model):
             """The same loss for both discriminators. They differ only in what they are given: whole videos, or 2 frames of each."""
             def loss(weights, other, real_input, fake_input):

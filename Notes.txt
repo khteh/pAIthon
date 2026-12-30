@@ -2423,3 +2423,18 @@ New input shapes mean a new compile. That caused the SiameseNN.py out-of-memory 
 A jitted function can't change variables in place. It can only compute outputs from inputs. So the training step takes all the weights and optimizer values as its state and returns the new values, which is what "stateless" means in the post.
 
 Training is faster for it: the Python loop calls the compiled step 250 times per epoch, and each call is one GPU program instead of hundreds of separate operations.
+============================================================================================================================================================================
+Upgrade GPU for the following applications:
+GAN/VideoGenerationTGAN.py. It's the only script I found that splits a batch to save memory.
+Other settings reduced for your 4 GB
+
+These don't split anything, but you can raise them on a larger GPU:
+
+Script	          Setting now	              On a larger GPU	                              Existing checkpoint
+GAN/Pix2PixHD.py	PHASE1_WIDTH = 256	      512 needs about 5 GiB, 1024 about 17 GiB	    Train from scratch
+GAN/GauGAN.py	    spatial_size = (128, 256)	(256, 512)	                                  Train from scratch
+GAN/GauGAN.py	    base_channels = 32	      64	                                          Train from scratch
+GAN/GauGAN.py	    n_upsample = 5	          6	                                            Train from scratch
+GAN/GauGAN.py	    batch_size = 8	          16 needs about 5.5 GiB at today's image size	Can be continued
+
+Transformer/NameEntityRecognition.py (batch size 4) and Transformer/DistilBERTQuestionAnswering.py (batch size 12) also nearly fill your GPU, so their batch sizes could go up too.
