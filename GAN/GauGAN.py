@@ -439,6 +439,20 @@ class GauGAN(Model):
     Generator          Shrinks the label map, then enlarges it again   Starts from random noise and only enlarges
     Encoder            3 numbers per object                            One style for the whole image
     Adversarial loss   LSGAN                                           Hinge loss
+
+                                    Pix2PixHD                       Pix2PixHD++ (from the paper)        GauGAN
+    Adversarial loss                LSGAN                           Hinge loss                          Hinge loss
+    Normalization, activations      Instance normalization          Batch normalization, synchronized   Generator: batch normalization inside SPADE
+                                                                    across all GPUs                     Encoder, discriminators: instance normalization
+    Normalization, weights          None                            Spectral normalization              Spectral normalization
+    Learning rates                  0.0002 for both networks        TTUR: one rate per network          TTUR: generator, encoder 0.0001, discriminators 0.0004
+    Batch size                      1                               Large                               8
+    Starting weights                Random, standard deviation 0.02 Glorot                              Glorot (Keras' default)
+    SPADE layers                    No                              No                                  Yes
+
+    This GauGAN implementation has all the techniques of Pix2PixHD++ except two that depend on the hardware:
+    - Synchronized batch normalization: it combines the statistics of several GPUs. You have only one, so ordinary batch normalization does the same.
+    - The large batch size: the authors used 32, but only 8 fit into your 4 GB.
     """
     def __init__(
         self,

@@ -358,6 +358,16 @@ class Pix2PixHD():
     VGG loss                                                           vgg_loss() from utils/VGG19.py         Yes, both files import it
     Weights 1 : 10 : 10 for adversarial, feature matching and VGG      Loss.__init__()                        Yes
     Label map and boundary map as input for the discriminator          PatchGANDiscriminator                  Yes
+
+                                    Pix2PixHD                       Pix2PixHD++ (from the paper)        GauGAN
+    Adversarial loss                LSGAN                           Hinge loss                          Hinge loss
+    Normalization, activations      Instance normalization          Batch normalization, synchronized   Generator: batch normalization inside SPADE
+                                                                    across all GPUs                     Encoder, discriminators: instance normalization
+    Normalization, weights          None                            Spectral normalization              Spectral normalization
+    Learning rates                  0.0002 for both networks        TTUR: one rate per network          TTUR: generator, encoder 0.0001, discriminators 0.0004
+    Batch size                      1                               Large                               8
+    Starting weights                Random, standard deviation 0.02 Glorot                              Glorot (Keras' default)
+    SPADE layers                    No                              No                                  Yes
     """
     _rgb_channels:int = 3
     _features:int = 3                   # number of channels of the encoder's feature map
