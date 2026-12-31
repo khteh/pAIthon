@@ -716,13 +716,13 @@ class Pix2PixHD():
                     raise KeyboardInterrupt
                 measured = val_epochs[-1:] == [epoch + 1]
                 if measured:
-                    tqdm.write(f"VGG loss: training scenes {history['vgg'][-1]:.3f}, validation scenes {val_vgg[-1]:.3f}")
+                    tqdm.write(f"VGG loss: training scenes {history['vgg'][-1]:.4f}, validation scenes {val_vgg[-1]:.4f}")
                 if measured and val_vgg[-1] <= min(val_vgg):
                     # Copy, then rename: a crash while copying never corrupts the previous best checkpoint
                     best_path = self.CheckpointPath(self._phase, best=True)
                     shutil.copyfile(self.CheckpointPath(self._phase), best_path + ".tmp")
                     os.replace(best_path + ".tmp", best_path)
-                    tqdm.write(f"Lowest validation VGG loss so far: also saved to {best_path}")
+                    tqdm.write(f"Lowest validation VGG loss so far: {val_vgg[-1]:.4f} at epoch {epoch + 1}. Also saved to {best_path}")
                 with tqdm.external_write_mode(): # These use print(). It hides the progress bars meanwhile, so that they don't get mixed up with the text
                     self.PlotHistory(history)
                     self.SampleValidation(f"{self._Name(self._phase)}_epoch{epoch + 1:03d}.png")

@@ -981,7 +981,7 @@ class GauGANApp():
                     # Copy, then rename: a crash while copying never corrupts the previous best checkpoint
                     shutil.copyfile(self._checkpoint_path, self._best_checkpoint_path + ".tmp")
                     os.replace(self._best_checkpoint_path + ".tmp", self._best_checkpoint_path)
-                    tqdm.write(f"Lowest validation vgg so far: also saved to {self._best_checkpoint_path}")
+                    tqdm.write(f"Lowest validation vgg so far: {val_vgg:.4f} at epoch {epoch + 1}. Also saved to {self._best_checkpoint_path}")
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
                     raise KeyboardInterrupt
