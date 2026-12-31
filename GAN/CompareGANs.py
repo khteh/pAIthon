@@ -4,6 +4,7 @@ Nothing is trained and no checkpoint changes. Run it from the repo folder:
 
     python -m GAN.CompareGANs          on the GPU. Not while a training is running: both need the GPU memory
     python -m GAN.CompareGANs --cpu --fid-only    on the CPU, also possible during a training. The mIoU would take many hours there
+    python -m GAN.CompareGANs --best   with each model's best checkpoint (lowest VGG loss on the validation scenes) instead of its last one
 
 How it works: InceptionV3, a network trained to recognise objects in photos, turns every image into 2,048 numbers (features). The FID is the distance between
 the features of the generated images and those of the real photos of the same scenes: how far apart their averages are, and how differently they vary.
@@ -32,7 +33,7 @@ from utils.GPU import InitializeGPU, UseCPU
 from utils.TermColour import bcolors
 from . import Pix2PixHD as pix2pix_module
 from .CityscapesDataGenerator import GauGANCityscapeDataGenerator
-from .GauGAN import GauGANApp, DEFAULT_CHECKPOINT
+from .GauGAN import GauGANApp, DEFAULT_CHECKPOINT, BEST_CHECKPOINT
 from .Pix2PixHD import Pix2PixHD
 from numpy.random import Generator, PCG64DXSM
 
@@ -258,10 +259,10 @@ def GauGANFeatures(inception, segmenter, scenes:int, classes:int, checkpoint:str
                 confusions[s] = confusions[s] + ConfusionMatrix(labels, segmenter(image))
     return [numpy.concatenate(f) for f in features], confusions, epochs
 
-def Pix2PixHDFeatures(inception, segmenter, scenes:int, app, phase:int):
+def Pix2PixHDFeatures(inception, segmenter, scenes:int, app, phase:int, best:bool = False):
     ''' Returns the features and the confusion matrices, one of each per seed, and the number of epochs the phase was trained. '''
     app.BuildModel(phase)
-    epochs = app.LoadCheckpoint()[0] # load the trained weights
+    epochs = app.LoadCheckpoint(best)[0] # load the trained weights
     app.ClusterFeatures() # defined in Pix2PixHD.py: works out the typical styles
     dataset = app._Dataset(VAL_DIRS, 1, shuffle=False)
     features, confusions = [], []
@@ -281,8 +282,11 @@ def Pix2PixHDFeatures(inception, segmenter, scenes:int, app, phase:int):
         confusions.append(confusion)
     return features, confusions, epochs
 
-def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pix = None, segmenter = None):
-    ''' segmenter: None leaves out the mIoU. Returns the rows of the table: (name, epochs, FID per seed, confusion matrix per seed) '''
+def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pix = None, segmenter = None, best:bool = False):
+    ''' 
+    "Best" here means the lowest VGG loss, not the lowest FID. The two usually go in the same direction, but not always. So it's possible that the last checkpoint gets the better FID.
+    segmenter: None leaves out the mIoU. best: use Pix2PixHD's best checkpoints instead of the last ones. Returns the rows of the table: (name, epochs, FID per seed, confusion matrix per seed)
+    '''
     inception = InceptionFeatures()
     pix2pix = pix2pix or Pix2PixHD(TRAIN_DIRS, VAL_DIRS)
     spatial_size = (pix2pix._widths[0] // 2, pix2pix._widths[0])
@@ -300,10 +304,14 @@ def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pi
             gc.collect() # Frees GauGAN's GPU memory
         else:
             print(f"GauGAN left out: its images are {size}, Pix2PixHD's {spatial_size} (height, width)")
+    else:
+        print(f"GauGAN left out: {gaugan_checkpoint} doesn't exist")
     for phase in (1, 2):
-        if pix2pix.EpochsDone(phase):
-            features, confusions, epochs = Pix2PixHDFeatures(inception, segmenter, scenes, pix2pix, phase)
+        if os.path.exists(pix2pix.CheckpointPath(phase, best)):
+            features, confusions, epochs = Pix2PixHDFeatures(inception, segmenter, scenes, pix2pix, phase, best)
             rows.append((f"Pix2PixHD, phase {phase}", epochs, [FrechetInceptionDistance(f, real) for f in features], confusions))
+        else:
+            print(f"Pix2PixHD, phase {phase} left out: {pix2pix.CheckpointPath(phase, best)} doesn't exist")
     size_text = f"{scenes} validation scenes, {spatial_size[1]} x {spatial_size[0]}"
     print(f"\nFID against the real photos of {size_text}. Lower is better.")
     print(f"{'Images':<24}{'Epochs':>8}" + "".join(f"{f'FID, seed {seed}':>14}" for seed in SEEDS))
@@ -329,8 +337,9 @@ if __name__ == "__main__":
     parser.add_argument("--cpu", action="store_true", help="run on the CPU: slower, but possible while a training uses the GPU")
     parser.add_argument("--scenes", type=int, default=500, help="number of validation scenes (default 500: all). Only compare results with the same number")
     parser.add_argument("--fid-only", action="store_true", help="leave out the mIoU, which takes most of the time")
+    parser.add_argument("--best", action="store_true", help="use each model's checkpoint with the lowest VGG loss on the validation scenes instead of the last one")
     args = parser.parse_args()
     UseCPU() if args.cpu else InitializeGPU()
     FrechetInceptionDistanceTest()
     IntersectionOverUnionTest()
-    Compare(args.scenes, segmenter=None if args.fid_only else Segmenter())
+    Compare(args.scenes, BEST_CHECKPOINT if args.best else DEFAULT_CHECKPOINT, best=args.best, segmenter=None if args.fid_only else Segmenter())
