@@ -1,6 +1,8 @@
 """
 Download and extract the Cityscapes dataset (leftImg8bit + gtFine, train/val/test).
-
+https://ftp.cdc.gov/pub/Health_Statistics/NCHS
+https://ftp.cdc.gov/pub/Health_Statistics/NCHS/datalinkage
+https://ftp.cdc.gov/pub/Health_Statistics/NCHS/datalinkage/linked_mortality
 Credentials are read from the environment (or a .env file) if present:
     CITYSCAPES_USERNAME=...
     CITYSCAPES_PASSWORD=...
