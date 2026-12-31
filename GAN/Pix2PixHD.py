@@ -39,6 +39,7 @@ BATCH_SIZE = 1      # as in the notebook
 BASE_CHANNELS = 64  # as in the notebook
 # -----------------------------------------------------------------
 MAX_SKIPPED_STEPS = 20 # Stop the training after so many steps in a row with invalid numbers (NaN)
+MAX_GRADIENT = 1000. # A step with a larger gradient is skipped. Adam squares the gradients: above about 1.8e19 the square is infinite, and the next update turns the weights into NaN
 # Instance ids in Cityscapes: the class id for classes without separate objects (e.g. 7: road), else class id * 1000 + number (e.g. 26003: the 4th car)
 IDS_PER_CLASS = 1000
 
@@ -475,14 +476,14 @@ class Pix2PixHD():
             d_loss, d_grads = jax.value_and_grad(d_loss_fn)(d_vals, x_fake) # x_fake is a plain input here: no gradient flows back into the generator
             # A single invalid number (NaN or infinity) in the losses or gradients would spread to all weights and ruin the training for good.
             # In that case, keep the old weights and optimizer states: the step is skipped.
-            ok = ops.isfinite(g_loss) & ops.isfinite(d_loss)
-            for grad in (*g_grads, *d_grads):
-                ok = ok & ops.all(ops.isfinite(grad))
+            # The same goes for a gradient that is far too large, see MAX_GRADIENT.
+            largest_grad = ops.max(ops.stack([ops.max(ops.abs(grad)) for grad in (*g_grads, *d_grads)])) # NaN if any gradient is NaN
+            ok = ops.isfinite(g_loss) & ops.isfinite(d_loss) & (largest_grad <= MAX_GRADIENT) # NaN <= MAX_GRADIENT is False
             keep_if_bad = lambda new, old: [ops.where(ok, n, o) for n, o in zip(new, old)]
             new_g_vals, new_g_opt_vals = self._g_optimizer.stateless_apply(g_opt_vals, g_grads, g_vals)
             new_d_vals, new_d_opt_vals = self._d_optimizer.stateless_apply(d_opt_vals, d_grads, d_vals)
             state = (keep_if_bad(new_g_vals, g_vals), keep_if_bad(new_d_vals, d_vals), state_vals, keep_if_bad(new_g_opt_vals, g_opt_vals), keep_if_bad(new_d_opt_vals, d_opt_vals))
-            return state, {"generator": g_loss, "discriminator": d_loss, **g_terms}, x_fake, ok
+            return state, {"generator": g_loss, "discriminator": d_loss, **g_terms}, x_fake, ok, largest_grad
 
         return jax.jit(step, donate_argnums=0)
 
@@ -602,15 +603,15 @@ class Pix2PixHD():
             self._g_optimizer.learning_rate = self._d_optimizer.learning_rate = learning_rate
             state = self._GetState() # the learning rate is part of the optimizer state
             sums, epoch_start_step, interrupted = dict.fromkeys(names, 0.0), cur_step, False
-            skipped, skipped_in_a_row = 0, 0
+            skipped, skipped_in_a_row, epoch_largest_grad = 0, 0, 0.0
             try:
                 progress = tqdm(self._Batches(dataset), total=len(dataset), desc=f"Phase {self._phase}, epoch {epoch + 1}/{epochs}")
                 for x_real, labels, inst, bounds in progress:
-                    state, losses, x_fake, ok = self._train_step(state, vgg_vals, x_real, labels, inst, bounds)
+                    state, losses, x_fake, ok, largest_grad = self._train_step(state, vgg_vals, x_real, labels, inst, bounds)
                     if not ok:
                         skipped, skipped_in_a_row = skipped + 1, skipped_in_a_row + 1
                         bad_losses = [name for name, value in losses.items() if not numpy.isfinite(value)]
-                        tqdm.write(f"Step {cur_step + skipped}: invalid numbers (NaN) in " + (f"the losses {', '.join(bad_losses)}" if bad_losses else "the gradients only") + ", step skipped")
+                        tqdm.write(f"Step {cur_step + skipped}: " + (f"invalid numbers (NaN) in the losses {', '.join(bad_losses)}" if bad_losses else f"largest gradient {float(largest_grad):.3g}, allowed {MAX_GRADIENT:g}") + ", step skipped")
                         if skipped_in_a_row == MAX_SKIPPED_STEPS:
                             # Damaged weights: they went bad in the GPU memory or during an update. None damaged: the calculation itself goes wrong
                             damaged = [v.path for group, values in zip(self._state_vars, state) for v, value in zip(group, values) if not numpy.isfinite(numpy.asarray(value)).all()]
@@ -618,6 +619,7 @@ class Pix2PixHD():
                             raise RuntimeError(f"{MAX_SKIPPED_STEPS} invalid steps in a row: the weights or the GPU are broken. Nothing was saved. Check 'sudo dmesg | grep -i xid', then run again to continue from the last checkpoint.")
                         continue
                     skipped_in_a_row = 0
+                    epoch_largest_grad = max(epoch_largest_grad, float(largest_grad))
                     losses = {name: float(value) for name, value in losses.items()}
                     for name in names:
                         sums[name] += losses[name]
@@ -643,7 +645,7 @@ class Pix2PixHD():
                 writer.add_scalar(f"epoch/{name}", history[name][-1], epoch + 1)
             writer.add_scalar("epoch/learning_rate", learning_rate, epoch + 1)
             writer.flush()
-            print(f"Phase {self._phase}, epoch {epoch + 1}: {time.time() - start:.0f}s, " + ", ".join(f"{name} {history[name][-1]:.3f}" for name in names))
+            print(f"Phase {self._phase}, epoch {epoch + 1}: {time.time() - start:.0f}s, " + ", ".join(f"{name} {history[name][-1]:.3f}" for name in names) + f", largest gradient {epoch_largest_grad:.3g}, {skipped} steps skipped")
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
                 self.SaveCheckpoint(epoch + 1, cur_step, history)
                 self.PlotHistory(history)
