@@ -2,8 +2,8 @@
 Compares GauGAN and Pix2PixHD with the Fréchet Inception Distance (FID) and the mean Intersection over Union (mIoU) on the Cityscapes validation scenes, with the weights in their checkpoints.
 Nothing is trained and no checkpoint changes. Run it from the repo folder:
 
-    python -m GAN.CompareFID          on the GPU. Not while a training is running: both need the GPU memory
-    python -m GAN.CompareFID --cpu --fid-only    on the CPU, also possible during a training. The mIoU would take many hours there
+    python -m GAN.CompareGANs          on the GPU. Not while a training is running: both need the GPU memory
+    python -m GAN.CompareGANs --cpu --fid-only    on the CPU, also possible during a training. The mIoU would take many hours there
 
 How it works: InceptionV3, a network trained to recognise objects in photos, turns every image into 2,048 numbers (features). The FID is the distance between
 the features of the generated images and those of the real photos of the same scenes: how far apart their averages are, and how differently they vary.
@@ -89,7 +89,7 @@ real photos of the same 500 scenes  ──────────────�
 Where the random style comes from:
 GauGAN: 256 random numbers per image.
 Pix2PixHD: for every object, one of up to 10 typical styles of its class, picked at random. The script works these styles out beforehand from the training photos, not from the validation photos.
-           CompareFID.Pix2PixHDFeatures calls Pix2PixHD.ClusterFeatures:
+           CompareGANs.Pix2PixHDFeatures calls Pix2PixHD.ClusterFeatures:
 
 GauGAN paper (https://arxiv.org/abs/1903.07291):
 The GauGAN paper (whose authors call their method SPADE) also tested two older methods.
@@ -114,7 +114,7 @@ label map -> GauGAN or Pix2PixHD -> generated image -> segmentation network -> p
     |                                                                                   |
     +------------------------------ compare the two ------------------------------------+
     
-	                                    Paper	                                        CompareFID.py
+	                                    Paper	                                        CompareGANs.py
 Image size	                            512 x 256	                                    256 x 128
 InceptionV3, which judges the images	Most likely the version commonly used for FID	Keras' version, with different weights
 GauGAN's size	                        Full	                                        Half the channels, to fit your GPU
@@ -124,7 +124,7 @@ The first two rows change the measurement itself. It's like measuring with two d
 The steps:
 image -> resize to 299 x 299 -> InceptionV3 -> 2,048 numbers -> FID formula
            (1) differs           (2) differs                    (3) number of images
-	                        What it is	                                        Paper	                                    CompareFID.py
+	                        What it is	                                        Paper	                                    CompareGANs.py
 1. Image size	            InceptionV3 always gets 299 x 299 pixels, 	        From 512 x 256	                            From 256 x 128, so the enlarged images are blurrier
                             so every image is resized first
 2. InceptionV3's weights	The network that turns each image into              Most likely the version                     Keras' version
@@ -304,6 +304,8 @@ def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pi
         if fids:
             print(f"{name:<24}{epochs:>8}" + "".join(f"{fid:>14.1f}" for fid in fids))
     if segmenter:
+        # A segmentation network already trained on Cityscapes.
+        # KerasHub offers SegFormer models fine-tuned on Cityscapes
         rows_with_iou = [(name, epochs, [IntersectionOverUnion(c) for c in confusions]) for name, epochs, _, confusions in rows if confusions]
         print(f"\nmIoU against the label maps of {size_text}, in percent. Higher is better.")
         print(f"{'Images':<24}{'Epochs':>8}" + "".join(f"{f'mIoU, seed {seed}':>14}" for seed in SEEDS))

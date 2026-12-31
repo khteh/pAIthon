@@ -225,7 +225,7 @@ class Encoder(Layer):
     Validation image, column 3	mu of the scene's photo	Yes
     Validation vgg in the plot	mu of the scene's photo	Yes
     Validation image, columns 4 and 5	Random numbers	No
-    CompareFID	                Random numbers	        No
+    CompareGANs	                Random numbers	        No
 
     In training, the encoder doesn't output z directly. For each of the 256 numbers in z, it outputs two values, and z is drawn from them:
         z = mu + standard deviation × random number        (the random number has average 0, standard deviation 1)
@@ -1066,7 +1066,7 @@ class GauGANApp():
         So how does the generator learn to handle random numbers? Through kl. It keeps the encoder's z values close to ordinary random numbers. 
         In training, the generator therefore sees z values similar to the random ones it gets later, although it never trains on purely random ones.
 
-        And what judges columns 4 and 5? Your eyes, and CompareFID. FID compares all 500 generated images as a group with all 500 photos as a group, so no image has to match a particular photo.
+        And what judges columns 4 and 5? Your eyes, and CompareGANs. FID compares all 500 generated images as a group with all 500 photos as a group, so no image has to match a particular photo.
 
         Why no random draw in validation: you want to compare epoch 125 with epoch 150. With a random draw, the same photo would give a slightly different image, and a slightly different vgg, each time you measured. 
         You couldn't tell whether a change came from the training or from chance. With mu, only the training can change the result. And mu is the centre of the draws, so it's the encoder's best single description of the photo.
