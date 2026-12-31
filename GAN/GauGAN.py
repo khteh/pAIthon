@@ -108,7 +108,8 @@ class SpectralNorm(SpectralNormalization):
 #   images (B, H, W, 3) in [-1, 1], one-hot semantic label maps (B, H, W, n_classes)
 class SPADE(Layer):
     '''
-    SPADE Class
+    SPADE Class - The SPADE layers are GauGAN's main new idea. In Pix2PixHD, the normalization layers wipe out part of the label map's information on its way through the network. GauGAN gives it back at every block.
+
     With vanilla batch norm, these denormalization parameters are spatially invariant - that is, the same values are applied to every position in the input activation.
     As you may imagine, this could be limiting for the model. Oftentimes it's conducive for the model to learn denormalization parameters for each position.
     The authors address this with **SPatially Adaptive DEnormalization (SPADE)**. They compute denormalization parameters gamma and beta by convolving the input segmentation masks and apply these elementwise.
@@ -390,7 +391,7 @@ class PatchGANDiscriminator(Layer):
         return outputs
 
 class Discriminator(Layer):
-    '''
+    """
     Discriminator Class
     The multiscale discriminator in full which puts together the different subdiscriminator scales.
     How it works. Each discriminator is a separate network with its own weights, and each sees something different. 
@@ -415,7 +416,7 @@ class Discriminator(Layer):
         base_channels: number of channels in last hidden layer, a scalar
         n_layers: number of downsampling layers in each discriminator, a scalar
         n_discriminators: number of discriminators at different scales, a scalar
-    '''
+    """
     def __init__(self, base_channels=64, n_layers=3, n_discriminators=3, **kwargs):
         super().__init__(**kwargs)
 
@@ -447,7 +448,7 @@ class Discriminator(Layer):
         return len(self.discriminators)
 
 class GauGAN(Model):
-    '''
+    """
     GauGAN Class
     Since the encoder outputs mean and log-variance values to sample random noise from, this implementation will use the 'reparameterization trick' to allow gradient flow to the encoder.
     This trick samples from N(0,I) and applies shift and scale (miu, gamma) as opposed to sampling directly from N(miu, gamma^2 * I).
@@ -466,7 +467,24 @@ class GauGAN(Model):
     1. The encoder takes the photo and predicts mu and logvar.
     2. z is computed from mu, logvar and random numbers. No network is involved in this step.
     3. The generator takes z and the label map, and outputs the image.
-    '''
+
+    Idea from Pix2PixHD	                        Where in GauGAN.py	                    The same as Pix2PixHD?
+    Several discriminators 	                    Discriminator, PatchGANDiscriminator	Same idea, but GauGAN adds spectral normalization
+    that look at the image at different sizes
+    Feature matching loss	                    Loss.fm_loss()	                        Yes
+    VGG loss	                                vgg_loss() from utils/VGG19.py	        Yes, both files import it
+    Weights 1 : 10 : 10 for 	                Loss.__init__()	                        Yes
+    adversarial, feature matching and VGG
+    Label map and boundary map as input 	    PatchGANDiscriminator	                Yes
+    for the discriminator
+
+    What's different in GauGAN:
+                        Pix2PixHD	                                    GauGAN  
+    Label map	        Goes in once, at the start of the generator	    Goes into every residual block, through the SPADE layers
+    Generator	        Shrinks the label map, then enlarges it again	Starts from random noise and only enlarges
+    Encoder	            3 numbers per object	                        One style for the whole image
+    Adversarial loss	LSGAN	                                        Hinge loss
+    """
     def __init__(
         self,
         spatial_size,
