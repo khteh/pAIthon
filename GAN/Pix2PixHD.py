@@ -740,6 +740,7 @@ class Pix2PixHD():
             for i in numpy.flatnonzero(rate_per_block > 0.5):
                 features.setdefault(self._ClassOf(i), []).append(feature[i])
         self._centroids = {label: KMeans(n_clusters=min(len(numpy.unique(f, axis=0)), k), random_state=0).fit(numpy.stack(f)).cluster_centers_ for label, f in features.items()}
+        # For each class, it shows how many typical styles were found, 10 at most:
         print("Clusters per class: " + ", ".join(f"{label}: {len(c)}" for label, c in sorted(self._centroids.items())))
 
     def _ClassOf(self, instance_id) -> int:
