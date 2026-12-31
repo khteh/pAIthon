@@ -323,7 +323,7 @@ class TGAN:
         self._output_dir = output_dir
         self._model_path = model_path
         self._checkpoint_path = checkpoint_path
-        assert batch_size % parts == 0, f"{bcolors.FAIL}The batch size {batch_size} can't be split into {parts} equal parts{bcolors.DEFAULT}"
+        assert batch_size % parts == 0, f"{bcolors.FAIL}The batch size {batch_size} can't be split into {parts} equal parts{bcolors.DEFAULT}" # Remove this line when PARTS = 1
         self._batch_size = batch_size
         self._parts = parts
         self._epochs = epochs
@@ -499,11 +499,14 @@ class TGAN:
             g_weights, g_other, d_weights, d_other, p_weights, p_other, g_opt, d_opt, p_opt, key = state
             key, d_key, g_key, real_key, fake_key, pair_key = jax.random.split(key, 6)
             noise = lambda k: jax.random.uniform(k, (videos.shape[0], LATENT_DIM), minval=-1, maxval=1)
+            # fakes, g_other = generator.stateless_call(g_weights, g_other, noise(d_key), training=True) # generated videos, from noise. Use this line when PARTS = 1
             fakes, g_other = generate(g_weights, g_other, noise(d_key)) # generated videos, from noise
 
             # Each discriminator learns on its own, from its own loss. They only meet in the generator's loss.
+            # d_loss, d_other, grads = gradients(discriminator_loss(discriminator), d_weights, d_other, videos, fakes) # Use this line when PARTS = 1
             d_loss, d_other, grads = mean_gradients(discriminator_loss(discriminator), d_weights, d_other, videos, fakes)
             d_weights, d_opt = self._d_optimizer.stateless_apply(d_opt, grads, d_weights)
+            # p_loss, p_other, grads = gradients(discriminator_loss(pair_discriminator), p_weights, p_other, RandomFramePairs(videos, real_key), RandomFramePairs(fakes, fake_key))  # Use this line when PARTS = 1
             p_loss, p_other, grads = mean_gradients(discriminator_loss(pair_discriminator), p_weights, p_other, RandomFramePairs(videos, real_key), RandomFramePairs(fakes, fake_key))
             p_weights, p_opt = self._p_optimizer.stateless_apply(p_opt, grads, p_weights)
 
@@ -511,8 +514,10 @@ class TGAN:
                 g_other, d_other, p_other = other
                 fakes, g_other = generator.stateless_call(g_weights, g_other, z, training=True)
                 fake, d_other = discriminator.stateless_call(d_weights, d_other, fakes, training=True)
+                # pair, p_other = pair_discriminator.stateless_call(p_weights, p_other, RandomFramePairs(fakes, pair_key), training=True) # Use this line when PARTS = 1
                 pair, p_other = pair_discriminator.stateless_call(p_weights, p_other, RandomFramePairs(fakes, pair_key[0]), training=True)
                 return self._GeneratorLoss(fake, pair), (g_other, d_other, p_other)
+            # g_loss, (g_other, d_other, p_other), grads = gradients(generator_loss, g_weights, (g_other, d_other, p_other), noise(g_key), pair_key) # Use this line when PARTS = 1
             g_loss, (g_other, d_other, p_other), grads = mean_gradients(generator_loss, g_weights, (g_other, d_other, p_other), noise(g_key), jax.random.split(pair_key, self._parts))
             g_weights, g_opt = self._g_optimizer.stateless_apply(g_opt, grads, g_weights)
             return (g_weights, g_other, d_weights, d_other, p_weights, p_other, g_opt, d_opt, p_opt, key), g_loss, d_loss, p_loss
@@ -625,7 +630,7 @@ if __name__ == "__main__":
     #   4       1.0 GB   for a larger BATCH_SIZE or more FRAMES
     # The memory grows in proportion to BATCH_SIZE / PARTS and to FRAMES. BATCH_SIZE must be a multiple of PARTS.
     # Don't make the parts too small: batch normalization uses the mean and variance of each part, and with 1 video in a part the generator learns nothing.
-    PARTS = 2
+    PARTS = 2 # Split the training batch to PARTS in order to use more frames or a larger batch.
     EPOCHS = 60 # in total. Run again with a higher number to continue the training
     STEPS_PER_EPOCH = 500
     output_dir = f"output/TGAN_{FRAMES}_frames"
