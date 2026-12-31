@@ -1,4 +1,4 @@
-import re
+import numpy, re
 from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
@@ -88,6 +88,60 @@ def PlotGANLossHistory(title, gen_losses, disc_losses, to_file: str = None, disc
     axs.tick_params(axis='x', labelsize=20) 
     # Set y-axis tick label size
     axs.tick_params(axis='y', labelsize=20)
+    to_file = to_file or HistoryPlotFile(title)
+    Path(to_file).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(to_file)
+    plt.close(fig)      # free the figure; nothing is shown
+    print(f"Saved {to_file}")
+
+def PlotGANPanels(title: str, g_losses, d_losses, g_terms=None, to_file: str = None, vgg_history=None):
+    '''
+    For GauGAN and Pix2PixHD. Plots the per-epoch losses in panels sharing the epoch axis:
+    top: the generator loss and its weighted terms (e.g. adversarial, feature matching, VGG), which add up to it;
+    middle: the discriminator loss on its own scale, so changes in it stay visible;
+    bottom, if vgg_history has any measurements: vgg on training and on validation scenes, as {"epochs": [...], "train": [...], "val": [...]} (see MeasureVGG in GauGAN.py and Pix2PixHD.py).
+    Epochs without recorded terms (from before they were logged) are left out of the term lines.
+    The figure is saved to a file, never shown, so training scripts don't stop and wait for a window to be closed.
+
+    The 2 VGG graphs measure the same thing on different photos: how much the generated images differ from the real ones. Lower is better.
+
+                                      "vgg on training scenes"                        "vgg on validation scenes"
+    Photos, Pix2PixHD                 All 2,975 training scenes, mirrored at random   All 500 validation scenes
+    Photos, GauGAN                    500 of the training scenes, not mirrored        All 500 validation scenes
+    Does the model learn from them?   Yes                                             No, it never trains on them
+    Measured, Pix2PixHD               During the epoch, as the average                At each checkpoint
+    Measured, GauGAN                  At each checkpoint                              At each checkpoint
+
+    How to read the two lines together
+    "vgg on training scenes"   "vgg on validation scenes"   What it means
+    Falls                      Falls                        The model is really getting better
+    Falls                      Flat or rising               It's memorizing the training photos and no longer gets better at new scenes
+    '''
+    epochs = range(1, len(g_losses) + 1)
+    has_vgg = bool(vgg_history and vgg_history["epochs"])
+    fig, axes = plt.subplots(3 if has_vgg else 2, 1, sharex=True, constrained_layout=True, figsize=(20, 20 if has_vgg else 14),
+                             height_ratios=[2, 1, 1] if has_vgg else [2, 1])
+    ax_g, ax_d = axes[:2]
+    fig.suptitle(title, fontsize=22, fontweight="bold")
+    ax_g.plot(epochs, g_losses, 'b', linewidth=2.5, label='Generator loss (total)')
+    for name, values in (g_terms or {}).items():
+        values = [numpy.nan if v is None else v for v in values]
+        if not all(numpy.isnan(values)):
+            ax_g.plot(epochs, values, linewidth=1.5, label=name.replace("_", " "))
+    ax_g.set_ylabel("Generator", fontsize=20)
+    ax_g.legend(fontsize='x-large')
+    ax_d.plot(epochs, d_losses, 'r', linewidth=2.5, label='Discriminator loss')
+    ax_d.set_ylabel("Discriminator", fontsize=20)
+    ax_d.legend(fontsize='x-large')
+    if has_vgg:
+        axes[2].plot(vgg_history["epochs"], vgg_history["train"], 'b-o', linewidth=2.5, label='vgg on training scenes')
+        axes[2].plot(vgg_history["epochs"], vgg_history["val"], 'r-o', linewidth=2.5, label='vgg on validation scenes')
+        axes[2].set_ylabel("VGG", fontsize=20)
+        axes[2].legend(fontsize='x-large')
+    axes[-1].set_xlabel("Epoch", fontsize=20)
+    axes[-1].xaxis.set_major_locator(MaxNLocator(integer=True)) # Whole epochs only
+    for ax in axes:
+        ax.tick_params(axis='both', labelsize=20)
     to_file = to_file or HistoryPlotFile(title)
     Path(to_file).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(to_file)

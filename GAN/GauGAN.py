@@ -22,9 +22,7 @@ from .CityscapesDataGenerator import GauGANCityscapeDataGenerator, ColouriseLabe
 from utils.Image import show_tensor_images
 from utils.GPU import InitializeGPU, UseCPU
 from utils.VGG19 import VGG19Features, vgg_loss, TORCHVISION_VGG19
-from utils.TrainingMetricsPlot import HistoryPlotFile # importing it also sets the shared ggplot style
-import matplotlib.pyplot as plt
-from matplotlib.ticker import MaxNLocator
+from utils.TrainingMetricsPlot import PlotGANPanels # importing it also sets the shared ggplot style
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
@@ -34,46 +32,6 @@ BEST_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint_best.npz")   # 
 G_LOSS_TERMS = ("adversarial", "feature_matching", "vgg", "kl")
 VAL_DIRS = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
 
-def PlotGauGANHistory(g_losses, d_losses, g_terms=None, to_file: str = None, vgg_history=None):
-    '''
-    Plots the per-epoch losses in panels sharing the epoch axis:
-    top: the generator loss and its weighted terms (adversarial, feature matching, VGG, KL), which add up to it;
-    middle: the discriminator loss on its own scale, so changes in it stay visible;
-    bottom, if vgg_history has any measurements: vgg on training and on validation scenes (see GauGANApp.MeasureVGG).
-    Epochs without recorded terms (from before they were logged) are left out of the term lines.
-    The figure is saved to a file, never shown, so training scripts don't stop and wait for a window to be closed.
-    '''
-    epochs = range(1, len(g_losses) + 1)
-    has_vgg = bool(vgg_history and vgg_history["epochs"])
-    fig, axes = plt.subplots(3 if has_vgg else 2, 1, sharex=True, constrained_layout=True, figsize=(20, 20 if has_vgg else 14),
-                             height_ratios=[2, 1, 1] if has_vgg else [2, 1])
-    ax_g, ax_d = axes[:2]
-    fig.suptitle("GauGAN", fontsize=22, fontweight="bold")
-    ax_g.plot(epochs, g_losses, 'b', linewidth=2.5, label='Generator loss (total)')
-    for name, values in (g_terms or {}).items():
-        values = [numpy.nan if v is None else v for v in values]
-        if not all(numpy.isnan(values)):
-            ax_g.plot(epochs, values, linewidth=1.5, label=name.replace("_", " "))
-    ax_g.set_ylabel("Generator", fontsize=20)
-    ax_g.legend(fontsize='x-large')
-    ax_d.plot(epochs, d_losses, 'r', linewidth=2.5, label='Discriminator loss')
-    ax_d.set_ylabel("Discriminator", fontsize=20)
-    ax_d.legend(fontsize='x-large')
-    if has_vgg:
-        axes[2].plot(vgg_history["epochs"], vgg_history["train"], 'b-o', linewidth=2.5, label='vgg on training scenes')
-        axes[2].plot(vgg_history["epochs"], vgg_history["val"], 'r-o', linewidth=2.5, label='vgg on validation scenes')
-        axes[2].set_ylabel("VGG", fontsize=20)
-        axes[2].legend(fontsize='x-large')
-    axes[-1].set_xlabel("Epoch", fontsize=20)
-    axes[-1].xaxis.set_major_locator(MaxNLocator(integer=True)) # Whole epochs only
-    for ax in axes:
-        ax.tick_params(axis='both', labelsize=20)
-    to_file = to_file or HistoryPlotFile("GauGAN")
-    os.makedirs(os.path.dirname(to_file) or ".", exist_ok=True)
-    fig.savefig(to_file)
-    plt.close(fig)      # free the figure; nothing is shown
-    print(f"Saved {to_file}")
-
 def PlotCheckpointHistory(checkpoint_path: str = DEFAULT_CHECKPOINT, to_file: str = None):
     '''
     Plots the per-epoch generator and discriminator losses stored in a training checkpoint.
@@ -82,7 +40,7 @@ def PlotCheckpointHistory(checkpoint_path: str = DEFAULT_CHECKPOINT, to_file: st
     with numpy.load(checkpoint_path) as data:
         meta = json.loads(str(data["meta"]))
     print(f"{checkpoint_path}: {meta['epochs_done']} epochs done, step {meta['cur_step']}")
-    PlotGauGANHistory(meta["g_losses"], meta["d_losses"], meta.get("g_terms"), to_file=to_file, vgg_history=meta.get("vgg_history"))
+    PlotGANPanels("GauGAN", meta["g_losses"], meta["d_losses"], meta.get("g_terms"), to_file=to_file, vgg_history=meta.get("vgg_history"))
     return meta
 
 class SpectralNorm(SpectralNormalization):
@@ -864,7 +822,7 @@ class GauGANApp():
         print(f"Saved checkpoint after {epochs_done} epochs to {self._checkpoint_path}")
         if g_losses:
             # Keep the loss plot as current as the checkpoint, so it exists also when training is stopped early
-            PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
+            PlotGANPanels("GauGAN", g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
         if self._val_path:
             self.SampleValidation(to_file=os.path.join(self._output_dir, f"GauGAN_val_epoch{epochs_done:03d}.png"))
 
@@ -1013,7 +971,7 @@ class GauGANApp():
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
                     raise KeyboardInterrupt
-        PlotGauGANHistory(g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
+        PlotGANPanels("GauGAN", g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
         return g_losses, d_losses, g_terms
 
     def Generate(self, label_map, x=None):

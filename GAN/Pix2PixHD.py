@@ -22,7 +22,7 @@ from keras.optimizers import Adam
 from keras.utils import plot_model
 from .CityscapesDataGenerator import Pix2PixCityscapeDataGenerator, ColouriseLabels
 from utils.GPU import InitializeGPU
-from utils.TrainingMetricsPlot import PlotGANLossHistory
+from utils.TrainingMetricsPlot import PlotGANPanels
 from utils.VGG19 import VGG19Features, vgg_loss
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
@@ -720,12 +720,11 @@ class Pix2PixHD():
         return history
 
     def PlotHistory(self, history):
-        ''' The three terms add up to the generator loss. The validation scenes are only measured at the checkpoints: the line connects those points. '''
-        more_losses = {"Adversarial": history["adversarial"], "Feature matching": history["feature_matching"], "VGG": history["vgg"]}
-        if history.get("val_vgg"):
-            more_losses["VGG, validation scenes"] = numpy.interp(range(1, len(history["vgg"]) + 1), history["val_epochs"], history["val_vgg"], left=numpy.nan, right=numpy.nan)
-        PlotGANLossHistory(f"Pix2PixHD, phase {self._phase}", history["generator"], history["discriminator"], to_file=os.path.join(self._output_dir, f"{self._Name(self._phase)}_history.png"),
-                           more_losses=more_losses)
+        ''' The VGG panel compares the scenes at the checkpoints, the only epochs in which the validation scenes are measured '''
+        epochs = history.get("val_epochs", [])
+        PlotGANPanels(f"Pix2PixHD, phase {self._phase}", history["generator"], history["discriminator"], {name: history[name] for name in Loss.TERMS},
+                      to_file=os.path.join(self._output_dir, f"{self._Name(self._phase)}_history.png"),
+                      vgg_history={"epochs": epochs, "train": [history["vgg"][epoch - 1] for epoch in epochs], "val": history.get("val_vgg", [])})
 
     def _ToUint8(self, images):
         return numpy.clip((numpy.asarray(images) + 1) * 127.5 + 0.5, 0, 255).astype(numpy.uint8)
