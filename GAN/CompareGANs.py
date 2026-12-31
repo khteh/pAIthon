@@ -219,11 +219,18 @@ def IntersectionOverUnionTest():
     assert numpy.isnan(iou).sum() == 16, f"{bcolors.FAIL}Classes that don't occur must be NaN: {iou}{bcolors.DEFAULT}"
     print(f"{bcolors.OKGREEN}All tests passed!{bcolors.DEFAULT}")
 
-def RealFeatures(inception, path, indices, spatial_size, classes:int, segmenter = None):
-    ''' Returns the features of the photos and, with a segmenter, the confusion matrix '''
+def RealFeatures(inception, path, indices, spatial_size, classes:int, name:str, segmenter = None):
+    ''' 
+    Returns the features of the photos and, with a segmenter, the confusion matrix 
+                Photos	                Used for
+    First bar	500 validation photos	The reference for all FID values, and the row "Real validation photos" in the mIoU table
+    Second bar	500 training photos	    The row "Real training photos" in the FID table    
+    
+    The second one runs faster, because SegFormer isn't used there: it was trained with these very photos, so their mIoU would be misleading.
+    '''
     dataset = GauGANCityscapeDataGenerator(path, img_size=spatial_size, n_classes=classes, batch_size=1, shuffle=False)
     features, confusion = [], 0
-    for i in tqdm(indices(len(dataset)), desc="Real photos"):
+    for i in tqdm(indices(len(dataset)), desc=f"Real {name} photos"):
         photo, labels = dataset[int(i)]
         features.append(inception(photo))
         if segmenter:
@@ -279,10 +286,10 @@ def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pi
     inception = InceptionFeatures()
     pix2pix = pix2pix or Pix2PixHD(TRAIN_DIRS, VAL_DIRS)
     spatial_size = (pix2pix._widths[0] // 2, pix2pix._widths[0])
-    real, real_confusion = RealFeatures(inception, VAL_DIRS, lambda n: range(min(scenes, n)), spatial_size, pix2pix._classes, segmenter)
+    real, real_confusion = RealFeatures(inception, VAL_DIRS, lambda n: range(min(scenes, n)), spatial_size, pix2pix._classes, "validation", segmenter)
     scenes = len(real)
     # As many training photos, spread evenly over the cities. No mIoU for them: SegFormer was trained with these very photos
-    training, _ = RealFeatures(inception, TRAIN_DIRS, lambda n: numpy.linspace(0, n - 1, min(scenes, n)).round().astype(int), spatial_size, pix2pix._classes)
+    training, _ = RealFeatures(inception, TRAIN_DIRS, lambda n: numpy.linspace(0, n - 1, min(scenes, n)).round().astype(int), spatial_size, pix2pix._classes, "training")
     rows = [("Real training photos", "", [FrechetInceptionDistance(training, real)], []), ("Real validation photos", "", [], [real_confusion])]
     if os.path.exists(gaugan_checkpoint):
         with numpy.load(gaugan_checkpoint) as data:
