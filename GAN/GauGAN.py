@@ -468,22 +468,19 @@ class GauGAN(Model):
     2. z is computed from mu, logvar and random numbers. No network is involved in this step.
     3. The generator takes z and the label map, and outputs the image.
 
-    Idea from Pix2PixHD	                        Where in GauGAN.py	                    The same as Pix2PixHD?
-    Several discriminators 	                    Discriminator, PatchGANDiscriminator	Same idea, but GauGAN adds spectral normalization
-    that look at the image at different sizes
-    Feature matching loss	                    Loss.fm_loss()	                        Yes
-    VGG loss	                                vgg_loss() from utils/VGG19.py	        Yes, both files import it
-    Weights 1 : 10 : 10 for 	                Loss.__init__()	                        Yes
-    adversarial, feature matching and VGG
-    Label map and boundary map as input 	    PatchGANDiscriminator	                Yes
-    for the discriminator
+    Idea from Pix2PixHD                                                Where in GauGAN.py                     The same as Pix2PixHD?
+    Several discriminators that look at the image at different sizes   Discriminator, PatchGANDiscriminator   Same idea, but GauGAN adds spectral normalization
+    Feature matching loss                                              Loss.fm_loss()                         Yes
+    VGG loss                                                           vgg_loss() from utils/VGG19.py         Yes, both files import it
+    Weights 1 : 10 : 10 for adversarial, feature matching and VGG      Loss.__init__()                        Yes
+    Label map and boundary map as input for the discriminator          PatchGANDiscriminator                  Yes
 
     What's different in GauGAN:
-                        Pix2PixHD	                                    GauGAN  
-    Label map	        Goes in once, at the start of the generator	    Goes into every residual block, through the SPADE layers
-    Generator	        Shrinks the label map, then enlarges it again	Starts from random noise and only enlarges
-    Encoder	            3 numbers per object	                        One style for the whole image
-    Adversarial loss	LSGAN	                                        Hinge loss
+                       Pix2PixHD                                       GauGAN
+    Label map          Goes in once, at the start of the generator     Goes into every residual block, through the SPADE layers
+    Generator          Shrinks the label map, then enlarges it again   Starts from random noise and only enlarges
+    Encoder            3 numbers per object                            One style for the whole image
+    Adversarial loss   LSGAN                                           Hinge loss
     """
     def __init__(
         self,

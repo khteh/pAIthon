@@ -352,15 +352,12 @@ class Pix2PixHD():
     The sizes are set by PHASE1_WIDTH or --width. The file names contain the size, so a training at another size starts from scratch without overwriting this one.
     Synthesizes high-resolution images from semantic label maps. Pix2PixHD improves upon Pix2Pix via multiscale architecture, improved adversarial loss, and instance maps.
 
-    Idea from Pix2PixHD	                        Where in GauGAN.py	                    The same as Pix2PixHD?
-    Several discriminators 	                    Discriminator, PatchGANDiscriminator	Same idea, but GauGAN adds spectral normalization
-    that look at the image at different sizes
-    Feature matching loss	                    Loss.fm_loss()	                        Yes
-    VGG loss	                                vgg_loss() from utils/VGG19.py	        Yes, both files import it
-    Weights 1 : 10 : 10 for 	                Loss.__init__()	                        Yes
-    adversarial, feature matching and VGG
-    Label map and boundary map as input 	    PatchGANDiscriminator	                Yes
-    for the discriminator
+    Idea from Pix2PixHD                                                Where in GauGAN.py                     The same as Pix2PixHD?
+    Several discriminators that look at the image at different sizes   Discriminator, PatchGANDiscriminator   Same idea, but GauGAN adds spectral normalization
+    Feature matching loss                                              Loss.fm_loss()                         Yes
+    VGG loss                                                           vgg_loss() from utils/VGG19.py         Yes, both files import it
+    Weights 1 : 10 : 10 for adversarial, feature matching and VGG      Loss.__init__()                        Yes
+    Label map and boundary map as input for the discriminator          PatchGANDiscriminator                  Yes
     """
     _rgb_channels:int = 3
     _features:int = 3                   # number of channels of the encoder's feature map
