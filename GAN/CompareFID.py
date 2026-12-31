@@ -1,23 +1,30 @@
 """
-Compares GauGAN and Pix2PixHD with the Fréchet Inception Distance (FID) on the Cityscapes validation scenes, with the weights in their checkpoints.
+Compares GauGAN and Pix2PixHD with the Fréchet Inception Distance (FID) and the mean Intersection over Union (mIoU) on the Cityscapes validation scenes, with the weights in their checkpoints.
 Nothing is trained and no checkpoint changes. Run it from the repo folder:
 
     python -m GAN.CompareFID          on the GPU. Not while a training is running: both need the GPU memory
-    python -m GAN.CompareFID --cpu    on the CPU, slower, but also possible during a training
+    python -m GAN.CompareFID --cpu --fid-only    on the CPU, also possible during a training. The mIoU would take many hours there
 
 How it works: InceptionV3, a network trained to recognise objects in photos, turns every image into 2,048 numbers (features). The FID is the distance between
 the features of the generated images and those of the real photos of the same scenes: how far apart their averages are, and how differently they vary.
 0 would mean identical. Lower is better.
+The mIoU checks something else: whether the images show what the label map asks for. SegFormer, a network trained to recognise the class of every pixel in Cityscapes photos,
+draws a label map of each generated image, and that is compared with the label map the image was generated from. Per class, for example car:
+    IoU = pixels that are car in both maps / pixels that are car in at least one of them
+The mIoU is the mean over the 19 classes that Cityscapes uses for scoring. 100% would be perfect. Higher is better.
 
 What to keep in mind:
 - The images are generated without the photo: GauGAN gets the label map and random noise, Pix2PixHD the label map, the instance map and randomly chosen cluster features.
 - Compare only the numbers in this table with each other, not with published FIDs. Those use a different version of InceptionV3's weights, usually larger images,
   and the FID is always too high with few images. That affects all rows here in the same way, because all of them use the same number of images.
 - The first row shows what real photos reach: photos of the training scenes against those of the validation scenes. A model can hardly get below it.
+- The mIoU has a row for the real validation photos instead. It shows what SegFormer reaches with real photos of this small size. A model can hardly get above it.
+- SegFormer was trained with sharp, large photos. Small things like poles and traffic lights get low values here, in the real photos too.
 """
 import argparse, gc, json, os
 os.environ["KERAS_BACKEND"] = "jax" # GauGAN and Pix2PixHD need JAX. The backend must be chosen before anything imports keras.
 import numpy
+import keras_hub
 from keras import ops
 from keras.applications import InceptionV3
 from tqdm import tqdm
@@ -31,6 +38,9 @@ from numpy.random import Generator, PCG64DXSM
 
 TRAIN_DIRS = ["data/CityScapes/leftImg8bit/train", "data/CityScapes/gtFine/train"]
 VAL_DIRS = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
+# The 19 classes that Cityscapes uses for scoring: label id -> name, in the order in which SegFormer numbers them (0 = road ... 18 = bicycle)
+SCORED_CLASSES = {7: "road", 8: "sidewalk", 11: "building", 12: "wall", 13: "fence", 17: "pole", 19: "traffic light", 20: "traffic sign", 21: "vegetation", 22: "terrain",
+                  23: "sky", 24: "person", 25: "rider", 26: "car", 27: "truck", 28: "bus", 31: "train", 32: "motorcycle", 33: "bicycle"}
 SEEDS = (0, 1) # Every scene is generated once per seed, each time with other random styles. The two FIDs show how much chance matters
 """
 Cityscapes photos are split into folders by city, and no city is in both the training and validation:
@@ -82,17 +92,44 @@ Pix2PixHD: for every object, one of up to 10 typical styles of its class, picked
            CompareFID.Pix2PixHDFeatures calls Pix2PixHD.ClusterFeatures:
 
 GauGAN paper (https://arxiv.org/abs/1903.07291):
-The authors trained both models on Cityscapes themselves and measured the FID:
-	        FID in the paper
-GauGAN	    71.8
-Pix2PixHD	95.0
+The GauGAN paper (whose authors call their method SPADE) also tested two older methods.
+Their results on Cityscapes:
 
-	                                    Paper	                                        Your script
+Method	    FID (lower is better)	mIoU (higher is better)
+CRN	        104.7	                52.4
+Pix2PixHD	95.0	                58.3
+GauGAN	    71.8	                62.3
+SIMS	    49.7	                47.2
+
+- FID measures how similar the generated images are to real photos overall.
+- mIoU measures how well they match the label map: does a car appear where the map says "car"?
+
+mIoU vs FID:
+        Question	                                    Needs
+FID	    Do the images look like real photos overall?	The real photos
+mIoU	Is a car where the label map says "car"?	    The label map
+
+How mIoU works:
+label map -> GauGAN or Pix2PixHD -> generated image -> segmentation network -> predicted label map
+    |                                                                                   |
+    +------------------------------ compare the two ------------------------------------+
+    
+	                                    Paper	                                        CompareFID.py
 Image size	                            512 x 256	                                    256 x 128
 InceptionV3, which judges the images	Most likely the version commonly used for FID	Keras' version, with different weights
 GauGAN's size	                        Full	                                        Half the channels, to fit your GPU
 
-The first two rows change the measurement itself. It's like measuring with two different rulers:
+The first two rows change the measurement itself. It's like measuring with two different rulers.
+
+The steps:
+image -> resize to 299 x 299 -> InceptionV3 -> 2,048 numbers -> FID formula
+           (1) differs           (2) differs                    (3) number of images
+	                        What it is	                                        Paper	                                    CompareFID.py
+1. Image size	            InceptionV3 always gets 299 x 299 pixels, 	        From 512 x 256	                            From 256 x 128, so the enlarged images are blurrier
+                            so every image is resized first
+2. InceptionV3's weights	The network that turns each image into              Most likely the version                     Keras' version
+                            2,048 numbers. Other weights give other numbers     commonly used for FID
+3. Number of images	        With few images, the FID always comes out too high	Probably the same 500 validation scenes	    500
 """
 def FrechetInceptionDistance(x, y) -> float:
     '''
@@ -129,12 +166,72 @@ class InceptionFeatures():
     def __call__(self, images):
         return self._model.predict_on_batch(ops.image.resize(images, (299, 299), interpolation="bilinear")) # compiled, unlike a plain call
 
-def RealFeatures(inception, path, indices, spatial_size, classes:int):
-    dataset = GauGANCityscapeDataGenerator(path, img_size=spatial_size, n_classes=classes, batch_size=1, shuffle=False)
-    return numpy.concatenate([inception(dataset[int(i)][0]) for i in tqdm(indices(len(dataset)), desc="Real photos")])
+class Segmenter():
+    '''
+    Images (B, H, W, 3) in [-1, 1], twice as wide as high -> the class of each pixel (B, H, W), as a position in SCORED_CLASSES.
+    SegFormer B2, trained on the Cityscapes photos and label maps by others. It takes 1024 x 1024 images,
+    so every image is enlarged to 2048 x 1024, the size of the original photos, and its left and right halves are done one after the other.
+    '''
+    SIZE = 1024
+    MEAN, STD = numpy.array([0.485, 0.456, 0.406], "float32"), numpy.array([0.229, 0.224, 0.225], "float32") # of the ImageNet photos, for colours from 0 to 1
 
-def GauGANFeatures(inception, scenes:int, classes:int, checkpoint:str = DEFAULT_CHECKPOINT):
-    ''' Returns the features, one array per seed, and the number of epochs the model was trained. '''
+    def __init__(self, model = None):
+        self._model = model or keras_hub.models.SegFormerImageSegmenter.from_preset("segformer_b2_cityscapes_1024", preprocessor=None) # downloaded once
+
+    def __call__(self, images):
+        factor = self.SIZE // images.shape[1]
+        assert images.shape[2] == 2 * images.shape[1] and factor * images.shape[1] == self.SIZE, f"{bcolors.FAIL}Can't enlarge images of shape {images.shape} to 2048 x 1024{bcolors.DEFAULT}"
+        large = ops.image.resize((images + 1) / 2, (self.SIZE, 2 * self.SIZE), interpolation="bilinear")
+        large = (large - self.MEAN) / self.STD
+        scores = [ops.average_pool(self._model.predict_on_batch(half), factor, strides=factor) for half in (large[:, :, :self.SIZE], large[:, :, self.SIZE:])] # back to the size of the images
+        return numpy.asarray(ops.argmax(ops.concatenate(scores, axis=2), axis=-1))
+
+def ConfusionMatrix(labels, predicted):
+    '''
+    Counts the pixels for every pair of classes: row = class in the label map, column = class that the segmenter sees. Pixels of the other classes in the label map are left out, as Cityscapes does.
+    labels: one-hot label maps (B, H, W, 35 or more), as from the data generators
+    predicted: (B, H, W), as from Segmenter
+    '''
+    ids = numpy.array(list(SCORED_CLASSES))
+    truth = numpy.asarray(labels)[..., ids]
+    scored = truth.max(axis=-1) > 0
+    n = len(ids)
+    return numpy.bincount(truth.argmax(axis=-1)[scored] * n + predicted[scored], minlength=n * n).reshape(n, n)
+
+def IntersectionOverUnion(confusion):
+    '''
+    Per class, in percent: pixels that are the class in both maps / pixels that are the class in at least one of them. NaN for a class that occurs in neither.
+    The mIoU is the mean of these numbers, without the NaN.
+    '''
+    both = numpy.diag(confusion)
+    at_least_one = confusion.sum(axis=0) + confusion.sum(axis=1) - both
+    return numpy.where(at_least_one > 0, 100 * both / numpy.maximum(at_least_one, 1), numpy.nan)
+
+def IntersectionOverUnionTest():
+    ''' 6 pixels: road is right in 2 of the 3 road pixels, the third is taken for sidewalk. The 2 sidewalk pixels are right. The pole pixel is taken for road. '''
+    print(f"\n=== {IntersectionOverUnionTest.__name__} ===")
+    labels = numpy.eye(35)[[7, 7, 7, 8, 8, 17, 0]].reshape(1, 1, 7, 35) # and 1 pixel of class 0, which isn't scored
+    iou = IntersectionOverUnion(ConfusionMatrix(labels, numpy.array([[[0, 0, 1, 1, 1, 0, 5]]])))
+    names = list(SCORED_CLASSES.values())
+    # road: 2 pixels in both maps, 4 in at least one. Sidewalk: 2 in both, 3 in at least one. Pole: 0 in both, 1 in at least one
+    for name, expected in (("road", 100 * 2 / 4), ("sidewalk", 100 * 2 / 3), ("pole", 0)):
+        assert numpy.isclose(iou[names.index(name)], expected), f"{bcolors.FAIL}{name}: expected {expected}, got {iou[names.index(name)]}{bcolors.DEFAULT}"
+    assert numpy.isnan(iou).sum() == 16, f"{bcolors.FAIL}Classes that don't occur must be NaN: {iou}{bcolors.DEFAULT}"
+    print(f"{bcolors.OKGREEN}All tests passed!{bcolors.DEFAULT}")
+
+def RealFeatures(inception, path, indices, spatial_size, classes:int, segmenter = None):
+    ''' Returns the features of the photos and, with a segmenter, the confusion matrix '''
+    dataset = GauGANCityscapeDataGenerator(path, img_size=spatial_size, n_classes=classes, batch_size=1, shuffle=False)
+    features, confusion = [], 0
+    for i in tqdm(indices(len(dataset)), desc="Real photos"):
+        photo, labels = dataset[int(i)]
+        features.append(inception(photo))
+        if segmenter:
+            confusion = confusion + ConfusionMatrix(labels, segmenter(photo))
+    return numpy.concatenate(features), confusion
+
+def GauGANFeatures(inception, segmenter, scenes:int, classes:int, checkpoint:str = DEFAULT_CHECKPOINT):
+    ''' Returns the features and the confusion matrices, one of each per seed, and the number of epochs the model was trained. '''
     with numpy.load(checkpoint) as data:
         config = json.loads(str(data["meta"]))["config"]
     # The training settings (batch size, learning rate, ...) don't matter here: nothing is trained
@@ -144,65 +241,87 @@ def GauGANFeatures(inception, scenes:int, classes:int, checkpoint:str = DEFAULT_
     epochs = app.LoadCheckpoint()[0]
     dataset = GauGANCityscapeDataGenerator(VAL_DIRS, img_size=tuple(config["spatial_size"]), n_classes=classes, batch_size=1, shuffle=False)
     noise = [numpy.random.default_rng(seed).standard_normal((scenes, 1, config["z_dim"])).astype("float32") for seed in SEEDS]
-    features = [[] for _ in SEEDS]
+    features, confusions = [[] for _ in SEEDS], [0 for _ in SEEDS]
     for i in tqdm(range(scenes), desc="GauGAN"):
         labels = dataset[i][1]
         for s in range(len(SEEDS)):
-            features[s].append(inception(app._gaugan.generate(noise[s][i], labels, training=False)))
-    return [numpy.concatenate(f) for f in features], epochs
+            image = app._gaugan.generate(noise[s][i], labels, training=False)
+            features[s].append(inception(image))
+            if segmenter:
+                confusions[s] = confusions[s] + ConfusionMatrix(labels, segmenter(image))
+    return [numpy.concatenate(f) for f in features], confusions, epochs
 
-def Pix2PixHDFeatures(inception, scenes:int, app, phase:int):
-    ''' Returns the features, one array per seed, and the number of epochs the phase was trained. '''
+def Pix2PixHDFeatures(inception, segmenter, scenes:int, app, phase:int):
+    ''' Returns the features and the confusion matrices, one of each per seed, and the number of epochs the phase was trained. '''
     app.BuildModel(phase)
     epochs = app.LoadCheckpoint()[0] # load the trained weights
     app.ClusterFeatures() # defined in Pix2PixHD.py: works out the typical styles
     dataset = app._Dataset(VAL_DIRS, 1, shuffle=False)
-    features = []
+    features, confusions = [], []
     for seed in SEEDS:
         pix2pix_module.rng = Generator(PCG64DXSM(seed)) # _SampleFeatures chooses the clusters with it
-        rows = []
+        rows, confusion = [], 0
         for i in tqdm(range(scenes), desc=f"Pix2PixHD phase {phase}, seed {seed}"):
             _, labels, inst, bounds = dataset[i]
             image = app._generator(ops.concatenate((labels, bounds, app._SampleFeatures(inst)), axis=-1))
             if phase == 2: # Shrunk to phase 1's size, so that all images in the table have the same
                 image = ops.average_pool(image, (2, 2), strides=(2, 2))
+                labels = labels[:, ::2, ::2]
             rows.append(inception(image))
+            if segmenter:
+                confusion = confusion + ConfusionMatrix(labels, segmenter(image))
         features.append(numpy.concatenate(rows))
-    return features, epochs
+        confusions.append(confusion)
+    return features, confusions, epochs
 
-def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pix = None):
+def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pix = None, segmenter = None):
+    ''' segmenter: None leaves out the mIoU. Returns the rows of the table: (name, epochs, FID per seed, confusion matrix per seed) '''
     inception = InceptionFeatures()
     pix2pix = pix2pix or Pix2PixHD(TRAIN_DIRS, VAL_DIRS)
     spatial_size = (pix2pix._widths[0] // 2, pix2pix._widths[0])
-    real = RealFeatures(inception, VAL_DIRS, lambda n: range(min(scenes, n)), spatial_size, pix2pix._classes)
+    real, real_confusion = RealFeatures(inception, VAL_DIRS, lambda n: range(min(scenes, n)), spatial_size, pix2pix._classes, segmenter)
     scenes = len(real)
-    # As many training photos, spread evenly over the cities
-    training = RealFeatures(inception, TRAIN_DIRS, lambda n: numpy.linspace(0, n - 1, min(scenes, n)).round().astype(int), spatial_size, pix2pix._classes)
-    rows = [("Real training photos", "", [FrechetInceptionDistance(training, real)])]
+    # As many training photos, spread evenly over the cities. No mIoU for them: SegFormer was trained with these very photos
+    training, _ = RealFeatures(inception, TRAIN_DIRS, lambda n: numpy.linspace(0, n - 1, min(scenes, n)).round().astype(int), spatial_size, pix2pix._classes)
+    rows = [("Real training photos", "", [FrechetInceptionDistance(training, real)], []), ("Real validation photos", "", [], [real_confusion])]
     if os.path.exists(gaugan_checkpoint):
         with numpy.load(gaugan_checkpoint) as data:
             size = tuple(json.loads(str(data["meta"]))["config"]["spatial_size"])
         if size == spatial_size:
-            features, epochs = GauGANFeatures(inception, scenes, pix2pix._classes, gaugan_checkpoint)
-            rows.append(("GauGAN", epochs, [FrechetInceptionDistance(f, real) for f in features]))
+            features, confusions, epochs = GauGANFeatures(inception, segmenter, scenes, pix2pix._classes, gaugan_checkpoint)
+            rows.append(("GauGAN", epochs, [FrechetInceptionDistance(f, real) for f in features], confusions))
             gc.collect() # Frees GauGAN's GPU memory
         else:
             print(f"GauGAN left out: its images are {size}, Pix2PixHD's {spatial_size} (height, width)")
     for phase in (1, 2):
         if pix2pix.EpochsDone(phase):
-            features, epochs = Pix2PixHDFeatures(inception, scenes, pix2pix, phase)
-            rows.append((f"Pix2PixHD, phase {phase}", epochs, [FrechetInceptionDistance(f, real) for f in features]))
-    print(f"\nFID against the real photos of {scenes} validation scenes, {spatial_size[1]} x {spatial_size[0]}. Lower is better.")
+            features, confusions, epochs = Pix2PixHDFeatures(inception, segmenter, scenes, pix2pix, phase)
+            rows.append((f"Pix2PixHD, phase {phase}", epochs, [FrechetInceptionDistance(f, real) for f in features], confusions))
+    size_text = f"{scenes} validation scenes, {spatial_size[1]} x {spatial_size[0]}"
+    print(f"\nFID against the real photos of {size_text}. Lower is better.")
     print(f"{'Images':<24}{'Epochs':>8}" + "".join(f"{f'FID, seed {seed}':>14}" for seed in SEEDS))
-    for name, epochs, fids in rows:
-        print(f"{name:<24}{epochs:>8}" + "".join(f"{fid:>14.1f}" for fid in fids))
+    for name, epochs, fids, _ in rows:
+        if fids:
+            print(f"{name:<24}{epochs:>8}" + "".join(f"{fid:>14.1f}" for fid in fids))
+    if segmenter:
+        rows_with_iou = [(name, epochs, [IntersectionOverUnion(c) for c in confusions]) for name, epochs, _, confusions in rows if confusions]
+        print(f"\nmIoU against the label maps of {size_text}, in percent. Higher is better.")
+        print(f"{'Images':<24}{'Epochs':>8}" + "".join(f"{f'mIoU, seed {seed}':>14}" for seed in SEEDS))
+        for name, epochs, ious in rows_with_iou:
+            print(f"{name:<24}{epochs:>8}" + "".join(f"{numpy.nanmean(iou):>14.1f}" for iou in ious))
+        print("\nIoU per class, in percent, seed 0. nan: the class doesn't occur")
+        print(f"{'Class':<16}" + "".join(f"{name:>24}" for name, _, _ in rows_with_iou))
+        for c, name in enumerate(SCORED_CLASSES.values()):
+            print(f"{name:<16}" + "".join(f"{ious[0][c]:>24.1f}" for _, _, ious in rows_with_iou))
     return rows
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare GauGAN and Pix2PixHD with the Fréchet Inception Distance (FID).")
+    parser = argparse.ArgumentParser(description="Compare GauGAN and Pix2PixHD with the Fréchet Inception Distance (FID) and the mean Intersection over Union (mIoU).")
     parser.add_argument("--cpu", action="store_true", help="run on the CPU: slower, but possible while a training uses the GPU")
     parser.add_argument("--scenes", type=int, default=500, help="number of validation scenes (default 500: all). Only compare results with the same number")
+    parser.add_argument("--fid-only", action="store_true", help="leave out the mIoU, which takes most of the time")
     args = parser.parse_args()
     UseCPU() if args.cpu else InitializeGPU()
     FrechetInceptionDistanceTest()
-    Compare(args.scenes)
+    IntersectionOverUnionTest()
+    Compare(args.scenes, segmenter=None if args.fid_only else Segmenter())
