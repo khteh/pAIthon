@@ -1,4 +1,4 @@
-import os, time, json, gc
+import os, time, json, gc, shutil
 # Pix2PixHD's training step is written for JAX (jax.value_and_grad, jax.jit). The backend must be chosen before anything imports keras.
 os.environ["KERAS_BACKEND"] = "jax"
 # Share of GPU memory JAX reserves up front (utils.GPU.InitializeGPU's default is 0.75), as in GauGAN. An exported value wins.
@@ -362,6 +362,14 @@ class Pix2PixHD():
     _rgb_channels:int = 3
     _features:int = 3                   # number of channels of the encoder's feature map
     _state_groups = ("generator", "discriminator", "model_state", "g_optimizer", "d_optimizer")
+    _train_step = None
+    _vgg_step = None
+    _state_vars = None
+    _encoder = None
+    _generator = None
+    _discriminator = None
+    _g_optimizer = None
+    _d_optimizer = None
     def __init__(self, train_path, val_path, output_dir:str = OUTPUT_DIR, checkpoint_dir:str = "checkpoints", classes:int = 35, width:int = PHASE1_WIDTH, base_channels:int = BASE_CHANNELS,
                  batch_size:int = BATCH_SIZE, betas=(0.5, 0.999), decay_after:int = 100, learning_rate:float = 0.0002, n_val_samples:int = 8, **vgg_args):
         self._train_path = train_path   # a folder, or a list of folders, of Cityscapes images + gtFine label and instance maps
@@ -387,15 +395,15 @@ class Pix2PixHD():
         ''' e.g. phase1_256x128: the start of every file name '''
         return f"phase{phase}_{self._widths[phase - 1]}x{self._widths[phase - 1] // 2}"
 
-    def CheckpointPath(self, phase:int) -> str:
-        return os.path.join(self._checkpoint_dir, f"Pix2PixHD_{self._Name(phase)}.npz")
+    def CheckpointPath(self, phase:int, best:bool = False) -> str:
+        ''' best: the copy with the lowest VGG loss on the validation scenes, instead of the last checkpoint '''
+        return os.path.join(self._checkpoint_dir, f"Pix2PixHD_{self._Name(phase)}{'_best' if best else ''}.npz")
 
     def BuildModel(self, phase:int):
         '''
         Creates the networks and optimizers of a phase. Phase 2 starts with the encoder and G1 from phase 1's checkpoint.
         '''
         # Free the previous phase's networks and optimizers first: both together wouldn't fit in the GPU memory
-        self._train_step = self._state_vars = self._encoder = self._generator = self._discriminator = self._g_optimizer = self._d_optimizer = None
         gc.collect()
         self._phase = phase
         w = self._widths[phase - 1]
@@ -435,9 +443,12 @@ class Pix2PixHD():
         self._d_optimizer.build(d_vars)
         self._state_vars = (g_vars, d_vars, state_vars, self._g_optimizer.variables, self._d_optimizer.variables)
         self._train_step = self._MakeTrainStep()
+        self._vgg_step = self._MakeVGGStep()
 
     def _LoadPhase1(self, global_generator):
-        path = self.CheckpointPath(1)
+        path = self.CheckpointPath(1, best=True)
+        if not os.path.exists(path): # Trained before the best checkpoint was kept
+            path = self.CheckpointPath(1)
         if not os.path.exists(path):
             raise FileNotFoundError(f"Phase 2 starts from phase 1's networks, but {path} doesn't exist. Train phase 1 first.")
         # Phase 1's generator group: G1, its output layers (not used in phase 2), then the encoder
@@ -494,6 +505,29 @@ class Pix2PixHD():
 
         return jax.jit(step, donate_argnums=0)
 
+    def _MakeVGGStep(self):
+        ''' Builds the jitted function that MeasureVGG() uses for one scene '''
+        variables = self._VGGVariables()
+        def step(values, x_real, labels, inst, bounds):
+            with keras.StatelessScope(state_mapping=[*zip(variables, values)]):
+                x_fake = self._generator(ops.concatenate((labels, bounds, self._EncodeFeatures(x_real, inst)), axis=-1))
+                return self._loss.lambda2 * vgg_loss(self._loss.vgg, x_real, x_fake)
+        return jax.jit(step)
+
+    def _VGGVariables(self):
+        return self._generator.variables + self._encoder.variables + self._loss.vgg.variables
+
+    def MeasureVGG(self) -> float:
+        '''
+        The mean VGG loss of all the validation scenes, with the same weight as in the training. Nothing is trained: no weights change.
+        Each image is generated with its photo's own features, as in the training, so the number compares directly with the VGG loss of the training scenes:
+            both falling                                  -> the model is really improving
+            training falling, validation flat or rising   -> the model is memorizing the training photos
+        '''
+        dataset = self._Dataset(self._val_path, 1, shuffle=False)
+        values = [v.value for v in self._VGGVariables()]
+        return sum(float(self._vgg_step(values, *scene)) for scene in self._Batches(dataset)) / len(dataset)
+
     def _GetState(self):
         return tuple([v.value for v in group] for group in self._state_vars)
 
@@ -532,11 +566,11 @@ class Pix2PixHD():
             file.flush()
             os.fsync(file.fileno()) # On the disk before the rename, so that a computer crash can't leave an empty file behind
         os.replace(path + ".tmp", path)
-        print(f"Saved checkpoint after {epochs_done} epochs to {path}")
+        tqdm.write(f"Saved checkpoint after {epochs_done} epochs to {path}")
 
-    def LoadCheckpoint(self):
-        ''' Restores the training state saved by SaveCheckpoint. Call after BuildModel(). Returns (epochs_done, cur_step, history). '''
-        path = self.CheckpointPath(self._phase)
+    def LoadCheckpoint(self, best:bool = False):
+        ''' best: see CheckpointPath(). Restores the training state saved by SaveCheckpoint. Call after BuildModel(). Returns (epochs_done, cur_step, history). '''
+        path = self.CheckpointPath(self._phase, best)
         with numpy.load(path) as data:
             meta = json.loads(str(data["meta"]))
             self._CheckConfig(path, meta)
@@ -555,8 +589,9 @@ class Pix2PixHD():
         with numpy.load(self.CheckpointPath(phase)) as data:
             return json.loads(str(data["meta"]))["epochs_done"]
 
-    def _Dataset(self, path, batch_size, shuffle):
-        return Pix2PixCityscapeDataGenerator(path, target_width=self._widths[self._phase - 1], n_classes=self._classes, batch_size=batch_size, shuffle=shuffle)
+    def _Dataset(self, path, batch_size, shuffle, flip:bool = False):
+        ''' flip: mirror each scene left-right with probability 0.5, every time it is loaded '''
+        return Pix2PixCityscapeDataGenerator(path, target_width=self._widths[self._phase - 1], n_classes=self._classes, batch_size=batch_size, shuffle=shuffle, flip=flip)
 
     def _Batches(self, dataset, workers:int = 4):
         '''
@@ -601,10 +636,12 @@ class Pix2PixHD():
         start_epoch, cur_step, history = 0, 0, {name: [] for name in names} # history: means per epoch
         if resume and os.path.exists(self.CheckpointPath(self._phase)):
             start_epoch, cur_step, history = self.LoadCheckpoint()
-        dataset = self._Dataset(self._train_path, self._batch_size, shuffle=True)
+        val_epochs, val_vgg = history.setdefault("val_epochs", []), history.setdefault("val_vgg", []) # MeasureVGG's results, one per checkpoint
+        dataset = self._Dataset(self._train_path, self._batch_size, shuffle=True, flip=True) # Mirrored scenes make it harder to memorize the photos
         writer = Writer(f"logs/Pix2PixHD_{self._Name(self._phase)}/{datetime.now().strftime('%Y-%m-%d-%H%M%S')}") # tensorboard --logdir logs
         vgg_vals = [v.value for v in self._vgg_vars]
-        for epoch in range(start_epoch, epochs):
+        # 2 progress bars, one below the other: position 0 for the epochs, position 1 for the batches of the current epoch
+        for epoch in tqdm(range(start_epoch, epochs), initial=start_epoch, total=epochs, position=0, colour="green", desc=f"Phase {self._phase}, epochs"):
             start = time.time()
             learning_rate = self._LearningRate(epoch, epochs)
             self._g_optimizer.learning_rate = self._d_optimizer.learning_rate = learning_rate
@@ -612,7 +649,8 @@ class Pix2PixHD():
             sums, epoch_start_step, interrupted = dict.fromkeys(names, 0.0), cur_step, False
             skipped, skipped_in_a_row, epoch_largest_grad = 0, 0, 0.0
             try:
-                progress = tqdm(self._Batches(dataset), total=len(dataset), desc=f"Phase {self._phase}, epoch {epoch + 1}/{epochs}")
+                # leave=False removes the batch bar when its epoch is finished
+                progress = tqdm(self._Batches(dataset), total=len(dataset), position=1, leave=False, colour="cyan", desc=f"Epoch {epoch + 1}, batches")
                 for x_real, labels, inst, bounds in progress:
                     state, losses, x_fake, ok, largest_grad = self._train_step(state, vgg_vals, x_real, labels, inst, bounds)
                     if not ok:
@@ -622,7 +660,7 @@ class Pix2PixHD():
                         if skipped_in_a_row == MAX_SKIPPED_STEPS:
                             # Damaged weights: they went bad in the GPU memory or during an update. None damaged: the calculation itself goes wrong
                             damaged = [v.path for group, values in zip(self._state_vars, state) for v, value in zip(group, values) if not numpy.isfinite(numpy.asarray(value)).all()]
-                            print(f"Weights and optimizer values with invalid numbers: {len(damaged)} {damaged[:5]}")
+                            tqdm.write(f"Weights and optimizer values with invalid numbers: {len(damaged)} {damaged[:5]}")
                             raise RuntimeError(f"{MAX_SKIPPED_STEPS} invalid steps in a row: the weights or the GPU are broken. Nothing was saved. Check 'sudo dmesg | grep -i xid', then run again to continue from the last checkpoint.")
                         continue
                     skipped_in_a_row = 0
@@ -644,7 +682,7 @@ class Pix2PixHD():
             if interrupted:
                 # Keep the weights trained so far; the unfinished epoch is run again in full on resume
                 self.SaveCheckpoint(epoch, epoch_start_step, history)
-                print(f"Interrupted during epoch {epoch + 1}. Run again to resume.")
+                tqdm.write(f"Interrupted during epoch {epoch + 1}. Run again to resume.")
                 raise KeyboardInterrupt
             dataset.on_epoch_end() # reshuffle for the next epoch
             for name in names:
@@ -652,18 +690,42 @@ class Pix2PixHD():
                 writer.add_scalar(f"epoch/{name}", history[name][-1], epoch + 1)
             writer.add_scalar("epoch/learning_rate", learning_rate, epoch + 1)
             writer.flush()
-            print(f"Phase {self._phase}, epoch {epoch + 1}: {time.time() - start:.0f}s, " + ", ".join(f"{name} {history[name][-1]:.3f}" for name in names) + f", largest gradient {epoch_largest_grad:.3g}, {skipped} steps skipped")
+            tqdm.write(f"Phase {self._phase}, epoch {epoch + 1}: {time.time() - start:.0f}s, " + ", ".join(f"{name} {history[name][-1]:.3f}" for name in names) + f", largest gradient {epoch_largest_grad:.3g}, {skipped} steps skipped")
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
+                try:
+                    val_vgg.append(self.MeasureVGG())
+                    val_epochs.append(epoch + 1)
+                    writer.add_scalar("epoch/val_vgg", val_vgg[-1], epoch + 1)
+                except KeyboardInterrupt:
+                    interrupted = True # Skip the measurement, but still save the finished epoch
+                except Exception as e:
+                    tqdm.write(f"  vgg measurement failed, saving the checkpoint without it: {e}")
                 self.SaveCheckpoint(epoch + 1, cur_step, history)
-                self.PlotHistory(history)
-                self.SampleValidation(f"{self._Name(self._phase)}_epoch{epoch + 1:03d}.png")
+                if interrupted:
+                    tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
+                    raise KeyboardInterrupt
+                measured = val_epochs[-1:] == [epoch + 1]
+                if measured:
+                    tqdm.write(f"VGG loss: training scenes {history['vgg'][-1]:.3f}, validation scenes {val_vgg[-1]:.3f}")
+                if measured and val_vgg[-1] <= min(val_vgg):
+                    # Copy, then rename: a crash while copying never corrupts the previous best checkpoint
+                    best_path = self.CheckpointPath(self._phase, best=True)
+                    shutil.copyfile(self.CheckpointPath(self._phase), best_path + ".tmp")
+                    os.replace(best_path + ".tmp", best_path)
+                    tqdm.write(f"Lowest validation VGG loss so far: also saved to {best_path}")
+                with tqdm.external_write_mode(): # These use print(). It hides the progress bars meanwhile, so that they don't get mixed up with the text
+                    self.PlotHistory(history)
+                    self.SampleValidation(f"{self._Name(self._phase)}_epoch{epoch + 1:03d}.png")
         writer.close()
         return history
 
     def PlotHistory(self, history):
-        ''' The three terms add up to the generator loss '''
+        ''' The three terms add up to the generator loss. The validation scenes are only measured at the checkpoints: the line connects those points. '''
+        more_losses = {"Adversarial": history["adversarial"], "Feature matching": history["feature_matching"], "VGG": history["vgg"]}
+        if history.get("val_vgg"):
+            more_losses["VGG, validation scenes"] = numpy.interp(range(1, len(history["vgg"]) + 1), history["val_epochs"], history["val_vgg"], left=numpy.nan, right=numpy.nan)
         PlotGANLossHistory(f"Pix2PixHD, phase {self._phase}", history["generator"], history["discriminator"], to_file=os.path.join(self._output_dir, f"{self._Name(self._phase)}_history.png"),
-                           more_losses={"Adversarial": history["adversarial"], "Feature matching": history["feature_matching"], "VGG": history["vgg"]})
+                           more_losses=more_losses)
 
     def _ToUint8(self, images):
         return numpy.clip((numpy.asarray(images) + 1) * 127.5 + 0.5, 0, 255).astype(numpy.uint8)
@@ -770,6 +832,7 @@ if __name__ == "__main__":
     parser.add_argument("--width", type=int, default=PHASE1_WIDTH, help=f"image width of phase 1, a multiple of 32 (default {PHASE1_WIDTH}). Phase 2's images are twice as large")
     parser.add_argument("-r", "--retrain", action="store_true", help="train from scratch, ignoring the checkpoints")
     parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N", help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
+    parser.add_argument("--best", action="store_true", help="with --sample: use the checkpoint with the lowest VGG loss on the validation scenes instead of the last one")
     args = parser.parse_args()
     InitializeGPU()
     # Training split only: the test split's gtFine label maps are placeholders
@@ -782,7 +845,7 @@ if __name__ == "__main__":
         if not phases:
             raise SystemExit("--sample needs a trained checkpoint, but there is none")
         pix2pix.BuildModel(phases[-1])
-        pix2pix.LoadCheckpoint()
+        pix2pix.LoadCheckpoint(args.best)
         pix2pix.Inference(args.sample)
         raise SystemExit
     for phase in phases:
