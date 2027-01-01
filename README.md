@@ -535,6 +535,14 @@ yolo_non_max_suppression keeps boxes of different classes, and drops a box that 
 - The Generated images as the training epochs progress:
   ![Sine Wave GAN](images/GAN/sinewave_gan.gif?raw=true "Sine Wave GAN")
 
+### GauGAN
+
+- Training history:
+  ![GauGAN history](images/GAN/GauGAN_history.png?raw=true "GauGAN history")
+- Validation images:
+  - Columns: real photo (truth) | coloured label map | generated from the label map and z = mu | generated from the label map alone, noise 1 | noise 2
+    ![GauGAN validation images](images/GAN/GauGAN_val_epoch200.png?raw=true "GauGAN validation images")
+
 ### StyleGAN
 
 - Architecture:
