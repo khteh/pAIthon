@@ -914,7 +914,7 @@ class GauGANApp():
             try:
                 # batches progress bar. position is the line a bar is drawn on: 0 for epochs, 1 for batches below it.
                 # leave=False removes the batch bar when its epoch is finished. Without it, finished bars can clutter the screen.
-                for batch in tqdm(self._dataset, position=1, leave=False, colour="cyan", desc="Batches"):
+                for batch in tqdm(self._dataset, position=1, leave=False, colour="cyan", desc=f"Epoch {epoch + 1}, batches"):
                     # this loop goes through all 2,975 training photos once, self._batch_size (8) at a time, and updates the model after every self._batch_size. One full pass of this loop is one epoch.
                     # self._dataset delivers one batch at a time: self._batch_size (8) photos and their label maps. 2,975 ÷ 8 gives 372 batches, and the last one holds only 7 photos. 
                     # So the loop runs 372 times per epoch, and tqdm draws the progress bar that counts to 372.
