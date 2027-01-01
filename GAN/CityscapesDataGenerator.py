@@ -219,13 +219,25 @@ class CityscapesDataGenerator(PyDataset):
         return (img, label, inst, bound.astype(numpy.float32))
 
     def __getitem__(self, idx):
+        """
+        'example' has no single shape: it's a tuple of arrays for one scene. What's in it depends on the generator:
+        Array           GauGAN	                                                    Pix2PixHD (phase 1)
+        Photo	        (128, 256, 3)	                                            (128, 256, 3)
+        Label map	    (128, 256, 36), with the boundary map as the last channel	(128, 256, 35)
+        Instance map	-	                                                        (128, 256, 1)
+        Boundary map	-	                                                        (128, 256, 1)
+
+        Every array is (height, width, channels). There's no batch dimension yet: collate_fn adds it afterwards.
+        Decides once per scene: about half are mirrored, and the others stay as they are. It's decided again every time a scene is loaded, so the same scene can be mirrored in one epoch and not in the next.
+        """
         batch = self.indices[idx * self.batch_size:(idx + 1) * self.batch_size]
         examples = [self.load_example(i) for i in batch]
-        if self.flip:
+        if self.flip:            
             # Mirror the photo and its maps together, so they stay aligned: every array is (H, W, C)
+            # Height stays the same, width is reversed, channels stay the same.
             examples = [tuple(part[:, ::-1] for part in example) if numpy.random.random() < 0.5 else example
                         for example in examples]
-        return self.collate_fn(examples)
+        return self.collate_fn(examples) # Add batch dimension: (H, W, C) -> (B, H, W, C)
 
     def __len__(self):
         return math.ceil(len(self.examples) / self.batch_size)
@@ -237,6 +249,7 @@ class CityscapesDataGenerator(PyDataset):
     @staticmethod
     def collate_fn(batch):
         # NumPy arrays: JAX takes them as they are, and TensorFlow ops convert them
+        # Add batch dimension: (H, W, C) -> (B, H, W, C)
         return tuple(numpy.stack(parts, axis=0) for parts in zip(*batch))
 
 class GauGANCityscapeDataGenerator(CityscapesDataGenerator):
