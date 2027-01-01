@@ -166,10 +166,12 @@ G2 is split into two parts. One works before G1's result arrives, the other afte
 Why is the small one enough for the larger image?
 G1 has already done the hard part. G2 only has to enlarge its result and sharpen the details, and that takes far fewer weights.
 
-Why not train everything at once?
-1. Large images are harder to learn. At the start, the network draws only noise. Learning layout and fine detail at the same time often goes wrong, while the layout is much easier to learn in small images.
-2. G2 needs something useful from G1. If G1 were untrained, G2 would be adding details to noise.
-3. It saves time. In phase 1, an epoch takes 4.5 minutes, in phase 2 about 9. So the basics are learned in the cheaper phase.
+Train everything at once?
+1. Yes, without --phase.
+2. Large images are harder to learn. At the start, the network draws only noise. Learning layout and fine detail at the same time often goes wrong, while the layout is much easier to learn in small images.
+3. G2 needs something useful from G1. If G1 were untrained, G2 would be adding details to noise.
+4. It saves time. In phase 1, an epoch takes 4.5 minutes, in phase 2 about 9. So the basics are learned in the cheaper phase.
+5. It gives opportunity to spot problems early and correct course before committing to costly phase 2. For example, if the model is drawing cars in the wrong place, you can fix the label maps before phase 2 starts.
 
 This is the method from the Pix2PixHD paper. It isn't a workaround, for a small GPU for instance.
 """
