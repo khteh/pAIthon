@@ -21,6 +21,7 @@ from keras.models import Model, Sequential
 from keras.optimizers import Adam
 from keras.utils import plot_model
 from .CityscapesDataGenerator import Pix2PixCityscapeDataGenerator, ColouriseLabels
+from utils.FID import FrechetInceptionDistance, InceptionFeatures
 from utils.GPU import InitializeGPU
 from utils.TrainingMetricsPlot import PlotGANPanels
 from utils.VGG19 import VGG19Features, vgg_loss
@@ -434,6 +435,8 @@ class Pix2PixHD():
     _state_groups = ("generator", "discriminator", "model_state", "g_optimizer", "d_optimizer")
     _train_step = None
     _vgg_step = None
+    _inception = None
+    _real_features = None
     _state_vars = None
     _encoder = None
     _generator = None
@@ -466,7 +469,7 @@ class Pix2PixHD():
         return f"phase{phase}_{self._widths[phase - 1]}x{self._widths[phase - 1] // 2}"
 
     def CheckpointPath(self, phase:int, best:bool = False) -> str:
-        ''' best: the copy with the lowest VGG loss on the validation scenes, instead of the last checkpoint '''
+        ''' best: the copy with the lowest FID on the validation scenes, instead of the last checkpoint '''
         return os.path.join(self._checkpoint_dir, f"Pix2PixHD_{self._Name(phase)}{'_best' if best else ''}.npz")
 
     def BuildModel(self, phase:int):
@@ -514,6 +517,7 @@ class Pix2PixHD():
         self._state_vars = (g_vars, d_vars, state_vars, self._g_optimizer.variables, self._d_optimizer.variables)
         self._train_step = self._MakeTrainStep()
         self._vgg_step = self._MakeVGGStep()
+        self._real_features = None # InceptionV3's features of the validation photos, at this phase's size. See MeasureValidation()
 
     def _LoadPhase1(self, global_generator):
         path = self.CheckpointPath(1, best=True)
@@ -576,27 +580,39 @@ class Pix2PixHD():
         return jax.jit(step, donate_argnums=0)
 
     def _MakeVGGStep(self):
-        ''' Builds the jitted function that MeasureVGG() uses for one scene '''
+        ''' Builds the jitted function that MeasureValidation() uses for one scene. It returns the VGG loss and the generated image. '''
         variables = self._VGGVariables()
         def step(values, x_real, labels, inst, bounds):
             with keras.StatelessScope(state_mapping=[*zip(variables, values)]):
                 x_fake = self._generator(ops.concatenate((labels, bounds, self._EncodeFeatures(x_real, inst)), axis=-1))
-                return self._loss.lambda2 * vgg_loss(self._loss.vgg, x_real, x_fake)
+                return self._loss.lambda2 * vgg_loss(self._loss.vgg, x_real, x_fake), x_fake
         return jax.jit(step)
 
     def _VGGVariables(self):
         return self._generator.variables + self._encoder.variables + self._loss.vgg.variables
 
-    def MeasureVGG(self) -> float:
+    def MeasureValidation(self):
         '''
-        The mean VGG loss of all the validation scenes, with the same weight as in the training. Nothing is trained: no weights change.
-        Each image is generated with its photo's own features, as in the training, so the number compares directly with the VGG loss of the training scenes:
-            both falling                                  -> the model is really improving
-            training falling, validation flat or rising   -> the model is memorizing the training photos
+        Returns the mean VGG loss and the FID of all the validation scenes. Nothing is trained: no weights change.
+        Each image is generated with its photo's own features, as in the training.
+        VGG loss: has the same weight as in the training, so it compares directly with the VGG loss of the training scenes.
+        FID: how far the generated images are from the real photos of the same scenes, lower is better. It chooses the best checkpoint, because the VGG loss turned out to be a poor guide:
+             in phase 2 it rose from 0.740 (epoch 4) to 0.796 (epoch 30), while the images got better and CompareGANs' FID fell from 62 to 58.
+        Compare this FID only with the other epochs of the same phase, not with CompareGANs, which uses random styles and shrinks phase 2's images to phase 1's size.
         '''
+        self._inception = self._inception or InceptionFeatures()
         dataset = self._Dataset(self._val_path, 1, shuffle=False)
         values = [v.value for v in self._VGGVariables()]
-        return sum(float(self._vgg_step(values, *scene)) for scene in self._Batches(dataset)) / len(dataset)
+        losses, real, fake = [], [], []
+        for scene in self._Batches(dataset):
+            loss, x_fake = self._vgg_step(values, *scene)
+            losses.append(float(loss))
+            fake.append(self._inception(x_fake))
+            if self._real_features is None:
+                real.append(self._inception(scene[0]))
+        if self._real_features is None:
+            self._real_features = numpy.concatenate(real) # They never change, so once per start is enough
+        return sum(losses) / len(losses), FrechetInceptionDistance(numpy.concatenate(fake), self._real_features)
 
     def _GetState(self):
         return tuple([v.value for v in group] for group in self._state_vars)
@@ -706,7 +722,8 @@ class Pix2PixHD():
         start_epoch, cur_step, history = 0, 0, {name: [] for name in names} # history: means per epoch
         if resume and os.path.exists(self.CheckpointPath(self._phase)):
             start_epoch, cur_step, history = self.LoadCheckpoint()
-        val_epochs, val_vgg = history.setdefault("val_epochs", []), history.setdefault("val_vgg", []) # MeasureVGG's results, one per checkpoint
+        val_epochs, val_vgg = history.setdefault("val_epochs", []), history.setdefault("val_vgg", []) # MeasureValidation's results, one per checkpoint
+        fid_epochs, val_fid = history.setdefault("fid_epochs", []), history.setdefault("val_fid", []) # Separate epochs: older checkpoints have no FID
         dataset = self._Dataset(self._train_path, self._batch_size, shuffle=True, flip=True) # Mirrored scenes make it harder to memorize the photos
         writer = Writer(f"logs/Pix2PixHD_{self._Name(self._phase)}/{datetime.now().strftime('%Y-%m-%d-%H%M%S')}") # tensorboard --logdir logs
         vgg_vals = [v.value for v in self._vgg_vars]
@@ -763,26 +780,30 @@ class Pix2PixHD():
             tqdm.write(f"Phase {self._phase}, epoch {epoch + 1}: {time.time() - start:.0f}s, " + ", ".join(f"{name} {history[name][-1]:.3f}" for name in names) + f", largest gradient {epoch_largest_grad:.3g}, {skipped} steps skipped")
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
                 try:
-                    val_vgg.append(self.MeasureVGG())
+                    vgg, fid = self.MeasureValidation()
+                    val_vgg.append(vgg)
                     val_epochs.append(epoch + 1)
-                    writer.add_scalar("epoch/val_vgg", val_vgg[-1], epoch + 1)
+                    val_fid.append(fid)
+                    fid_epochs.append(epoch + 1)
+                    writer.add_scalar("epoch/val_vgg", vgg, epoch + 1)
+                    writer.add_scalar("epoch/val_fid", fid, epoch + 1)
                 except KeyboardInterrupt:
                     interrupted = True # Skip the measurement, but still save the finished epoch
                 except Exception as e:
-                    tqdm.write(f"  vgg measurement failed, saving the checkpoint without it: {e}")
+                    tqdm.write(f"  validation measurement failed, saving the checkpoint without it: {e}")
                 self.SaveCheckpoint(epoch + 1, cur_step, history)
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
                     raise KeyboardInterrupt
                 measured = val_epochs[-1:] == [epoch + 1]
                 if measured:
-                    tqdm.write(f"VGG loss: training scenes {history['vgg'][-1]:.4f}, validation scenes {val_vgg[-1]:.4f}")
-                if measured and val_vgg[-1] <= min(val_vgg):
+                    tqdm.write(f"VGG loss: training scenes {history['vgg'][-1]:.4f}, validation scenes {val_vgg[-1]:.4f}. FID: {val_fid[-1]:.1f}")
+                if measured and val_fid[-1] <= min(val_fid):
                     # Copy, then rename: a crash while copying never corrupts the previous best checkpoint
                     best_path = self.CheckpointPath(self._phase, best=True)
                     shutil.copyfile(self.CheckpointPath(self._phase), best_path + ".tmp")
                     os.replace(best_path + ".tmp", best_path)
-                    tqdm.write(f"Lowest validation VGG loss so far: {val_vgg[-1]:.4f} at epoch {epoch + 1}. Also saved to {best_path}")
+                    tqdm.write(f"Lowest validation FID so far: {val_fid[-1]:.1f} at epoch {epoch + 1}. Also saved to {best_path}")
                 with tqdm.external_write_mode(): # These use print(). It hides the progress bars meanwhile, so that they don't get mixed up with the text
                     self.PlotHistory(history)
                     self.SampleValidation(f"{self._Name(self._phase)}_epoch{epoch + 1:03d}.png")
@@ -901,7 +922,7 @@ if __name__ == "__main__":
     parser.add_argument("--width", type=int, default=PHASE1_WIDTH, help=f"image width of phase 1, a multiple of 32 (default {PHASE1_WIDTH}). Phase 2's images are twice as large")
     parser.add_argument("-r", "--retrain", action="store_true", help="train from scratch, ignoring the checkpoints")
     parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N", help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
-    parser.add_argument("--best", action="store_true", help="with --sample: use the checkpoint with the lowest VGG loss on the validation scenes instead of the last one")
+    parser.add_argument("--best", action="store_true", help="with --sample: use the checkpoint with the lowest FID on the validation scenes instead of the last one")
     args = parser.parse_args()
     InitializeGPU()
     # Training split only: the test split's gtFine label maps are placeholders
