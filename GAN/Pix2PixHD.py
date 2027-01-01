@@ -106,17 +106,73 @@ def _OutputBlock(channels):
     ''' tanh: values between -1 and 1 '''
     return [ReflectionPad2D(3), Conv2D(channels, kernel_size=7, padding="valid", kernel_initializer=ConvInitializer(), activation="tanh")]
 
+"""
 ## Multiscale Generator: Generating at multiple scales (resolutions)
-# The Pix2PixHD generator is comprised of two separate subcomponent generators: G1 is called the global generator and operates at low resolution (1024 x 512) to transfer styles. 
-# G2 is the local enhancer and operates at high resolution (2048 x 1024) to deal with higher resolution.
-# The architecture for each network is adapted from [Perceptual Losses for Real-Time Style Transfer and Super-Resolution](https://arxiv.org/abs/1603.08155) (Johnson et al. 2016) and is comprised of
-#    G = [G(F), G(R), G(B)]
-# where G(F) is a frontend of convolutional blocks (downsampling), G^(R) is a set of residual blocks, and G(B) is a backend of transposed convolutional blocks (upsampling). 
-# This is just a type of encoder-decoder generator that is similar with Pix2Pix.
-# G1 is trained first on low-resolution images. Then, G2 is added to the pre-trained G1 and both are trained jointly on high-resolution images. 
-# Specifically, G2(F) encodes a high-resolution image, G1 encodes a downsampled, low-resolution image, and the outputs from both are summed and passed sequentially to G2(R) and G2(B). 
-# This pre-training and fine-tuning scheme works well because the model is able to learn accurate coarser representations before using them to touch up its refined representations, since learning high-fidelity representations is generally a pretty hard task.
-# G = [G2(F), G1(F), G1(R), G1(B), G2(R), G2(B)]
+The Pix2PixHD generator is comprised of two separate subcomponent generators: G1 is called the global generator and operates at low resolution (1024 x 512) to transfer styles. 
+G2 is the local enhancer and operates at high resolution (2048 x 1024) to deal with higher resolution.
+The architecture for each network is adapted from [Perceptual Losses for Real-Time Style Transfer and Super-Resolution](https://arxiv.org/abs/1603.08155) (Johnson et al. 2016) and is comprised of
+   G = [G(F), G(R), G(B)]
+where G(F) is a frontend of convolutional blocks (downsampling), G^(R) is a set of residual blocks, and G(B) is a backend of transposed convolutional blocks (upsampling). 
+This is just a type of encoder-decoder generator that is similar with Pix2Pix.
+G1 is trained first on low-resolution images. Then, G2 is added to the pre-trained G1 and both are trained jointly on high-resolution images. 
+Specifically, G2(F) encodes a high-resolution image, G1 encodes a downsampled, low-resolution image, and the outputs from both are summed and passed sequentially to G2(R) and G2(B). 
+This pre-training and fine-tuning scheme works well because the model is able to learn accurate coarser representations before using them to touch up its refined representations, since learning high-fidelity representations is generally a pretty hard task.
+   G = [G2(F), G1(F), G1(R), G1(B), G2(R), G2(B)]
+
+Phase 1 learns to draw a small street scene. Phase 2 learns to add sharp detail at twice the size. 
+It works like a painter: first a small sketch that gets the whole scene right, then a large version with the fine details.
+
+	            Phase 1	                Phase 2
+Image size	    256 x 128	            512 x 256, 4 times as many pixels
+Generator	    G1, the large network	G1 plus G2, a small network around it
+Starts from     Random weights	        The trained G1 and encoder from phase 1's best checkpoint
+What it trains	G1 and the encoder	    G1 (further) and G2. The encoder stays as it is
+Discriminators	2	                    3, because the larger image is judged at one more size
+
+How G1 and G2 work together in phase 2:
+label map 512 x 256 ──┬── halved to 256 x 128 ──> G1: what belongs where ──┐
+                      │                                                    + ──> G2, second part ──> image 512 x 256
+                      └── full size ──> G2, first part: fine details ──────┘
+
+1. G1 sees the small version and takes care of the overall scene: the street, the cars, the light.
+2. G2 sees the full size and adds what gets lost at half the size: edges, windows, poles.
+
+	                G1	                                                        G2
+Weights	            45.7 million	                                            0.32 million, about 140 times fewer
+Convolution layers	25	                                                        10
+Works on	        The small label map, 256 x 128	                            The full size, 512 x 256
+Job	                The whole scene: what belongs where and what it looks like	Sharp details
+Trained in	        Phase 1, and further in phase 2	                            Phase 2 only
+
+G2 is split into two parts. One works before G1's result arrives, the other after it. So G1 sits in the middle, like the filling of a sandwich:
+              label map, 512 x 256
+                │              │
+           G2, part 1       made half as large
+           (2 layers)          │
+                │              G1
+                │          (25 layers)
+                │              │
+                └──── add ─────┘
+                       │
+                  G2, part 2
+                  (8 layers)
+                       │
+               image, 512 x 256
+
+1. The label map goes to both networks: to G2 at full size, to G1 at half size.
+2. G1 and G2's first part each produce a result of the same shape. The two are added together.
+3. G2's second part turns the sum into the finished image.
+
+Why is the small one enough for the larger image?
+G1 has already done the hard part. G2 only has to enlarge its result and sharpen the details, and that takes far fewer weights.
+
+Why not train everything at once?
+1. Large images are harder to learn. At the start, the network draws only noise. Learning layout and fine detail at the same time often goes wrong, while the layout is much easier to learn in small images.
+2. G2 needs something useful from G1. If G1 were untrained, G2 would be adding details to noise.
+3. It saves time. In phase 1, an epoch takes 4.5 minutes, in phase 2 about 9. So the basics are learned in the cheaper phase.
+
+This is the method from the Pix2PixHD paper. It isn't a workaround, for a small GPU for instance.
+"""
 class GlobalGenerator(Model):
     '''
     GlobalGenerator Class
