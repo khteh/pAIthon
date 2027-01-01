@@ -4,7 +4,7 @@ Nothing is trained and no checkpoint changes. Run it from the repo folder:
 
     python -m GAN.CompareGANs          on the GPU. Not while a training is running: both need the GPU memory
     python -m GAN.CompareGANs --cpu --fid-only    on the CPU, also possible during a training. The mIoU would take many hours there
-    python -m GAN.CompareGANs --best   with each model's best checkpoint (lowest VGG loss on the validation scenes) instead of its last one
+    python -m GAN.CompareGANs --best   with each model's best checkpoint (lowest FID on the validation scenes during its training) instead of its last one
 
 How it works: InceptionV3, a network trained to recognise objects in photos, turns every image into 2,048 numbers (features). The FID is the distance between
 the features of the generated images and those of the real photos of the same scenes: how far apart their averages are, and how differently they vary.
@@ -262,7 +262,8 @@ def Pix2PixHDFeatures(inception, segmenter, scenes:int, app, phase:int, best:boo
 
 def Compare(scenes:int = 500, gaugan_checkpoint:str = DEFAULT_CHECKPOINT, pix2pix = None, segmenter = None, best:bool = False):
     ''' 
-    "Best" here means the lowest VGG loss, not the lowest FID. The two usually go in the same direction, but not always. So it's possible that the last checkpoint gets the better FID.
+    "Best" here means the lowest FID during the training. There, the images are made with each photo's own style, here with random styles. So it's still possible that the last checkpoint gets the better FID here.
+    Checkpoints saved before 1 Jan 2027 were chosen by the lowest VGG loss, which turned out to be a poor guide.
     segmenter: None leaves out the mIoU. best: use Pix2PixHD's best checkpoints instead of the last ones. Returns the rows of the table: (name, epochs, FID per seed, confusion matrix per seed)
     '''
     inception = InceptionFeatures()
@@ -315,7 +316,7 @@ if __name__ == "__main__":
     parser.add_argument("--cpu", action="store_true", help="run on the CPU: slower, but possible while a training uses the GPU")
     parser.add_argument("--scenes", type=int, default=500, help="number of validation scenes (default 500: all). Only compare results with the same number")
     parser.add_argument("--fid-only", action="store_true", help="leave out the mIoU, which takes most of the time")
-    parser.add_argument("--best", action="store_true", help="use each model's checkpoint with the lowest VGG loss on the validation scenes instead of the last one")
+    parser.add_argument("--best", action="store_true", help="use each model's checkpoint with the lowest FID on the validation scenes instead of the last one")
     args = parser.parse_args()
     UseCPU() if args.cpu else InitializeGPU()
     FrechetInceptionDistanceTest()

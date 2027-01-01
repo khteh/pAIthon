@@ -99,7 +99,7 @@ def PlotGANPanels(title: str, g_losses, d_losses, g_terms=None, to_file: str = N
     For GauGAN and Pix2PixHD. Plots the per-epoch losses in panels sharing the epoch axis:
     top: the generator loss and its weighted terms (e.g. adversarial, feature matching, VGG), which add up to it;
     middle: the discriminator loss on its own scale, so changes in it stay visible;
-    bottom, if vgg_history has any measurements: vgg on training and on validation scenes, as {"epochs": [...], "train": [...], "val": [...]} (see MeasureVGG in GauGAN.py and Pix2PixHD.py).
+    bottom, if vgg_history has any measurements: vgg on training and on validation scenes, as {"epochs": [...], "train": [...], "val": [...]} (see MeasureVGGAndFID in GauGAN.py and MeasureValidation in Pix2PixHD.py).
     Epochs without recorded terms (from before they were logged) are left out of the term lines.
     The figure is saved to a file, never shown, so training scripts don't stop and wait for a window to be closed.
 

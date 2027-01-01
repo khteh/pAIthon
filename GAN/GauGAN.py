@@ -22,12 +22,13 @@ from .CityscapesDataGenerator import GauGANCityscapeDataGenerator, ColouriseLabe
 from utils.Image import show_tensor_images
 from utils.GPU import InitializeGPU, UseCPU
 from utils.VGG19 import VGG19Features, vgg_loss, TORCHVISION_VGG19
+from utils.FID import FrechetInceptionDistance, InceptionFeatures
 from utils.TrainingMetricsPlot import PlotGANPanels # importing it also sets the shared ggplot style
 from numpy.random import Generator, PCG64DXSM
 rng = Generator(PCG64DXSM())
 
 DEFAULT_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint.npz")
-BEST_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint_best.npz")   # lowest vgg on the validation scenes so far
+BEST_CHECKPOINT = os.path.join("checkpoints", "GauGAN_checkpoint_best.npz")   # lowest FID on the validation scenes so far
 # The generator loss is the sum of these weighted terms (see Loss.__call__)
 G_LOSS_TERMS = ("adversarial", "feature_matching", "vgg", "kl")
 VAL_DIRS = ["data/CityScapes/leftImg8bit/val", "data/CityScapes/gtFine/val"]
@@ -733,9 +734,12 @@ class GauGANApp():
         # Validation scenes drawn at every checkpoint (None to skip): the same scenes and noise each time, so they compare
         self._val_path = val_path
         self._n_val_samples = n_val_samples
-        self._n_vgg_scenes = n_vgg_scenes    # number of training and of validation scenes that MeasureVGG uses (0 to skip)
-        self._vgg_history = {"epochs": [], "train": [], "val": []}   # MeasureVGG's results, one per checkpoint
+        self._n_vgg_scenes = n_vgg_scenes    # number of training and of validation scenes that MeasureVGGAndFID uses (0 to skip)
+        self._vgg_history = {"epochs": [], "train": [], "val": []}   # MeasureVGGAndFID's results, one per checkpoint
+        self._fid_history = {"epochs": [], "val": []}               # the same. Separate epochs: older checkpoints have no FID
         self._vgg_step = None
+        self._inception = None
+        self._real_features = None           # InceptionV3's features of the validation photos
         self._gaugan_config = {
             'spatial_size': spatial_size, # Default (256, 512): halve size for memory
             'base_channels': base_channels,        # Default 64: halve channels for memory
@@ -825,6 +829,7 @@ class GauGANApp():
             "g_losses": list(g_losses), "d_losses": list(d_losses),
             "g_terms": {name: list(values) for name, values in (g_terms or {}).items()},
             "vgg_history": self._vgg_history,
+            "fid_history": self._fid_history,
             "config": self._gaugan_config, "batch_size": self._batch_size,
             "paths": {name: [v.path for v in group] for name, group in zip(self._state_groups, self._state_vars)},
         }
@@ -863,6 +868,7 @@ class GauGANApp():
                     v.assign(value)
         print(f"Resumed from {self._checkpoint_path}: {meta['epochs_done']} epochs done")
         self._vgg_history = meta.get("vgg_history") or {"epochs": [], "train": [], "val": []}   # empty before it was measured
+        self._fid_history = meta.get("fid_history") or {"epochs": [], "val": []}
         g_terms = meta.get("g_terms") or {}
         g_terms = {name: g_terms.get(name, [None] * len(meta["g_losses"])) for name in G_LOSS_TERMS}
         return meta["epochs_done"], meta["cur_step"], meta["g_losses"], meta["d_losses"], g_terms
@@ -968,20 +974,22 @@ class GauGANApp():
                 best = False
                 try:
                     if self._val_path and self._n_vgg_scenes:
-                        train_vgg, val_vgg = self.MeasureVGG()
+                        train_vgg, val_vgg, val_fid = self.MeasureVGGAndFID()
                         for name, value in zip(("epochs", "train", "val"), (epoch + 1, train_vgg, val_vgg)):
                             self._vgg_history[name].append(value)
-                        best = val_vgg <= min(self._vgg_history["val"])
+                        self._fid_history["epochs"].append(epoch + 1)
+                        self._fid_history["val"].append(val_fid)
+                        best = val_fid <= min(self._fid_history["val"])
                 except KeyboardInterrupt:
                     interrupted = True   # skip the measurement, but still save the finished epoch
                 except Exception as e:
-                    tqdm.write(f"  vgg measurement failed, saving the checkpoint without it: {e}")
+                    tqdm.write(f"  vgg and FID measurement failed, saving the checkpoint without it: {e}")
                 self.SaveCheckpoint(epoch + 1, cur_step, g_losses, d_losses, g_terms)
                 if best:
                     # Copy, then rename: a crash while copying never corrupts the previous best checkpoint
                     shutil.copyfile(self._checkpoint_path, self._best_checkpoint_path + ".tmp")
                     os.replace(self._best_checkpoint_path + ".tmp", self._best_checkpoint_path)
-                    tqdm.write(f"Lowest validation vgg so far: {val_vgg:.4f} at epoch {epoch + 1}. Also saved to {self._best_checkpoint_path}")
+                    tqdm.write(f"Lowest validation FID so far: {val_fid:.1f} at epoch {epoch + 1}. Also saved to {self._best_checkpoint_path}")
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
                     raise KeyboardInterrupt
@@ -1016,14 +1024,16 @@ class GauGANApp():
             z = self._gaugan.sample_prior(label_map.shape[0])
         return self._gaugan.generate(z, label_map, training=False)
 
-    def MeasureVGG(self, n:int = None):
+    def MeasureVGGAndFID(self, n:int = None):
         '''
-        Measures vgg on n training scenes and n validation scenes (default n_vgg_scenes). Nothing is trained: no weight changes.
-        Both are measured in exactly the same way: inference mode, z = mu, no flips. So the two numbers compare directly:
+        Measures vgg on n training scenes and n validation scenes (default n_vgg_scenes), and the FID on the validation scenes. Nothing is trained: no weight changes.
+        The FID chooses the best checkpoint: vgg chose epoch 140 (CompareGANs' FID 64.9) although epoch 200 was better (62.3).
+        Compare this FID only between epochs, not with CompareGANs, which generates the images from random numbers. Here they are made with the encoder, as for vgg.
+        vgg: both are measured in exactly the same way: inference mode, z = mu, no flips. So the two numbers compare directly:
           both falling                                  -> the model is really improving
           training falling, validation flat or rising   -> the model is memorising the training photos
         They differ a little from the vgg in the Epoch line, which is measured in training mode, with sampled z and flips.
-        Returns (training vgg, validation vgg).
+        Returns (training vgg, validation vgg, validation FID).
 
         VGG19 only ever judges images made with the encoder.
         Why not images from random numbers: VGG19 doesn't judge whether an image looks real. It only measures how much an image differs from one particular photo, so there has to be a photo that the image is supposed to match.
@@ -1050,10 +1060,12 @@ class GauGANApp():
             def step(values, x_real, labels):
                 with keras.StatelessScope(state_mapping=list(zip(variables, values))):
                     mu, _ = gaugan.encode(x_real, training=False)
-                    return weight * vgg_loss(vgg, x_real, gaugan.generate(mu, labels, training=False)) # mu goes in where z was
+                    x_fake = gaugan.generate(mu, labels, training=False) # mu goes in where z was
+                    return weight * vgg_loss(vgg, x_real, x_fake), x_fake
             self._vgg_step = jax.jit(step)
         values = [v.value for v in variables]
-        results = []
+        self._inception = self._inception or InceptionFeatures()
+        results, real, fake = [], [], []
         for path in (self._path, self._val_path):
             data = GauGANCityscapeDataGenerator(path, img_size=self._gaugan_config["spatial_size"], n_classes=self._classes,
                                                 batch_size=self._batch_size, shuffle=False)
@@ -1064,9 +1076,17 @@ class GauGANApp():
             total = 0.0
             for i in range(len(data)):
                 x_real, labels = data[i]
-                total += float(self._vgg_step(values, x_real, labels)) * len(x_real)   # the last batch can be smaller
+                loss, x_fake = self._vgg_step(values, x_real, labels)
+                total += float(loss) * len(x_real)   # the last batch can be smaller
+                if path is self._val_path:
+                    fake.append(self._inception(x_fake))
+                    if self._real_features is None or len(self._real_features) != len(data.examples):
+                        real.append(self._inception(x_real))
             results.append(total / len(data.examples))
-        tqdm.write(f"  vgg on up to {n} scenes each: training {results[0]:.4f}, validation {results[1]:.4f}")
+        if real:
+            self._real_features = numpy.concatenate(real) # the photos never change, so once per start is enough
+        results.append(FrechetInceptionDistance(numpy.concatenate(fake), self._real_features))
+        tqdm.write(f"  vgg on up to {n} scenes each: training {results[0]:.4f}, validation {results[1]:.4f}. FID on the validation scenes: {results[2]:.1f}")
         return tuple(results)
 
     def SampleValidation(self, n:int = None, to_file:str = None, seed:int = 0):
@@ -1134,9 +1154,9 @@ if __name__ == "__main__":
     parser.add_argument("--sample", type=int, nargs="?", const=8, metavar="N",
                         help="only draw N validation scenes (default 8) with the checkpoint's weights, then exit")
     parser.add_argument("--vgg", action="store_true",
-                        help="only measure vgg on training and validation scenes with the checkpoint's weights, then exit")
+                        help="only measure vgg on training and validation scenes and the FID on validation scenes with the checkpoint's weights, then exit")
     parser.add_argument("--best", action="store_true",
-                        help="with --sample or --vgg: use the checkpoint with the lowest validation vgg instead of the latest")
+                        help="with --sample or --vgg: use the checkpoint with the lowest validation FID instead of the latest")
     parser.add_argument("--epochs", type=int, default=200,
                         help="total number of epochs to train (default 200); rerun with a larger number to continue")
     parser.add_argument("--checkpoint-every", type=int, default=5,
@@ -1175,7 +1195,7 @@ if __name__ == "__main__":
         if not os.path.exists(checkpoint):
             raise SystemExit(f"--vgg needs a trained checkpoint, but {checkpoint} does not exist")
         gaugan.LoadCheckpoint()
-        gaugan.MeasureVGG()
+        gaugan.MeasureVGGAndFID()
         raise SystemExit
     if args.sample:
         if not os.path.exists(checkpoint):
