@@ -11,6 +11,8 @@ import numpy, keras, jax
 if keras.config.backend() != "jax":
     raise RuntimeError(f"GauGAN needs the JAX Keras backend, but keras was already imported with '{keras.config.backend()}'. "
                        "Import GAN.GauGAN before anything else that imports keras, or export KERAS_BACKEND=jax.")
+from datetime import datetime
+from tensorboard.summary import Writer
 from tqdm import tqdm
 from keras import ops
 from keras.models import Sequential, Model
@@ -898,6 +900,7 @@ class GauGANApp():
         mean_d_loss = 0.0
         mean_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
         vgg_vals = [v.value for v in self._vgg_vars]
+        writer = Writer(f"logs/GauGAN/{datetime.now().strftime('%Y-%m-%d-%H%M%S')}") # tensorboard --logdir logs
         # What the following 2 nested for-loop do:
         # for epoch in 200 epochs:                    outer loop
         #    set the learning rate and the KL weight
@@ -945,6 +948,8 @@ class GauGANApp():
                             cur_step, mean_g_loss, ", ".join(f"{name} {value:.3f}" for name, value in mean_terms.items()), mean_d_loss))
                         show_tensor_images(x_fake, to_file=os.path.join(self._output_dir, f"GauGAN_step{cur_step}_fake.png"))
                         show_tensor_images(x_real, to_file=os.path.join(self._output_dir, f"GauGAN_step{cur_step}_real.png"))
+                        for name, value in {"generator": g_loss, "discriminator": d_loss, **step_terms}.items():
+                            writer.add_scalar(f"step/{name}", float(value), cur_step)
                         mean_g_loss = 0.0
                         mean_d_loss = 0.0
                         mean_terms = dict.fromkeys(G_LOSS_TERMS, 0.0)
@@ -957,6 +962,7 @@ class GauGANApp():
                 # Keep the weights trained so far; the unfinished epoch is run again in full on resume
                 self.SaveCheckpoint(epoch, epoch_start_step, g_losses, d_losses, g_terms)
                 tqdm.write(f"Interrupted during epoch {epoch + 1}. Run again to resume.")
+                writer.close()
                 raise KeyboardInterrupt
             self._dataset.on_epoch_end() # reshuffle for the next epoch
             g_losses.append(epoch_g_loss)
@@ -970,6 +976,10 @@ class GauGANApp():
             # len(self._dataset) is 372 batches and len(self._dataset.examples) is 2,975 photos, so that part is the "÷ 8"
             kl_per_photo = epoch_terms["kl"] * len(self._dataset) / (kl_scale * self._loss.lambda3 * len(self._dataset.examples))
             tqdm.write(f"  KL per photo: {kl_per_photo:.2f} (KL weight at {kl_scale:.0%} of its final value)")
+            for name, value in {"generator": epoch_g_loss, "discriminator": epoch_d_loss, **epoch_terms, "kl_per_photo": kl_per_photo,
+                                "learning_rate": self._learning_rate * lr_scale}.items(): # learning_rate: generator and encoder
+                writer.add_scalar(f"epoch/{name}", float(value), epoch + 1)
+            writer.flush()
             if (epoch + 1) % checkpoint_every == 0 or epoch + 1 == epochs:
                 best = False
                 try:
@@ -980,6 +990,8 @@ class GauGANApp():
                         self._fid_history["epochs"].append(epoch + 1)
                         self._fid_history["val"].append(val_fid)
                         best = val_fid <= min(self._fid_history["val"])
+                        for name, value in {"train_vgg": train_vgg, "val_vgg": val_vgg, "val_fid": val_fid}.items():
+                            writer.add_scalar(f"epoch/{name}", float(value), epoch + 1)
                 except KeyboardInterrupt:
                     interrupted = True   # skip the measurement, but still save the finished epoch
                 except Exception as e:
@@ -992,7 +1004,9 @@ class GauGANApp():
                     tqdm.write(f"Lowest validation FID so far: {val_fid:.1f} at epoch {epoch + 1}. Also saved to {self._best_checkpoint_path}")
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
+                    writer.close()
                     raise KeyboardInterrupt
+        writer.close()
         PlotGANPanels("GauGAN", g_losses, d_losses, g_terms, to_file=self._history_plot, vgg_history=self._vgg_history)
         return g_losses, d_losses, g_terms
 
