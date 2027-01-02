@@ -26,17 +26,11 @@ class ReinforcementLearning():
     The lander starts at the top center of the environment with a random initial force applied to its center of mass and has infinite fuel. 
     The environment is considered solved if you get `200` points. 
     # Action Space
-    The agent has four discrete actions available:
-    * Do nothing.
-    * Fire left engine.
-    * Fire main engine.
-    * Fire right engine.
-    Each action has a corresponding numerical value:
-
-    Do nothing = 0
-    Fire left engine = 1
-    Fire main engine = 2
-    Fire right engine = 3
+    The agent has four discrete actions available with its numerical value:
+    * Do nothing = 0.
+    * Fire left engine = 1.
+    * Fire main engine = 2.
+    * Fire right engine = 3.
 
     # Observation Space
     The agent's observation space consists of a state vector with 8 variables:
@@ -60,8 +54,6 @@ class ReinforcementLearning():
     An episode ends (i.e the environment enters a terminal state) if:
     * The lunar lander crashes (i.e if the body of the lunar lander comes in contact with the surface of the moon).
     * The absolute value of the lander's x-coordinate is greater than 1 (i.e. it goes beyond the left or right border)
-
-    Check out the [Open AI Gym documentation](https://gymnasium.farama.org/environments/box2d/lunar_lander/) for a full description of the environment.
 
     # Interacting with the Gym Environment
     The Gym library implements the standard “agent-environment loop” formalism:
