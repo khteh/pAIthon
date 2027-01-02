@@ -794,6 +794,7 @@ class Pix2PixHD():
                 self.SaveCheckpoint(epoch + 1, cur_step, history)
                 if interrupted:
                     tqdm.write(f"Interrupted after epoch {epoch + 1}. Run again to resume.")
+                    writer.close()
                     raise KeyboardInterrupt
                 measured = val_epochs[-1:] == [epoch + 1]
                 if measured:
